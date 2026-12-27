@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -156,7 +157,8 @@ internal fun FullScreenBrowserOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize(),
+                .fillMaxSize()
+                .imePadding(),
         ) {
             // Top bar: omnibox + Ask Pi + Floating dock + More menu
             Row(
@@ -389,9 +391,101 @@ internal fun FullScreenBrowserOverlay(
                 }
             }
 
-            // Viewport: fixed size. Overlay chrome (find bar, tab strip, timeline, AI status,
-            // banners) is drawn on top of the page instead of shrinking this Box, so the WebView
-            // never resizes/reflows when AI actions or banners appear (no page jumping).
+            // Find-in-Page bar
+            BrowserFindInPageBar(
+                visible = findOpen && activeTab != null,
+                query = findQuery,
+                activeOrdinal = findActiveOrdinal,
+                totalMatches = findTotalMatches,
+                onQueryChange = onFindQueryChange,
+                onPrev = { onFindNext(false) },
+                onNext = { onFindNext(true) },
+                onClose = onCloseFind,
+            )
+
+            // Collapsible Tab Strip with real favicons
+            AnimatedVisibility(
+                visible = tabStripExpanded && uiState.sessions.isNotEmpty(),
+                enter = expandVertically(PiMotion.gentle()) + fadeIn(PiMotion.tweenQuick()),
+                exit = shrinkVertically(PiMotion.quick()) + fadeOut(PiMotion.tweenFast()),
+            ) {
+                BrowserTabStrip(
+                    tabs = uiState.sessions,
+                    activeTabId = activeTab?.id,
+                    onSelect = { id ->
+                        HeadlessBrowserEngine.selectOverlaySession(id)
+                        onTabStripExpandedChange(false)
+                    },
+                    onClose = { id -> HeadlessBrowserEngine.closeSessionFromUser(id) },
+                    onNewTab = {
+                        HeadlessBrowserEngine.startNewBlankTab()
+                        onTabStripExpandedChange(false)
+                    },
+                )
+            }
+
+            // Collapsible Live AI Timeline
+            BrowserTimelinePanel(
+                visible = timelineExpanded,
+                entries = uiState.timeline,
+                onClose = { onTimelineExpandedChange(false) },
+            )
+
+            // Handoff / Takeover / AI working banner
+            BrowserStatusStrip(
+                uiState = uiState,
+                pendingReq = pendingReq,
+                compact = false,
+            )
+
+            // Inline website permission banner (Camera / Mic / Location)
+            uiState.pendingPermission?.let { perm ->
+                BrowserPermissionBanner(
+                    prompt = perm,
+                    onAllow = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = true) },
+                    onDeny = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = false) },
+                )
+            }
+
+            // Page load / SSL error recovery banner
+            if (activeTab != null && !activeTab.lastError.isNullOrBlank()) {
+                BrowserErrorRecoveryStrip(
+                    tab = activeTab,
+                    onRetry = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = false) },
+                    onIgnoreSslOnce = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = true) },
+                )
+            }
+
+            // Live download banner
+            uiState.latestDownload?.let { dl ->
+                BrowserDownloadBanner(
+                    notice = dl,
+                    compact = false,
+                    onOpenManager = onOpenDownloads,
+                )
+            }
+
+            // Subtle toast strip for Cleared / Copied URL
+            AnimatedVisibility(visible = clearedNotice || copiedNotice) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.success.copy(alpha = 0.1f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = if (copiedNotice) {
+                            tr("网址已复制到剪贴板", "URL copied to clipboard")
+                        } else {
+                            tr("已清除 Cookie、缓存与浏览历史", "Cookies, cache, and history cleared")
+                        },
+                        style = PiType.label,
+                        color = palette.success,
+                    )
+                }
+            }
+
+            // Viewport
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -407,106 +501,6 @@ internal fun FullScreenBrowserOverlay(
                         onFocusOmnibox = { urlFocusRequester.requestFocus() },
                         onPickSearchEngine = onOpenSearchEngine,
                     )
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter),
-                ) {
-                    // Find-in-Page bar
-                    BrowserFindInPageBar(
-                        visible = findOpen && activeTab != null,
-                        query = findQuery,
-                        activeOrdinal = findActiveOrdinal,
-                        totalMatches = findTotalMatches,
-                        onQueryChange = onFindQueryChange,
-                        onPrev = { onFindNext(false) },
-                        onNext = { onFindNext(true) },
-                        onClose = onCloseFind,
-                    )
-
-                    // Collapsible Tab Strip with real favicons
-                    AnimatedVisibility(
-                        visible = tabStripExpanded && uiState.sessions.isNotEmpty(),
-                        enter = expandVertically(PiMotion.gentle()) + fadeIn(PiMotion.tweenQuick()),
-                        exit = shrinkVertically(PiMotion.quick()) + fadeOut(PiMotion.tweenFast()),
-                    ) {
-                        BrowserTabStrip(
-                            tabs = uiState.sessions,
-                            activeTabId = activeTab?.id,
-                            onSelect = { id ->
-                                HeadlessBrowserEngine.selectOverlaySession(id)
-                                onTabStripExpandedChange(false)
-                            },
-                            onClose = { id -> HeadlessBrowserEngine.closeSessionFromUser(id) },
-                            onNewTab = {
-                                HeadlessBrowserEngine.startNewBlankTab()
-                                onTabStripExpandedChange(false)
-                            },
-                        )
-                    }
-
-                    // Collapsible Live AI Timeline
-                    BrowserTimelinePanel(
-                        visible = timelineExpanded,
-                        entries = uiState.timeline,
-                        onClose = { onTimelineExpandedChange(false) },
-                    )
-
-                    // Handoff / Takeover / AI working banner
-                    BrowserStatusStrip(
-                        uiState = uiState,
-                        pendingReq = pendingReq,
-                        compact = false,
-                    )
-
-                    // Inline website permission banner (Camera / Mic / Location)
-                    uiState.pendingPermission?.let { perm ->
-                        BrowserPermissionBanner(
-                            prompt = perm,
-                            onAllow = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = true) },
-                            onDeny = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = false) },
-                        )
-                    }
-
-                    // Page load / SSL error recovery banner
-                    if (activeTab != null && !activeTab.lastError.isNullOrBlank()) {
-                        BrowserErrorRecoveryStrip(
-                            tab = activeTab,
-                            onRetry = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = false) },
-                            onIgnoreSslOnce = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = true) },
-                        )
-                    }
-
-                    // Live download banner
-                    uiState.latestDownload?.let { dl ->
-                        BrowserDownloadBanner(
-                            notice = dl,
-                            compact = false,
-                            onOpenManager = onOpenDownloads,
-                        )
-                    }
-
-                    // Subtle toast strip for Cleared / Copied URL
-                    AnimatedVisibility(visible = clearedNotice || copiedNotice) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(palette.success.copy(alpha = 0.1f))
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (copiedNotice) {
-                                    tr("网址已复制到剪贴板", "URL copied to clipboard")
-                                } else {
-                                    tr("已清除 Cookie、缓存与浏览历史", "Cookies, cache, and history cleared")
-                                },
-                                style = PiType.label,
-                                color = palette.success,
-                            )
-                        }
-                    }
-
                 }
             }
 

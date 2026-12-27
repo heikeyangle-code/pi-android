@@ -399,7 +399,6 @@ internal class BrowserSession(
     @Volatile var watchMirrorActive: Boolean = false,
     val watchMirrorFrameSeq: AtomicLong = AtomicLong(0L),
     val watchMirrorFrameWaitLatch: AtomicReference<CountDownLatch?> = AtomicReference(null),
-    val lastViewportOverrideNavSeq: AtomicLong = AtomicLong(-1L),
     @Volatile var lastAgentActionMs: Long = 0L,
     @Volatile var parentSessionId: String? = null,
     @Volatile var userOpened: Boolean = false,

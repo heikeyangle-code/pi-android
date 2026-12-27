@@ -227,128 +227,38 @@ internal fun HeadlessBrowserEngine.applyProfileCustomHeadersOnMain(
  * the headed phone overlay, saving the page's original `<meta name="viewport">` so
  * [restoreHeadedViewportOverrideOnMain] restores it intact when returning to headless or mobile mode.
  */
-internal fun HeadlessBrowserEngine.applyHeadedViewportOverrideOnMain(
-    session: BrowserSession,
-    force: Boolean = false,
-) {
-    if (session.destroyed || session.renderProcessGone || !session.isHeaded) return
-    val navSeq = session.pageNavSeq.get()
-    if (!force && session.lastViewportOverrideNavSeq.get() == navSeq) return
-    session.lastViewportOverrideNavSeq.set(navSeq)
+internal fun HeadlessBrowserEngine.applyHeadedViewportOverrideOnMain(session: BrowserSession) {
+    if (session.destroyed || session.renderProcessGone || !session.isHeaded || !session.desktopMode) return
     val wv = session.webView
-    if (session.desktopMode) {
-        val density = wv.resources.displayMetrics.density.coerceAtLeast(1f)
-        val screenDp = ((wv.width.takeIf { it > 0 } ?: wv.resources.displayMetrics.widthPixels) / density)
-            .coerceIn(320f, 1280f)
-        val scale = (screenDp / 1280f).coerceIn(0.25f, 1.0f)
-        val scaleStr = String.format(java.util.Locale.US, "%.3f", scale)
-        val js = """
-            (() => {
-              try {
-                const head = document.head || document.documentElement;
-                if (!head) return;
-                const content = 'width=1280, initial-scale=$scaleStr, minimum-scale=$scaleStr, maximum-scale=5.0, user-scalable=yes';
-                const metas = document.querySelectorAll('meta[name="viewport"]');
-                if (metas.length > 0) {
-                  const primary = metas[0];
-                  if (!primary.hasAttribute('data-pi-orig-vp')) {
-                    primary.setAttribute('data-pi-orig-vp', primary.getAttribute('content') || '');
-                  }
-                  primary.setAttribute('content', content);
-                } else {
-                  const m = document.createElement('meta');
-                  m.setAttribute('name', 'viewport');
-                  m.setAttribute('data-pi-added-vp', '1');
-                  m.setAttribute('content', content);
-                  head.appendChild(m);
-                }
-              } catch (_) {}
-            })();
-        """.trimIndent()
-        runCatching { wv.evaluateJavascript(js, null) }
-    } else {
-        // Mobile parity with Chrome Android: unlock pinch-zoom on pages that lock
-        // user-scalable=no / maximum-scale=1, injected once on first commit before user zoom.
-        val js = """
-            (() => {
-              try {
-                const metas = document.querySelectorAll('meta[name="viewport"]');
-                if (metas.length === 0) return;
-                const primary = metas[0];
-                const raw = primary.getAttribute('content') || '';
-                const hasLock = /user-scalable\s*=\s*(no|0)/i.test(raw) || /maximum-scale\s*=\s*1(\.0*)?(?:\b|,|$)/i.test(raw);
-                if (!hasLock) return;
-                if (!primary.hasAttribute('data-pi-orig-vp')) {
-                  primary.setAttribute('data-pi-orig-vp', raw);
-                }
-                const parts = raw.split(',').map(p => p.trim()).filter(Boolean).filter(p => {
-                  const k = p.split('=')[0].trim().toLowerCase();
-                  return k !== 'user-scalable' && k !== 'maximum-scale';
-                });
-                parts.push('maximum-scale=5.0', 'user-scalable=yes');
-                primary.setAttribute('content', parts.join(', '));
-              } catch (_) {}
-            })();
-        """.trimIndent()
-        runCatching { wv.evaluateJavascript(js, null) }
-    }
-}
-
-/**
- * Resizes a session's offscreen VirtualDisplay, ImageReader, watch-mirror buffer, and offscreen
- * container to match new logical dimensions (e.g. Desktop 1280×800 <-> Mobile 430×932).
- */
-internal fun HeadlessBrowserEngine.resizeSessionViewportOnMain(
-    session: BrowserSession,
-    newWidth: Int,
-    newHeight: Int,
-) {
-    val w = newWidth.coerceIn(128, 3840)
-    val h = newHeight.coerceIn(128, 3840)
-    if (session.destroyed || session.renderProcessGone) return
-    if (session.width == w && session.height == h) return
-    session.width = w
-    session.height = h
-    if (session.hardware && session.virtualDisplay != null) {
-        val newReader = runCatching {
-            ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        }.getOrNull()
-        if (newReader != null) {
-            attachImageReaderListener(
-                reader = newReader,
-                handler = sharedReaderHandler(),
-                readerLock = session.readerLock,
-                captureRequested = session.captureRequested,
-                lastHardwareFrame = session.lastHardwareFrame,
-                frameWaitLatch = session.frameWaitLatch,
-            )
-            val oldReader = synchronized(session.readerLock) {
-                session.lastHardwareFrame.getAndSet(null)?.let { oldBmp ->
-                    runCatching { if (!oldBmp.isRecycled) oldBmp.recycle() }
-                }
-                val prev = session.imageReader
-                session.imageReader = newReader
-                prev
-            }
-            runCatching { session.virtualDisplay.resize(w, h, session.densityDpi) }
-            val mirrorSurf = session.watchMirrorSurface
-            if (session.watchMirrorActive && mirrorSurf != null && mirrorSurf.isValid) {
-                runCatching { session.watchMirrorTextureView?.get()?.surfaceTexture?.setDefaultBufferSize(w, h) }
-                runCatching { session.virtualDisplay.setSurface(mirrorSurf) }
+    val density = wv.resources.displayMetrics.density.coerceAtLeast(1f)
+    val screenDp = ((wv.width.takeIf { it > 0 } ?: wv.resources.displayMetrics.widthPixels) / density)
+        .coerceIn(320f, 1280f)
+    val scale = (screenDp / 1280f).coerceIn(0.25f, 1.0f)
+    val scaleStr = String.format(java.util.Locale.US, "%.3f", scale)
+    val js = """
+        (() => {
+          try {
+            const head = document.head || document.documentElement;
+            if (!head) return;
+            const content = 'width=1280, initial-scale=$scaleStr, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes';
+            const metas = document.querySelectorAll('meta[name="viewport"]');
+            if (metas.length > 0) {
+              const primary = metas[0];
+              if (!primary.hasAttribute('data-pi-orig-vp')) {
+                primary.setAttribute('data-pi-orig-vp', primary.getAttribute('content') || '');
+              }
+              primary.setAttribute('content', content);
             } else {
-                runCatching { session.virtualDisplay.setSurface(newReader.surface) }
+              const m = document.createElement('meta');
+              m.setAttribute('name', 'viewport');
+              m.setAttribute('data-pi-added-vp', '1');
+              m.setAttribute('content', content);
+              head.appendChild(m);
             }
-            runCatching { oldReader?.setOnImageAvailableListener(null, null) }
-            runCatching { oldReader?.close() }
-        }
-        val box = session.headlessContainer
-        if (box != null && !session.isHeaded && session.webView.parent === box) {
-            session.webView.layoutParams = FrameLayout.LayoutParams(w, h)
-            session.webView.requestLayout()
-        }
-    } else if (!session.isHeaded) {
-        layoutOffscreenWebView(session.webView, w, h)
-    }
+          } catch (_) {}
+        })();
+    """.trimIndent()
+    runCatching { wv.evaluateJavascript(js, null) }
 }
 
 /**
@@ -1516,10 +1426,8 @@ internal fun HeadlessBrowserEngine.createSession(
                         userAgent.equals("desktop", ignoreCase = true) ||
                         (!userAgent.equals("mobile", ignoreCase = true) && !userAgent.equals("default", ignoreCase = true))
                     cacheMode = WebSettings.LOAD_DEFAULT
-                    // Preserve fixed 1280x800 headless layout for Desktop AI sessions; enable wide
-                    // viewport for Mobile sessions from creation so attach/detach never flips it.
-                    useWideViewPort = !initialDesktop
-                    loadWithOverviewMode = !initialDesktop
+                    useWideViewPort = false
+                    loadWithOverviewMode = false
                     layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
                     textZoom = 100
                     setSupportZoom(false)
@@ -2117,7 +2025,7 @@ internal fun HeadlessBrowserEngine.createSession(
 
                     override fun onPageCommitVisible(view: WebView, url: String?) {
                         sessionHolder.get()?.let { s ->
-                            if (s.isHeaded) {
+                            if (s.isHeaded && s.desktopMode) {
                                 applyHeadedViewportOverrideOnMain(s)
                             }
                         }
@@ -2131,7 +2039,7 @@ internal fun HeadlessBrowserEngine.createSession(
                             }
                             val t = runCatching { view.title }.getOrNull()
                             if (!t.isNullOrBlank()) s.title = t
-                            if (s.isHeaded) {
+                            if (s.isHeaded && s.desktopMode) {
                                 applyHeadedViewportOverrideOnMain(s)
                             }
                             if (!supportsDocStart) {

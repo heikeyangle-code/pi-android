@@ -56,9 +56,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -71,7 +69,6 @@ import app.pi.bridge.BrowserTabSummary
 import app.pi.bridge.BrowserUiState
 import app.pi.bridge.BrowserUserRequest
 import app.pi.bridge.HeadlessBrowserEngine
-import app.pi.bridge.computeFloatingImeShiftDp
 import app.pi.bridge.extractBrowserDisplayHost
 import app.pi.i18n.tr
 import app.pi.ui.components.PiHairline
@@ -142,9 +139,7 @@ internal fun FloatingBrowserWindow(
 
         val marginH = 8f
         val safeTop = statusTop + 6f
-        // Keep layout bounds anchored to navBottom (not imeBottom) so opening the soft keyboard
-        // lifts the window via GPU translationY instead of squishing/reflowing the WebView.
-        val safeBottom = navBottom + 8f
+        val safeBottom = maxOf(navBottom, imeBottom) + 8f
         val minW = 236f.coerceAtMost((screenW - marginH * 2f).coerceAtLeast(180f))
         val maxW = (screenW - marginH * 2f).coerceAtLeast(minW)
         val minH = 228f.coerceAtMost((screenH - safeTop - safeBottom).coerceAtLeast(180f))
@@ -194,26 +189,6 @@ internal fun FloatingBrowserWindow(
             animationSpec = PiMotion.tweenQuick(),
             label = "browser-floating-progress",
         )
-        var resizePreviewW by remember { mutableStateOf<Float?>(null) }
-        var resizePreviewH by remember { mutableStateOf<Float?>(null) }
-        val previewScaleX = ((resizePreviewW ?: effW) / effW.coerceAtLeast(1f)).coerceIn(0.4f, 2.5f)
-        val previewScaleY = ((resizePreviewH ?: effH) / effH.coerceAtLeast(1f)).coerceIn(0.4f, 2.5f)
-        val currentPreviewScaleX by rememberUpdatedState(previewScaleX)
-        val currentPreviewScaleY by rememberUpdatedState(previewScaleY)
-        val imeShiftDp = computeFloatingImeShiftDp(
-            offsetYDp = effY,
-            heightDp = effH,
-            screenH = screenH,
-            safeTop = safeTop,
-            imeBottom = imeBottom,
-            navBottom = navBottom,
-        )
-        val animatedImeShiftDp by animateFloatAsState(
-            targetValue = imeShiftDp,
-            animationSpec = PiMotion.tweenQuick(),
-            label = "browser-floating-ime-shift",
-        )
-
         val shape = RoundedCornerShape(18.dp)
         val chromeBg = MaterialTheme.colorScheme.surfaceContainerHigh
 
@@ -224,12 +199,6 @@ internal fun FloatingBrowserWindow(
                         x = with(density) { effX.dp.roundToPx() },
                         y = with(density) { effY.dp.roundToPx() },
                     )
-                }
-                .graphicsLayer {
-                    translationY = with(density) { animatedImeShiftDp.dp.toPx() }
-                    scaleX = previewScaleX
-                    scaleY = previewScaleY
-                    transformOrigin = TransformOrigin(0f, 0f)
                 }
                 .width(effW.dp)
                 .height(effH.dp)
@@ -363,9 +332,85 @@ internal fun FloatingBrowserWindow(
                     }
                 }
 
-                // Viewport: fixed size. Overlay chrome (tab strip, timeline, AI status, banners)
-                // is drawn on top of the page instead of shrinking this Box, so the WebView never
-                // resizes/reflows when AI actions or banners appear (no page jumping).
+                // Collapsible tab strip
+                AnimatedVisibility(
+                    visible = tabStripExpanded && uiState.sessions.isNotEmpty(),
+                    enter = expandVertically(PiMotion.gentle()) + fadeIn(PiMotion.tweenQuick()),
+                    exit = shrinkVertically(PiMotion.quick()) + fadeOut(PiMotion.tweenFast()),
+                ) {
+                    BrowserTabStrip(
+                        tabs = uiState.sessions,
+                        activeTabId = activeTab?.id,
+                        onSelect = { id ->
+                            HeadlessBrowserEngine.selectOverlaySession(id)
+                            onTabStripExpandedChange(false)
+                        },
+                        onClose = { id -> HeadlessBrowserEngine.closeSessionFromUser(id) },
+                        onNewTab = {
+                            HeadlessBrowserEngine.startNewBlankTab()
+                            onTabStripExpandedChange(false)
+                        },
+                    )
+                }
+
+                // Collapsible live AI timeline
+                BrowserTimelinePanel(
+                    visible = timelineExpanded,
+                    entries = uiState.timeline,
+                    onClose = { onTimelineExpandedChange(false) },
+                )
+
+                // Handoff / takeover / live AI status
+                BrowserStatusStrip(
+                    uiState = uiState,
+                    pendingReq = pendingReq,
+                    compact = true,
+                )
+
+                // Inline website permission banner
+                uiState.pendingPermission?.let { perm ->
+                    BrowserPermissionBanner(
+                        prompt = perm,
+                        onAllow = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = true) },
+                        onDeny = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = false) },
+                    )
+                }
+
+                // Error / SSL recovery strip
+                if (activeTab != null && !activeTab.lastError.isNullOrBlank()) {
+                    BrowserErrorRecoveryStrip(
+                        tab = activeTab,
+                        onRetry = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = false) },
+                        onIgnoreSslOnce = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = true) },
+                    )
+                }
+
+                // Live download banner
+                uiState.latestDownload?.let { dl ->
+                    BrowserDownloadBanner(
+                        notice = dl,
+                        compact = true,
+                        onOpenManager = onOpenDownloads,
+                    )
+                }
+
+                AnimatedVisibility(visible = clearedNotice || copiedNotice) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.success.copy(alpha = 0.1f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (copiedNotice) tr("网址已复制", "URL copied")
+                            else tr("已清除浏览数据", "Browsing data cleared"),
+                            style = PiType.label.copy(fontSize = 11.sp),
+                            color = palette.success,
+                        )
+                    }
+                }
+
+                // Viewport
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -381,90 +426,6 @@ internal fun FloatingBrowserWindow(
                             onFocusOmnibox = { urlFocusRequester.requestFocus() },
                             onPickSearchEngine = onOpenSearchEngine,
                         )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter),
-                    ) {
-                        // Collapsible tab strip
-                        AnimatedVisibility(
-                            visible = tabStripExpanded && uiState.sessions.isNotEmpty(),
-                            enter = expandVertically(PiMotion.gentle()) + fadeIn(PiMotion.tweenQuick()),
-                            exit = shrinkVertically(PiMotion.quick()) + fadeOut(PiMotion.tweenFast()),
-                        ) {
-                            BrowserTabStrip(
-                                tabs = uiState.sessions,
-                                activeTabId = activeTab?.id,
-                                onSelect = { id ->
-                                    HeadlessBrowserEngine.selectOverlaySession(id)
-                                    onTabStripExpandedChange(false)
-                                },
-                                onClose = { id -> HeadlessBrowserEngine.closeSessionFromUser(id) },
-                                onNewTab = {
-                                    HeadlessBrowserEngine.startNewBlankTab()
-                                    onTabStripExpandedChange(false)
-                                },
-                            )
-                        }
-
-                        // Collapsible live AI timeline
-                        BrowserTimelinePanel(
-                            visible = timelineExpanded,
-                            entries = uiState.timeline,
-                            onClose = { onTimelineExpandedChange(false) },
-                        )
-
-                        // Handoff / takeover / live AI status
-                        BrowserStatusStrip(
-                            uiState = uiState,
-                            pendingReq = pendingReq,
-                            compact = true,
-                        )
-
-                        // Inline website permission banner
-                        uiState.pendingPermission?.let { perm ->
-                            BrowserPermissionBanner(
-                                prompt = perm,
-                                onAllow = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = true) },
-                                onDeny = { HeadlessBrowserEngine.resolvePermissionPrompt(perm.id, grant = false) },
-                            )
-                        }
-
-                        // Error / SSL recovery strip
-                        if (activeTab != null && !activeTab.lastError.isNullOrBlank()) {
-                            BrowserErrorRecoveryStrip(
-                                tab = activeTab,
-                                onRetry = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = false) },
-                                onIgnoreSslOnce = { HeadlessBrowserEngine.retryPage(activeTab.id, allowSelfSignedSsl = true) },
-                            )
-                        }
-
-                        // Live download banner
-                        uiState.latestDownload?.let { dl ->
-                            BrowserDownloadBanner(
-                                notice = dl,
-                                compact = true,
-                                onOpenManager = onOpenDownloads,
-                            )
-                        }
-
-                        AnimatedVisibility(visible = clearedNotice || copiedNotice) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(palette.success.copy(alpha = 0.1f))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = if (copiedNotice) tr("网址已复制", "URL copied")
-                                    else tr("已清除浏览数据", "Browsing data cleared"),
-                                    style = PiType.label.copy(fontSize = 11.sp),
-                                    color = palette.success,
-                                )
-                            }
-                        }
-
                     }
                 }
 
@@ -615,43 +576,20 @@ internal fun FloatingBrowserWindow(
                         )
                     }
 
-                    // Bottom-right corner resize grip (44dp hit target; GPU preview during drag,
-                    // single layout commit on release to avoid per-frame WebView reflow/zoom reset).
+                    // Bottom-right corner resize grip (36dp comfortable hit target, real-time layout resize)
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(36.dp)
                             .pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        resizePreviewW = currentEffW
-                                        resizePreviewH = currentEffH
-                                    },
-                                    onDragEnd = {
-                                        val finalW = resizePreviewW
-                                        val finalH = resizePreviewH
-                                        resizePreviewW = null
-                                        resizePreviewH = null
-                                        if (finalW != null && finalH != null) {
-                                            onResize(
-                                                finalW.coerceIn(currentMinW, currentMaxW),
-                                                finalH.coerceIn(currentMinH, currentMaxH),
-                                            )
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        resizePreviewW = null
-                                        resizePreviewH = null
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        val dw = (dragAmount.x * currentPreviewScaleX) / density.density
-                                        val dh = (dragAmount.y * currentPreviewScaleY) / density.density
-                                        resizePreviewW = ((resizePreviewW ?: currentEffW) + dw)
-                                            .coerceIn(currentMinW, currentMaxW)
-                                        resizePreviewH = ((resizePreviewH ?: currentEffH) + dh)
-                                            .coerceIn(currentMinH, currentMaxH)
-                                    },
-                                )
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val dw = dragAmount.x / density.density
+                                    val dh = dragAmount.y / density.density
+                                    onResize(
+                                        (currentEffW + dw).coerceIn(currentMinW, currentMaxW),
+                                        (currentEffH + dh).coerceIn(currentMinH, currentMaxH),
+                                    )
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {

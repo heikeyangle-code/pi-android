@@ -14,8 +14,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -217,6 +217,13 @@ private fun ActiveBrowserOverlay(
         }
     }
 
+    LaunchedEffect(activeTab?.id, uiState.overlayMode, floatingWidthDp, floatingHeightDp, useWatchMirror) {
+        val tabId = activeTab?.id ?: return@LaunchedEffect
+        if (!useWatchMirror) {
+            delay(150L)
+            HeadlessBrowserEngine.refreshHeadedViewport(tabId)
+        }
+    }
 
     LaunchedEffect(activeTab?.id) {
         if (findOpen) {

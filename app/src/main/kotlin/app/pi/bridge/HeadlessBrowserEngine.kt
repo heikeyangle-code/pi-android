@@ -820,10 +820,6 @@ object HeadlessBrowserEngine {
             resumeSessionOnMain(s)
             val nextDesktop = !s.desktopMode
             s.desktopMode = nextDesktop
-            s.lastViewportOverrideNavSeq.set(-1L)
-            val targetW = if (nextDesktop) DEFAULT_DESKTOP_VIEWPORT_WIDTH else DEFAULT_MOBILE_VIEWPORT_WIDTH
-            val targetH = if (nextDesktop) DEFAULT_DESKTOP_VIEWPORT_HEIGHT else DEFAULT_MOBILE_VIEWPORT_HEIGHT
-            resizeSessionViewportOnMain(s, targetW, targetH)
             val defaultUa = runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrNull()
             s.webView.settings.apply {
                 userAgentString = if (nextDesktop) {
@@ -832,8 +828,8 @@ object HeadlessBrowserEngine {
                     buildMobileUserAgent(defaultUa) ?: defaultUa ?: userAgentString
                 }
                 applyClientHints(this, nextDesktop, defaultUa)
-                useWideViewPort = s.isHeaded || !nextDesktop
-                loadWithOverviewMode = s.isHeaded || !nextDesktop
+                useWideViewPort = true
+                loadWithOverviewMode = true
             }
             // Hot-reinstall document_start runtime init script so navigator.platform & maxTouchPoints match immediately.
             reinstallRuntimeInitScriptOnMain(s)
@@ -996,11 +992,11 @@ object HeadlessBrowserEngine {
      * Re-evaluates the headed desktop viewport scale after an interactive container resize or
      * Floating <-> FullScreen toggle.
      */
-    fun refreshHeadedViewport(sessionId: String, force: Boolean = false) {
+    fun refreshHeadedViewport(sessionId: String) {
         val s = sessions[sessionId] ?: return
         mainHandler.post {
-            if (!s.destroyed && !s.renderProcessGone && s.isHeaded) {
-                applyHeadedViewportOverrideOnMain(s, force = force)
+            if (!s.destroyed && !s.renderProcessGone && s.isHeaded && s.desktopMode) {
+                applyHeadedViewportOverrideOnMain(s)
             }
         }
     }
@@ -1024,7 +1020,6 @@ object HeadlessBrowserEngine {
         }
         cancelIdleFreeze(s)
         resumeSessionOnMain(s)
-        val wasHeaded = s.isHeaded
         val wv = s.webView
         // Defensive cleanup: if the page entered DOM fullscreen while offscreen/watch-mirror,
         // exit DOM fullscreen before mounting headed so the WebView never paints a black frame.
@@ -1049,9 +1044,7 @@ object HeadlessBrowserEngine {
             loadWithOverviewMode = true
             applyClientHints(this, s.desktopMode, defaultUa)
         }
-        if (!wasHeaded) {
-            wv.setInitialScale(0)
-        }
+        wv.setInitialScale(0)
         applySessionAudioMuteOnMain(s, s.userManuallyMuted)
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
@@ -1084,7 +1077,16 @@ object HeadlessBrowserEngine {
                 wv.requestFocusFromTouch()
             }
         }
-        applyHeadedViewportOverrideOnMain(s)
+        if (s.desktopMode) {
+            applyHeadedViewportOverrideOnMain(s)
+            // Re-apply once layout assigns the actual Floating/FullScreen container width so
+            // initial mount never sticks to full-screen width when mounted in a narrow window.
+            wv.post {
+                if (!s.destroyed && !s.renderProcessGone && s.isHeaded && s.desktopMode && wv.width > 0) {
+                    applyHeadedViewportOverrideOnMain(s)
+                }
+            }
+        }
         syncNavFlagsOnMain(s)
     }
 
@@ -1106,7 +1108,6 @@ object HeadlessBrowserEngine {
         if (s.desktopMode) {
             restoreHeadedViewportOverrideOnMain(s)
         }
-        s.lastViewportOverrideNavSeq.set(-1L)
         runCatching {
             val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.hideSoftInputFromWindow(wv.windowToken, 0)
@@ -1122,10 +1123,8 @@ object HeadlessBrowserEngine {
         wv.settings.apply {
             setSupportZoom(false)
             builtInZoomControls = false
-            // Keep headless desktop at useWideViewPort=false (fixed 1280x800 AI coords),
-            // while keeping mobile sessions at useWideViewPort=true without mode-flip reflows.
-            useWideViewPort = !s.desktopMode
-            loadWithOverviewMode = !s.desktopMode
+            useWideViewPort = false
+            loadWithOverviewMode = false
         }
         val stillVisible = s.watchMirrorActive || s.watchMirrorSurface != null
         applySessionAudioMuteOnMain(s, if (stillVisible) s.userManuallyMuted else true)

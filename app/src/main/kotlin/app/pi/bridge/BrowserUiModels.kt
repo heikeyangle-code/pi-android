@@ -774,32 +774,19 @@ internal fun resolveBrowserUserAgent(requested: String?, defaultAndroidUa: Strin
  * toggling never causes spurious 404s.
  */
 internal fun normalizeBrowserUrlForViewMode(rawUrl: String, toDesktop: Boolean): String {
+    if (!toDesktop) return rawUrl
     val trimmed = rawUrl.trim()
     val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
     val scheme = uri.scheme?.lowercase() ?: return trimmed
     if (scheme != "http" && scheme != "https") return trimmed
     val host = uri.host?.lowercase() ?: return trimmed
-    val nextHost = if (toDesktop) {
-        when {
-            host == "m.youtube.com" -> "www.youtube.com"
-            host == "m.bilibili.com" -> "www.bilibili.com"
-            host == "m.zhihu.com" -> "www.zhihu.com"
-            host == "m.baidu.com" -> "www.baidu.com"
-            host.endsWith(".m.wikipedia.org") -> host.replace(".m.wikipedia.org", ".wikipedia.org")
-            else -> null
-        }
-    } else {
-        when {
-            host == "www.youtube.com" || host == "youtube.com" -> "m.youtube.com"
-            host == "www.bilibili.com" || host == "bilibili.com" -> "m.bilibili.com"
-            host == "www.zhihu.com" || host == "zhihu.com" -> "m.zhihu.com"
-            host == "www.baidu.com" || host == "baidu.com" -> "m.baidu.com"
-            host.endsWith(".wikipedia.org") && !host.endsWith(".m.wikipedia.org") -> {
-                val lang = host.removeSuffix(".wikipedia.org")
-                if (lang.isNotEmpty() && !lang.contains('.')) "$lang.m.wikipedia.org" else null
-            }
-            else -> null
-        }
+    val nextHost = when {
+        host == "m.youtube.com" -> "www.youtube.com"
+        host == "m.bilibili.com" -> "www.bilibili.com"
+        host == "m.zhihu.com" -> "www.zhihu.com"
+        host == "m.baidu.com" -> "www.baidu.com"
+        host.endsWith(".m.wikipedia.org") -> host.replace(".m.wikipedia.org", ".wikipedia.org")
+        else -> null
     } ?: return trimmed
     return runCatching {
         URI(
@@ -812,66 +799,6 @@ internal fun normalizeBrowserUrlForViewMode(rawUrl: String, toDesktop: Boolean):
             uri.rawFragment,
         ).toASCIIString()
     }.getOrDefault(trimmed)
-}
-
-internal const val DEFAULT_DESKTOP_VIEWPORT_WIDTH = 1280
-internal const val DEFAULT_DESKTOP_VIEWPORT_HEIGHT = 800
-internal const val DEFAULT_MOBILE_VIEWPORT_WIDTH = 430
-internal const val DEFAULT_MOBILE_VIEWPORT_HEIGHT = 932
-
-/**
- * Resolves the default headless/mirror viewport dimensions for a browser session.
- * Mobile UA defaults to phone geometry (`430×932`) instead of `1280×800` so responsive H5 sites
- * render in authentic mobile layout without manual width/height overrides.
- */
-internal fun resolveDefaultBrowserViewport(
-    userAgent: String?,
-    explicitWidth: Int?,
-    explicitHeight: Int?,
-): Pair<Int, Int> {
-    val isMobile = userAgent?.trim()?.equals("mobile", ignoreCase = true) == true
-    val defaultW = if (isMobile) DEFAULT_MOBILE_VIEWPORT_WIDTH else DEFAULT_DESKTOP_VIEWPORT_WIDTH
-    val defaultH = if (isMobile) DEFAULT_MOBILE_VIEWPORT_HEIGHT else DEFAULT_DESKTOP_VIEWPORT_HEIGHT
-    val w = (explicitWidth ?: defaultW).coerceIn(128, 3840)
-    val h = (explicitHeight ?: defaultH).coerceIn(128, 3840)
-    return w to h
-}
-
-/**
- * Returns true if every sampled ARGB pixel is fully transparent or near-black (<= 6 per channel),
- * indicating an uninitialized or blank `TextureView` watch-mirror frame that should trigger fallback.
- */
-internal fun isSampledFrameMostlyBlack(argbSamples: IntArray): Boolean {
-    if (argbSamples.isEmpty()) return true
-    for (px in argbSamples) {
-        val a = (px ushr 24) and 0xFF
-        if (a <= 4) continue
-        val r = (px ushr 16) and 0xFF
-        val g = (px ushr 8) and 0xFF
-        val b = px and 0xFF
-        if (r > 6 || g > 6 || b > 6) return false
-    }
-    return true
-}
-
-/**
- * Computes the vertical `translationY` shift (in dp, `<= 0f`) needed to lift the Floating browser
- * window above the soft keyboard without shrinking its layout height or triggering WebView reflow.
- */
-internal fun computeFloatingImeShiftDp(
-    offsetYDp: Float,
-    heightDp: Float,
-    screenH: Float,
-    safeTop: Float,
-    imeBottom: Float,
-    navBottom: Float,
-): Float {
-    if (imeBottom <= navBottom + 1f) return 0f
-    val visibleBottom = (screenH - imeBottom - 8f).coerceAtLeast(safeTop)
-    val overlap = (offsetYDp + heightDp) - visibleBottom
-    if (overlap <= 0f) return 0f
-    val maxUpwardShift = (offsetYDp - safeTop).coerceAtLeast(0f)
-    return -minOf(overlap, maxUpwardShift)
 }
 
 /**

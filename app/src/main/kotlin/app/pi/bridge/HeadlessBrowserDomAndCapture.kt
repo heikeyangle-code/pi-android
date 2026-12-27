@@ -862,12 +862,20 @@ internal fun HeadlessBrowserEngine.captureHeadedPixelCopy(session: BrowserSessio
     val bmp = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
     val copyLatch = CountDownLatch(1)
     val copySuccess = AtomicBoolean(false)
-    // Temporarily suppress the native AI cursor/highlight Compose overlay so PixelCopy captures
-    // the clean webpage without red cursor rings or bounding boxes baked into the screenshot.
-    suppressVisualOverlayForCapture = true
-    publishUiState()
+    // Suppress the native AI cursor/highlight Compose overlay only when one is currently visible
+    // so clean pages pay zero delay and zero UI recomposition flicker.
+    val snap = uiState.value
+    val hadVisualOverlay = snap.agentVisualEvent?.sessionId == session.id ||
+        snap.agentActionLabel != null ||
+        snap.activeTab?.agentActionLabel != null
+    if (hadVisualOverlay) {
+        suppressVisualOverlayForCapture = true
+        publishUiState()
+    }
     try {
-        runCatching { Thread.sleep(40L) }
+        if (hadVisualOverlay) {
+            runCatching { Thread.sleep(32L) }
+        }
         PixelCopy.request(
             win,
             rect,
@@ -888,23 +896,11 @@ internal fun HeadlessBrowserEngine.captureHeadedPixelCopy(session: BrowserSessio
         runCatching { bmp.recycle() }
         return null
     } finally {
-        suppressVisualOverlayForCapture = false
-        publishUiState()
-    }
-}
-
-private fun isBitmapMostlyBlank(bmp: Bitmap): Boolean {
-    if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return true
-    val samples = IntArray(25)
-    var idx = 0
-    for (gy in 1..5) {
-        val y = ((bmp.height * gy) / 6).coerceIn(0, bmp.height - 1)
-        for (gx in 1..5) {
-            val x = ((bmp.width * gx) / 6).coerceIn(0, bmp.width - 1)
-            samples[idx++] = bmp.getPixel(x, y)
+        if (hadVisualOverlay) {
+            suppressVisualOverlayForCapture = false
+            publishUiState()
         }
     }
-    return isSampledFrameMostlyBlack(samples)
 }
 
 private fun HeadlessBrowserEngine.captureWatchMirrorBitmap(session: BrowserSession): Bitmap? {
@@ -939,12 +935,7 @@ private fun HeadlessBrowserEngine.captureWatchMirrorBitmap(session: BrowserSessi
         }
     }
     latch.await(1_500L, TimeUnit.MILLISECONDS)
-    val bmp = outRef.get() ?: return null
-    if (isBitmapMostlyBlank(bmp)) {
-        runCatching { bmp.recycle() }
-        return null
-    }
-    return bmp
+    return outRef.get()
 }
 
 internal fun HeadlessBrowserEngine.captureSessionBitmap(
@@ -970,7 +961,6 @@ internal fun HeadlessBrowserEngine.captureSessionBitmap(
     if (!session.isHeaded && session.hardware && session.virtualDisplay != null && session.imageReader != null) {
         requireBackgroundThread("captureSessionBitmap")
         val frameLatch = CountDownLatch(1)
-        val swappedFromWatchMirror = AtomicBoolean(false)
         session.captureRequested.set(true)
         session.frameWaitLatch.set(frameLatch)
         try {
@@ -984,12 +974,9 @@ internal fun HeadlessBrowserEngine.captureSessionBitmap(
                                 session.presentation.show()
                             }
                         }
-                        // If watch mirror failed/returned blank, temporarily redirect VirtualDisplay
-                        // to imageReader.surface so we can grab a real GPU frame, then restore below.
-                        if (session.watchMirrorActive) {
-                            swappedFromWatchMirror.set(true)
+                        if (!session.watchMirrorActive) {
+                            runCatching { session.virtualDisplay.setSurface(session.imageReader?.surface) }
                         }
-                        runCatching { session.virtualDisplay.setSurface(session.imageReader?.surface) }
                         session.webView.invalidate()
                     }
                 } finally {
@@ -1008,17 +995,6 @@ internal fun HeadlessBrowserEngine.captureSessionBitmap(
         } finally {
             session.frameWaitLatch.set(null)
             session.captureRequested.set(false)
-            if (swappedFromWatchMirror.get()) {
-                mainHandler.post {
-                    val mirrorSurf = session.watchMirrorSurface
-                    if (!session.destroyed && !session.renderProcessGone && !session.isHeaded &&
-                        session.watchMirrorActive && mirrorSurf != null && mirrorSurf.isValid
-                    ) {
-                        runCatching { session.virtualDisplay.setSurface(mirrorSurf) }
-                        runCatching { session.webView.invalidate() }
-                    }
-                }
-            }
         }
         synchronized(session.readerLock) {
             val captured = session.lastHardwareFrame.getAndSet(null)

@@ -293,12 +293,9 @@ internal fun HeadlessBrowserEngine.openImpl(context: Context, spec: JSONObject):
     val rawSessionId = spec.optString("sessionId").trim()
     val existingId = rawSessionId.takeIf { it.isNotEmpty() }
         ?.let { MediaPathResolver.sanitizeFileToken(it, fallback = "br_default", maxLen = 40) }
+    val width = spec.optInt("width", 1280).coerceIn(128, 3840)
+    val height = spec.optInt("height", 800).coerceIn(128, 3840)
     val userAgent = spec.optString("userAgent").trim().takeIf { it.isNotEmpty() }
-    val (width, height) = resolveDefaultBrowserViewport(
-        userAgent = userAgent,
-        explicitWidth = if (spec.has("width") && !spec.isNull("width")) spec.optInt("width") else null,
-        explicitHeight = if (spec.has("height") && !spec.isNull("height")) spec.optInt("height") else null,
-    )
     val hardware = spec.optBoolean("hardware", true)
     val isolatedProfile = spec.optBoolean("isolatedProfile", false)
     val stealth = spec.optBoolean("stealth", true)
