@@ -1972,7 +1972,7 @@ void main() {
                             if (!loaded) {
                                 throw VideoFrameProcessingException(
                                     "WebView atlas batch $batchStart failed after ${atlasBatchRetryTimeouts.size} attempts",
-                                    lastErr,
+                                    lastErr ?: IllegalStateException("WebView atlas batch failed"),
                                 )
                             }
                             loadedBatchStartFrame = batchStart
