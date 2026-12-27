@@ -410,7 +410,7 @@ class StudioRenderOptimizationTest {
         assertTrue(tiled1to1.contains("height:1084px!important"))
         assertTrue(tiled1to1.contains("transform:translateZ(0)!important;"))
         assertTrue(tiled1to1.contains("window.__piSetTileStamp"))
-        assertTrue(tiled1to1.contains("el = el.parentElement;"))
+        assertTrue(tiled1to1.contains("cur = cur.parentElement;"))
         assertTrue(tiled1to1.contains("function isVideoOnlyNode("))
         assertFalse(tiled1to1.contains("me.style.setProperty('opacity', '0'"))
 

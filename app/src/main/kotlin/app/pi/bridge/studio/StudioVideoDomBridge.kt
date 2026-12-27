@@ -620,9 +620,11 @@ internal object StudioVideoDomBridge {
         out.invRow2[2] = inv8.toFloat(); out.invRow2[3] = blendMode.toFloat()
         out.clipRect[0] = clipL; out.clipRect[1] = clipT; out.clipRect[2] = clipR; out.clipRect[3] = clipB
         out.clipRadii[0] = rTR; out.clipRadii[1] = rBR; out.clipRadii[2] = rTL; out.clipRadii[3] = rBL
-        out.colorRow0 = compiledFilter.row0
-        out.colorRow1 = compiledFilter.row1
-        out.colorRow2 = compiledFilter.row2
+        for (ci in 0 until 4) {
+            out.colorRow0[ci] = compiledFilter.row0[ci]
+            out.colorRow1[ci] = compiledFilter.row1[ci]
+            out.colorRow2[ci] = compiledFilter.row2[ci]
+        }
         out.hasTransformOrClip = hasTransformOrClip
         out.hasColorFilter = hasColorFilter
         out.opacity = opacity
