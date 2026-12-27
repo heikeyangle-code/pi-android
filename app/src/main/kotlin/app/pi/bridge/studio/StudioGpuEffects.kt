@@ -552,7 +552,9 @@ void main() {
     @Volatile
     private var cachedVirtualDisplayPreservesAlpha: Boolean? = null
 
-    private val renderCacheSessionSeq = AtomicLong(0L)
+    // Seed with wall-clock epoch micros so /local/__pi_r<seq>/ never collides with
+    // WebView's persistent HTTP disk cache (max-age=3600) across App process restarts.
+    private val renderCacheSessionSeq = AtomicLong(System.currentTimeMillis().coerceAtLeast(1L) * 1000L)
 
     private class PrefetchJob(
         val batchStart: Int,
