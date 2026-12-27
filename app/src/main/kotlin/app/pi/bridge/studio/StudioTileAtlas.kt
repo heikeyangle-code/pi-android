@@ -94,12 +94,10 @@ internal object StudioTileAtlas {
             return single
         }
         val heavyDom = htmlIsHeavyDom(html)
-        // 3x3 fits opaque 720p (3840x2172) inside the 4K pixel budget without a concurrent hardware
-        // video decoder. Transparent real-footage overlays cap at 2x2 (4 tiles) so SurfaceFlinger
-        // alpha compositing + 4 iframe reflows stay well below mobile SoC thermal throttling walls
-        // while depth-1 prefetch still hides the single VSync per 4 frames.
-        val canUse3x3 = !transparentBackground &&
-            totalFrames >= 9 &&
+        // 3x3 fits 720p (3840x2172) and 720x1280 portrait (2160x3852 = 8.32M px) inside the
+        // 4096 max dimension and 3840x2200 pixel budget for both opaque and transparent overlays
+        // (cuts 503-frame renders from 126 batches to 56 batches); 1080p/4K still cap at 2x2/1x1.
+        val canUse3x3 = totalFrames >= 9 &&
             !heavyDom &&
             maxTiles >= 9
         // Static MemAvailable gating is intentionally disabled: Android keeps RAM filled with
@@ -132,6 +130,39 @@ internal object StudioTileAtlas {
             }
         }
         return single
+    }
+
+    /**
+     * Exponential moving average of completed (non-unchanged) atlas batch commit latency in ms.
+     * Adapts recovery nudges and visual-state barrier ceilings smoothly under thermal throttling
+     * so warm SoCs never suffer premature invalidate/force-stamp double-raster storms.
+     */
+    internal fun updateBatchDurationEmaMs(prevEmaMs: Double, sampleMs: Long): Double {
+        val clamped = sampleMs.coerceIn(4L, 4000L).toDouble()
+        if (prevEmaMs <= 0.0) return clamped
+        return prevEmaMs * 0.75 + clamped * 0.25
+    }
+
+    /**
+     * Adaptive hard safety ceiling for [android.webkit.WebView.postVisualStateCallback].
+     * Scales up when the device throttles thermally so heavy image/SVG tiles still finish
+     * Chromium TileManager rasterization and pending-tree activation instead of timing out early.
+     */
+    internal fun computeVisualStateTimeoutMs(emaBatchMs: Double): Long {
+        if (emaBatchMs <= 0.0) return 500L
+        return (emaBatchMs * 3.0).toLong().coerceIn(500L, 1500L)
+    }
+
+    /**
+     * Adaptive `(invalidateMs, forceStampRepaintMs)` thresholds for `awaitAtlasBatchSeq`.
+     * Cold runs recover promptly if a VirtualDisplay misses a draw; warm/throttled runs avoid
+     * interrupting in-flight Chromium rasterization and amplifying thermal jitter.
+     */
+    internal fun computeAtlasNudgeThresholdsMs(emaBatchMs: Double): Pair<Long, Long> {
+        val base = if (emaBatchMs <= 0.0) 60.0 else emaBatchMs
+        val invalidateMs = (base * 1.8).toLong().coerceIn(90L, 400L)
+        val forceStampMs = (base * 4.0).toLong().coerceIn(500L, 1600L)
+        return invalidateMs to forceStampMs
     }
 
     /**

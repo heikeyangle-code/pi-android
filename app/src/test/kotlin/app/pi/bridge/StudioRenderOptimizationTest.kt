@@ -133,7 +133,7 @@ class StudioRenderOptimizationTest {
     }
 
     @Test
-    fun `tile atlas selects 3x3 only for small opaque tiles and caps 1080p at 2x2`() {
+    fun `tile atlas selects 3x3 for 720p opaque and transparent tiles and caps 1080p at 2x2`() {
         val simpleHtml = "<html><body><div>hello</div></body></html>"
         // 720p: 3x3 = 3840x2160 fits the 4096 virtual-display dimension and 4K pixel budget.
         val l720 = StudioTileAtlas.selectAtlasLayout(
@@ -175,8 +175,8 @@ class StudioRenderOptimizationTest {
         assertEquals(2, lPortrait.cols)
         assertEquals(2, lPortrait.rows)
 
-        // Transparent 720x1280 portrait (real-footage overlay): capped at 2x2 (4 tiles, 1440x2568)
-        // to avoid 4K transparent SurfaceFlinger + 9-iframe thermal throttling alongside video decode/encode.
+        // Transparent 720x1280 portrait (real-footage overlay): 3x3 = 2160x3852 fits the 4096
+        // max dimension and 4K pixel budget (cuts 504-frame renders from 126 to 56 batches).
         val lPortrait720 = StudioTileAtlas.selectAtlasLayout(
             tileW = 720,
             tileH = 1280,
@@ -186,9 +186,9 @@ class StudioRenderOptimizationTest {
             transparentBackground = true,
             availableRamBytes = 1L * 1024L * 1024L * 1024L,
         )
-        assertEquals(2, lPortrait720.cols)
-        assertEquals(2, lPortrait720.rows)
-        assertEquals(4, lPortrait720.batchSize)
+        assertEquals(3, lPortrait720.cols)
+        assertEquals(3, lPortrait720.rows)
+        assertEquals(9, lPortrait720.batchSize)
 
         // 4K: no multi-tile layout fits.
         val l4k = StudioTileAtlas.selectAtlasLayout(
@@ -202,7 +202,7 @@ class StudioRenderOptimizationTest {
         )
         assertFalse(l4k.isTiled)
 
-        // Transparent 720p landscape also caps at 2x2 (2560x1448).
+        // Transparent 720p landscape also fits 3x3 (3840x2172).
         val lTrans = StudioTileAtlas.selectAtlasLayout(
             tileW = 1280,
             tileH = 720,
@@ -212,9 +212,9 @@ class StudioRenderOptimizationTest {
             transparentBackground = true,
             availableRamBytes = 2L * 1024L * 1024L * 1024L,
         )
-        assertEquals(2, lTrans.cols)
-        assertEquals(2, lTrans.rows)
-        assertEquals(4, lTrans.batchSize)
+        assertEquals(3, lTrans.cols)
+        assertEquals(3, lTrans.rows)
+        assertEquals(9, lTrans.batchSize)
 
         // Heavy DOM (>=16 <img>) gets 2x2 at 1080p regardless of available RAM.
         val heavyHtml = "<html><body>" + "<img src=\"a.jpg\">".repeat(20) + "</body></html>"
@@ -467,5 +467,57 @@ class StudioRenderOptimizationTest {
         // Non-numeric prefix must not be stripped.
         val literal = WebViewLocalMediaResponder.classifyLocalPath("/local/__pi_rabc/hero.png", null)
         assertEquals(WebViewLocalMediaResponder.LocalRoute.RelativeAsset("__pi_rabc/hero.png"), literal)
+    }
+
+    @Test
+    fun `atlas adaptive thermal pacing scales smoothly from cold to throttled SoC`() {
+        // Initial cold sample seeds EMA directly
+        val ema1 = StudioTileAtlas.updateBatchDurationEmaMs(0.0, 40L)
+        assertEquals(40.0, ema1, 1e-6)
+        // Subsequent sample blends 75/25
+        val ema2 = StudioTileAtlas.updateBatchDurationEmaMs(ema1, 200L)
+        assertEquals(80.0, ema2, 1e-6)
+
+        // Cold run: prompt recovery without premature 35ms interrupts, >= 500ms visual-state ceiling
+        assertEquals(500L, StudioTileAtlas.computeVisualStateTimeoutMs(40.0))
+        val (coldInv, coldForce) = StudioTileAtlas.computeAtlasNudgeThresholdsMs(40.0)
+        assertEquals(90L, coldInv)
+        assertEquals(500L, coldForce)
+
+        // Warm throttled SoC (200ms/batch): visual-state ceiling rises to 600ms so heavy photo tiles
+        // still activate cleanly, while invalidate/force-stamp stay well above 200ms to prevent
+        // self-inflicted double-raster storms.
+        assertEquals(600L, StudioTileAtlas.computeVisualStateTimeoutMs(200.0))
+        val (warmInv, warmForce) = StudioTileAtlas.computeAtlasNudgeThresholdsMs(200.0)
+        assertEquals(360L, warmInv)
+        assertEquals(800L, warmForce)
+
+        // Heavy throttling (800ms/batch): safely bounded ceilings
+        assertEquals(1500L, StudioTileAtlas.computeVisualStateTimeoutMs(800.0))
+        val (hotInv, hotForce) = StudioTileAtlas.computeAtlasNudgeThresholdsMs(800.0)
+        assertEquals(400L, hotInv)
+        assertEquals(1600L, hotForce)
+    }
+
+    @Test
+    fun `deterministic clock shim caches unchanged video state and avoids duplicate animation syncs`() {
+        val injected = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><video src=\"a.mp4\"></video><div>text</div></body></html>",
+            authoredW = 720,
+            authoredH = 1280,
+            renderW = 720,
+            renderH = 1280,
+            transparentBg = true,
+            disableWillChange = false,
+            reportDirtyBand = false,
+            videoNaturalJson = "{\"v1\":[720,1280]}",
+            atlasTileStampH = 4,
+        )
+        assertTrue(injected.contains("__piVideoChainDirtyRev"))
+        assertTrue(injected.contains("__piComputeVideoWinSig"))
+        assertTrue(injected.contains("__piAnimStructRev !== __piPreUserAnimRev"))
+        assertTrue(injected.contains("Array.isArray(__piLastAnims)"))
+        assertTrue(injected.contains("document.images"))
+        assertTrue(injected.contains("document.getElementsByTagName('video')"))
     }
 }

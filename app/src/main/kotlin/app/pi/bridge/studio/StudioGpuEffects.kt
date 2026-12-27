@@ -61,6 +61,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -559,6 +560,7 @@ void main() {
     private class PrefetchJob(
         val batchStart: Int,
         val seq: Int,
+        val startedAtMs: Long = android.os.SystemClock.uptimeMillis(),
         val latch: CountDownLatch = CountDownLatch(1),
         val error: AtomicReference<Throwable?> = AtomicReference(null),
         val unchanged: AtomicBoolean = AtomicBoolean(false),
@@ -819,6 +821,8 @@ void main() {
                 private var currentVideoFx: String = ""
                 private var batchVideoFx: List<String> = emptyList()
                 private var atlasBatchSeq: Int = 0
+                @Volatile
+                private var batchDurationEmaMs: Double = 0.0
                 private var stampFboId: Int = 0
                 private var stampTexId: Int = 0
                 private var stampTexW: Int = 0
@@ -1729,7 +1733,14 @@ void main() {
                             onDone()
                         }
                     }
-                    postMainDelayed(350L) { finish() }
+                    val timeoutMs = StudioTileAtlas.computeVisualStateTimeoutMs(batchDurationEmaMs)
+                    val gentleNudgeMs = (timeoutMs / 6L).coerceIn(60L, 180L)
+                    postMainDelayed(gentleNudgeMs) {
+                        if (!completed.get() && !released.get() && !renderProcessDead.get()) {
+                            runCatching { wv.postInvalidateOnAnimation() }
+                        }
+                    }
+                    postMainDelayed(timeoutMs) { finish() }
                     try {
                         wv.postVisualStateCallback(
                             visualStateSeq.incrementAndGet(),
@@ -1842,6 +1853,8 @@ void main() {
                     batchVideoFx = job.videoFx.get()
                     if (!job.unchanged.get()) {
                         if (!awaitAtlasBatchSeq(job.seq, 5000L)) return false
+                        val elapsedMs = (android.os.SystemClock.uptimeMillis() - job.startedAtMs).coerceAtLeast(1L)
+                        batchDurationEmaMs = StudioTileAtlas.updateBatchDurationEmaMs(batchDurationEmaMs, elapsedMs)
                     }
                     return true
                 }
@@ -1855,6 +1868,8 @@ void main() {
                 private fun awaitAtlasBatchSeq(expectedSeq: Int, timeoutMs: Long): Boolean {
                     val startMs = android.os.SystemClock.uptimeMillis()
                     val deadlineMs = startMs + timeoutMs
+                    val (invalidateThresholdMs, forceStampThresholdMs) =
+                        StudioTileAtlas.computeAtlasNudgeThresholdsMs(batchDurationEmaMs)
                     var nudgedInvalidate = false
                     var nudgedForceStamp = false
                     while (!released.get() && !renderProcessDead.get()) {
@@ -1862,7 +1877,7 @@ void main() {
                         synchronized(frameLock) {
                             if (frameAvailable.get()) {
                                 frameAvailable.set(false)
-                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 4)
+                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 16)
                             }
                         }
                         if (toDrain > 0) {
@@ -1883,10 +1898,10 @@ void main() {
                         val remaining = deadlineMs - nowMs
                         if (remaining <= 0L) return false
                         val elapsed = nowMs - startMs
-                        if (!nudgedInvalidate && elapsed >= 35L) {
+                        if (!nudgedInvalidate && elapsed >= invalidateThresholdMs) {
                             nudgedInvalidate = true
                             postMainDelayed(0L) { runCatching { webViewRef.get()?.invalidate() } }
-                        } else if (!nudgedForceStamp && elapsed >= 250L) {
+                        } else if (!nudgedForceStamp && elapsed >= forceStampThresholdMs) {
                             nudgedForceStamp = true
                             postMainDelayed(0L) {
                                 runCatching {
@@ -1925,6 +1940,7 @@ void main() {
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
                     val batchVideoFxRef = AtomicReference<List<String>>(emptyList())
+                    val batchStartMs = android.os.SystemClock.uptimeMillis()
                     val seq = nextAtlasBatchSeq()
                     val arrLit = (0 until batchCount).joinToString(",") { i ->
                         String.format(
@@ -2016,6 +2032,8 @@ void main() {
                         if (!awaitAtlasBatchSeq(seq, verifyTimeoutMs)) {
                             throw VideoFrameProcessingException("WebView atlas batch produced no verified frame for seq=$seq")
                         }
+                        val elapsedMs = (android.os.SystemClock.uptimeMillis() - batchStartMs).coerceAtLeast(1L)
+                        batchDurationEmaMs = StudioTileAtlas.updateBatchDurationEmaMs(batchDurationEmaMs, elapsedMs)
                     }
                 }
 
@@ -2564,6 +2582,14 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
   var __piDomRev = 0;
+  var __piAnimStructRev = 0;
+  var __piVideoChainDirtyRev = 1;
+  var __piVideoInFlow = false;
+  var __piLastVideoAnimSig = '';
+  var __piLastAnims = null;
+  var __piVideoFxCacheValid = false;
+  var __piVideoFxCacheKey = '';
+  var __piVideoFxCachePayload = '';
   var __piDomObserver = null;
   var __piSilencingMedia = false;
   window.__piStudioTimeMs = 0;
@@ -2859,10 +2885,23 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         if (rec.target && rec.target.id === '__pi_tile_stamp') continue;
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
+        var attrName = rec.attributeName;
+        if (__piTransparentBg) {
+          if (attrName === 'class' || __piVideoInFlow || (rec.target && (rec.target.tagName === 'VIDEO' || rec.target.tagName === 'STYLE' || (rec.target.getElementsByTagName && rec.target.getElementsByTagName('video').length > 0)))) {
+            __piVideoChainDirtyRev++;
+          }
+        }
+        if (attrName === 'class' || (attrName === 'style' && ((curVal && (curVal.indexOf('animation') >= 0 || curVal.indexOf('transition') >= 0)) || (rec.oldValue && (rec.oldValue.indexOf('animation') >= 0 || rec.oldValue.indexOf('transition') >= 0))))) {
+          __piAnimStructRev++;
+        }
         if (rec.target && isVideoOnlyNode(rec.target, 0)) continue;
         effectiveChanges++;
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
+        if (rec.target && rec.target.parentNode && rec.target.parentNode.tagName === 'STYLE') {
+          __piAnimStructRev++;
+          if (__piTransparentBg) __piVideoChainDirtyRev++;
+        }
         effectiveChanges++;
       } else {
         var added = rec.addedNodes;
@@ -2871,6 +2910,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         if (added && added.length === 1 && (!removed || removed.length === 0) && added[0] && added[0].id === '__pi_tile_stamp') continue;
         effectiveChanges++;
         __piTimedNodesDirty = true;
+        __piAnimStructRev++;
+        if (__piTransparentBg) __piVideoChainDirtyRev++;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
             var nd = added[j];
@@ -2949,7 +2990,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       }
       var parts = [clipSig, String(__piDomRev)];
       if (document.getAnimations) {
-        var anims = document.getAnimations();
+        var anims = Array.isArray(__piLastAnims) ? __piLastAnims : document.getAnimations();
         for (var i = 0; i < anims.length; i++) {
           var a = anims[i];
           var tgt = a.effect && a.effect.target;
@@ -3344,7 +3385,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     return '';
   }
   function __piSelectActiveVideo(){
-    var vids = document.querySelectorAll('video');
+    var vids = document.getElementsByTagName('video');
     if (!vids || vids.length === 0) return null;
     var sec = (window.__piStudioTimeMs || 0) / 1000.0;
     var best = null, bestScore = -1, fallback = null;
@@ -3382,10 +3423,49 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     return best || fallback;
   }
+  function __piComputeVideoWinSig(vids, sec){
+    var out = '';
+    for (var i = 0; i < vids.length; i++) {
+      var vv = vids[i];
+      var hidden = (vv.classList && vv.classList.contains('pi-hf-clip-hidden')) ? 1 : 0;
+      var st = parseSec(vv.getAttribute('data-start'));
+      var dur = parseSec(vv.getAttribute('data-duration'));
+      var en = parseSec(vv.getAttribute('data-end'));
+      if (en === null && st !== null && dur !== null) en = st + dur;
+      var inWin = 1;
+      if (st !== null && sec < st - 0.001) inWin = 0;
+      if (en !== null && sec > en + 0.001) inWin = 0;
+      out += hidden + ':' + inWin + ',';
+    }
+    return out;
+  }
   function __piExtractVideoGpuState(){
     try {
+      var vids = document.getElementsByTagName('video');
+      if (!vids || vids.length === 0) return '';
+      if (__piDomObserver) { try { drainDomMutations(__piDomObserver.takeRecords()); } catch(_){} }
+      var secNow = (window.__piStudioTimeMs || 0) / 1000.0;
+      var vCacheKey = __piVideoChainDirtyRev + '|' + __piLastVideoAnimSig + '|' + __piComputeVideoWinSig(vids, secNow);
+      if (__piVideoFxCacheValid && vCacheKey === __piVideoFxCacheKey) {
+        return __piVideoFxCachePayload;
+      }
       var sel = __piSelectActiveVideo();
-      if (!sel) return '';
+      if (!sel) {
+        __piVideoInFlow = false;
+        __piVideoFxCacheValid = true;
+        __piVideoFxCacheKey = vCacheKey;
+        __piVideoFxCachePayload = '';
+        return '';
+      }
+      var outOfFlow = false;
+      for (var pki = 0; pki < sel.styles.length; pki++) {
+        var posVal = sel.styles[pki] && sel.styles[pki].position;
+        if (posVal === 'fixed' || posVal === 'absolute') {
+          outOfFlow = true;
+          break;
+        }
+      }
+      __piVideoInFlow = !outOfFlow;
       var active = sel.el;
       var canvasW = (typeof __piRenderW === 'number' && __piRenderW > 0) ? __piRenderW : (window.innerWidth || 720);
       var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
@@ -3560,14 +3640,18 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var cId = clipL <= 1e-4 && clipT <= 1e-4 && clipR >= 0.9999 && clipB >= 0.9999;
       var rId = clipRadii[0] <= 0.25 && clipRadii[1] <= 0.25 && clipRadii[2] <= 0.25 && clipRadii[3] <= 0.25;
       var filterStr = filterParts.join(' ').replace(/[;~]/g, ' ').trim();
-      if (hId && cId && rId && !localShapeToken && !maskToken && blendMode === 0 && !filterStr && opacity >= 0.999 && !backfaceHidden) {
-        return '';
+      var outPayload = '';
+      if (!(hId && cId && rId && !localShapeToken && !maskToken && blendMode === 0 && !filterStr && opacity >= 0.999 && !backfaceHidden)) {
+        var hTok = hId ? 'I' : H.map(__piFmt5).join(',');
+        var opTok = __piFmt5(opacity) + (backfaceHidden ? 'b' : '');
+        var clipTok = cId ? 'I' : [clipL, clipT, clipR, clipB].map(__piFmt5).join(',');
+        var radTok = rId ? 'I' : clipRadii.map(__piFmt5).join(',');
+        outPayload = [hTok, opTok, clipTok, radTok, localShapeToken, maskToken, String(blendMode), filterStr].join('~');
       }
-      var hTok = hId ? 'I' : H.map(__piFmt5).join(',');
-      var opTok = __piFmt5(opacity) + (backfaceHidden ? 'b' : '');
-      var clipTok = cId ? 'I' : [clipL, clipT, clipR, clipB].map(__piFmt5).join(',');
-      var radTok = rId ? 'I' : clipRadii.map(__piFmt5).join(',');
-      return [hTok, opTok, clipTok, radTok, localShapeToken, maskToken, String(blendMode), filterStr].join('~');
+      __piVideoFxCacheValid = true;
+      __piVideoFxCacheKey = vCacheKey;
+      __piVideoFxCachePayload = outPayload;
+      return outPayload;
     } catch(e) { return ''; }
   }
   window.__piExtractVideoGpuState = __piExtractVideoGpuState;
@@ -3591,11 +3675,18 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     if (clipSig !== __piLastClipSig || !__piPaintedOnce || forceRepaint) {
       try {
-        var vImgs = document.querySelectorAll('img');
-        for (var vi = 0; vi < vImgs.length; vi++) {
-          if (vImgs[vi].closest && vImgs[vi].closest('.pi-hf-clip-hidden')) continue;
-          var vdp = __piDecodeImg(vImgs[vi], 4000, Boolean(forceRepaint));
-          if (vdp) pendingPromises.push(vdp);
+        var vImgs = document.images;
+        if (vImgs && vImgs.length > 0) {
+          var forceDec = Boolean(forceRepaint);
+          for (var vi = 0; vi < vImgs.length; vi++) {
+            var vim = vImgs[vi];
+            var vSrc = vim.currentSrc || vim.src || '';
+            if (!vSrc) continue;
+            if (!forceDec && __piDecodedImgs && __piDecodedImgs.has(vim) && (!__piDecodedSrc || __piDecodedSrc.get(vim) === vSrc)) continue;
+            if (vim.closest && vim.closest('.pi-hf-clip-hidden')) continue;
+            var vdp = __piDecodeImg(vim, 4000, forceDec);
+            if (vdp) pendingPromises.push(vdp);
+          }
         }
       } catch(e){}
     }
@@ -3606,9 +3697,12 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       }
     } catch(e){}
     function syncDocAnimations(){
+      var vAnimParts = [];
+      __piLastAnims = null;
       try {
         if (document.getAnimations) {
           var anims = document.getAnimations();
+          __piLastAnims = anims;
           for (var i = 0; i < anims.length; i++) {
             try {
               var a = anims[i];
@@ -3623,10 +3717,17 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
               }
               a.pause();
               a.currentTime = localMs;
+              if (__piTransparentBg && tgt && (tgt.tagName === 'VIDEO' || (tgt.getElementsByTagName && tgt.getElementsByTagName('video').length > 0))) {
+                var vct = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+                var vprog = (vct && vct.progress != null && !isNaN(vct.progress)) ? Math.round(vct.progress * 100000) : 'n';
+                var viter = (vct && vct.currentIteration != null && !isNaN(vct.currentIteration)) ? vct.currentIteration : 'n';
+                vAnimParts.push(vprog + ':' + viter);
+              }
             } catch(e){}
           }
         }
       } catch(e){}
+      __piLastVideoAnimSig = vAnimParts.join(',');
     }
     syncDocAnimations();
     try {
@@ -3687,7 +3788,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       }
     } catch(e){}
     if (__piDomObserver) { try { drainDomMutations(__piDomObserver.takeRecords()); } catch(_){} }
-    var __piPreUserSeekRev = __piDomRev;
+    var __piPreUserAnimRev = __piAnimStructRev;
     try {
       window.dispatchEvent(new CustomEvent('hf-seek', {
         detail: {
@@ -3707,17 +3808,23 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
     // Drain mutations caused by user seek hooks (hf-seek / __hf.seek / __piSeek / seekTo) so
     // dynamically inserted/swapped <img> elements decode before stamp commit and newly triggered
-    // CSS animations are paused and seeked deterministically.
+    // CSS animations are paused and seeked deterministically — without forcing a duplicate
+    // document.getAnimations() or querySelectorAll('img') on plain style/text frames.
     try {
       if (__piDomObserver) { drainDomMutations(__piDomObserver.takeRecords()); }
-      var postImgs = document.querySelectorAll('img');
-      for (var pvi = 0; pvi < postImgs.length; pvi++) {
-        var pim = postImgs[pvi];
-        if (pim.closest && pim.closest('.pi-hf-clip-hidden')) continue;
-        var pvdp = __piDecodeImg(pim, 4000, false);
-        if (pvdp) pendingPromises.push(pvdp);
+      var postImgs = document.images;
+      if (postImgs && postImgs.length > 0) {
+        for (var pvi = 0; pvi < postImgs.length; pvi++) {
+          var pim = postImgs[pvi];
+          var pSrc = pim.currentSrc || pim.src || '';
+          if (!pSrc) continue;
+          if (__piDecodedImgs && __piDecodedImgs.has(pim) && (!__piDecodedSrc || __piDecodedSrc.get(pim) === pSrc)) continue;
+          if (pim.closest && pim.closest('.pi-hf-clip-hidden')) continue;
+          var pvdp = __piDecodeImg(pim, 4000, false);
+          if (pvdp) pendingPromises.push(pvdp);
+        }
       }
-      if (__piDomRev !== __piPreUserSeekRev) {
+      if (__piAnimStructRev !== __piPreUserAnimRev) {
         syncDocAnimations();
       }
     } catch(e){}
@@ -3750,6 +3857,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     return __piAppendVideoFx('1');
     } finally {
       __piSeekVideoOnlyMap = null;
+      __piLastAnims = null;
     }
   };
   function transparentizeVideoAncestors(){
