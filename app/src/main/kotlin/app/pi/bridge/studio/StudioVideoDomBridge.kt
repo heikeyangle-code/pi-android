@@ -1,0 +1,600 @@
+package app.pi.bridge.studio
+
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Pure-JVM CSS-to-GPU video compositing bridge compiling DOM `<video>` (and ancestor wrapper)
+ * styles into single-pass OpenGL ES 2.0 uniforms:
+ * - 3x3 projective homography (`transform`, W3C Level 2 `translate`/`rotate`/`scale`, `perspective`,
+ *   `perspective-origin`, `object-fit`/`object-position`, and `backface-visibility: hidden`)
+ * - Screen-space `overflow: hidden/clip` intersection + 4-corner independent `border-radius` SDF
+ * - Local-space rotated/shaped `clip-path` (`inset`, `xywh`, `rect`, `circle`, `ellipse`, `polygon` <= 8 verts)
+ * - W3C Filter Effects Level 1 (`brightness`, `contrast`, `saturate`, `grayscale`, `sepia`,
+ *   `hue-rotate`, `invert`, `opacity`, `blur`) with LRU compilation cache
+ * - 2-stop `mask-image` (`linear-gradient` / `radial-gradient`) feathering
+ * - W3C separable `mix-blend-mode` compositing against the video backdrop color (`uVideoBgAndMeta.rgb`)
+ */
+internal object StudioVideoDomBridge {
+
+    private const val EPS = 1e-5
+    private const val FILTER_CACHE_MAX = 32
+    internal const val MAX_POLYGON_VERTICES = 8
+
+    internal const val SHAPE_NONE = 0
+    internal const val SHAPE_ROUNDED_RECT = 1
+    internal const val SHAPE_ELLIPSE = 2
+    internal const val SHAPE_POLYGON = 3
+
+    internal const val MASK_NONE = 0
+    internal const val MASK_LINEAR = 1
+    internal const val MASK_RADIAL = 2
+
+    private val FILTER_FUNC_REGEX = Regex("""([a-z-]+)\s*\(([^)]*)\)""", RegexOption.IGNORE_CASE)
+    private val INLINE_VIDEO_STYLE_REGEX = Regex(
+        """\b(?:transform|translate|rotate|scale|filter|clip-path|border-radius|perspective|backface-visibility|mix-blend-mode|mask-image|-webkit-mask-image|overflow)\s*:""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val INLINE_OPACITY_REGEX = Regex(
+        """\bopacity\s*:\s*([0-9]*\.?[0-9]+)(%?)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val STYLE_BLOCK_VIDEO_EFFECT_REGEX = Regex(
+        """(?:\bvideo\b|video-wrap|video-box|video-container|video-stage|\.vw\b)[^\{]*\{[^}]*\b(?:transform|translate|rotate|scale|filter|clip-path|border-radius|perspective|backface-visibility|mix-blend-mode|mask-image|-webkit-mask-image|opacity)\s*:""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val filterCacheLock = Any()
+    private val filterCache = object : LinkedHashMap<String, CompiledCssFilter>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CompiledCssFilter>?): Boolean =
+            size > FILTER_CACHE_MAX
+    }
+
+    internal data class CompiledCssFilter(
+        val row0: FloatArray,
+        val row1: FloatArray,
+        val row2: FloatArray,
+        val blurPx: Float,
+        val opacityMul: Float = 1f,
+        val isIdentity: Boolean,
+    ) {
+        companion object {
+            val IDENTITY = CompiledCssFilter(
+                row0 = floatArrayOf(1f, 0f, 0f, 0f),
+                row1 = floatArrayOf(0f, 1f, 0f, 0f),
+                row2 = floatArrayOf(0f, 0f, 1f, 0f),
+                blurPx = 0f,
+                opacityMul = 1f,
+                isIdentity = true,
+            )
+        }
+    }
+
+    internal data class VideoGpuTransformState(
+        val invRow0: FloatArray,      // (h00, h01, h02, opacity)
+        val invRow1: FloatArray,      // (h10, h11, h12, blurPx)
+        val invRow2: FloatArray,      // (h20, h21, h22, blendMode)
+        val clipRect: FloatArray,     // (clipL, clipT, clipR, clipB) in DOM UV [0..1]
+        val clipRadii: FloatArray,    // (rTR, rBR, rTL, rBL) normalized by renderH (IQ sdRoundedBox order)
+        val clipLocal0: FloatArray,   // (La, Lb, Lc, Ld) 2x2 local inverse of nearest shaped/rotated clip node
+        val clipLocal1: FloatArray,   // (Le, Lf, shapeType, shapeAspect)
+        val clipShape: FloatArray,    // rect:(l,t,r,b) | ellipse:(cx,cy,rx,ry) | poly:(count,0,0,0)
+        val clipShapeRadii: FloatArray, // local rounded-rect 4 corners (rTR, rBR, rTL, rBL) normalized by clipBoxH
+        val polyPts: FloatArray,      // 16 floats = 8 (x,y) vertices packed into 4 vec4s
+        val mask0: FloatArray,        // (maskType, dx/cx, dy/cy, s0/r0)
+        val mask1: FloatArray,        // (s1/r1, a0, a1, 0)
+        val colorRow0: FloatArray,    // (m00, m01, m02, t0)
+        val colorRow1: FloatArray,    // (m10, m11, m12, t1)
+        val colorRow2: FloatArray,    // (m20, m21, m22, t2)
+        val hasTransformOrClip: Boolean,
+        val hasColorFilter: Boolean,
+        val opacity: Float,
+        val blurPx: Float,
+        val blendMode: Int,
+        val shapeType: Int,
+        val maskType: Int,
+    ) {
+        companion object {
+            val IDENTITY = VideoGpuTransformState(
+                invRow0 = floatArrayOf(1f, 0f, 0f, 1f),
+                invRow1 = floatArrayOf(0f, 1f, 0f, 0f),
+                invRow2 = floatArrayOf(0f, 0f, 1f, 0f),
+                clipRect = floatArrayOf(0f, 0f, 1f, 1f),
+                clipRadii = floatArrayOf(0f, 0f, 0f, 0f),
+                clipLocal0 = floatArrayOf(1f, 0f, 0f, 1f),
+                clipLocal1 = floatArrayOf(0f, 0f, 0f, 1f),
+                clipShape = floatArrayOf(0f, 0f, 1f, 1f),
+                clipShapeRadii = floatArrayOf(0f, 0f, 0f, 0f),
+                polyPts = FloatArray(MAX_POLYGON_VERTICES * 2),
+                mask0 = floatArrayOf(0f, 0f, 0f, 0f),
+                mask1 = floatArrayOf(1f, 1f, 1f, 0f),
+                colorRow0 = floatArrayOf(1f, 0f, 0f, 0f),
+                colorRow1 = floatArrayOf(0f, 1f, 0f, 0f),
+                colorRow2 = floatArrayOf(0f, 0f, 1f, 0f),
+                hasTransformOrClip = false,
+                hasColorFilter = false,
+                opacity = 1f,
+                blurPx = 0f,
+                blendMode = 0,
+                shapeType = SHAPE_NONE,
+                maskType = MASK_NONE,
+            )
+        }
+    }
+
+    internal fun determinant3x3RowMajor(m: DoubleArray): Double {
+        if (m.size != 9) return 0.0
+        val c00 = m[4] * m[8] - m[5] * m[7]
+        val c01 = -(m[3] * m[8] - m[5] * m[6])
+        val c02 = m[3] * m[7] - m[4] * m[6]
+        return m[0] * c00 + m[1] * c01 + m[2] * c02
+    }
+
+    /**
+     * Inverts a row-major 3x3 projective homography matrix `m` (`size == 9`).
+     * Returns null if singular (`|det| < 1e-10`).
+     */
+    internal fun invert3x3RowMajor(m: DoubleArray): DoubleArray? {
+        if (m.size != 9) return null
+        val a = m[0]; val b = m[1]; val c = m[2]
+        val d = m[3]; val e = m[4]; val f = m[5]
+        val g = m[6]; val h = m[7]; val i = m[8]
+
+        val c00 = e * i - f * h
+        val c01 = -(d * i - f * g)
+        val c02 = d * h - e * g
+        val c10 = -(b * i - c * h)
+        val c11 = a * i - c * g
+        val c12 = -(a * h - b * g)
+        val c20 = b * f - c * e
+        val c21 = -(a * f - c * d)
+        val c22 = a * e - b * d
+
+        val det = a * c00 + b * c01 + c * c02
+        if (!det.isFinite() || abs(det) < 1e-10) return null
+        val invDet = 1.0 / det
+        val inv = doubleArrayOf(
+            c00 * invDet, c10 * invDet, c20 * invDet,
+            c01 * invDet, c11 * invDet, c21 * invDet,
+            c02 * invDet, c12 * invDet, c22 * invDet,
+        )
+        // Normalize projective scale while preserving sign of w so validW stays consistent.
+        val w = inv[8]
+        if (w.isFinite() && abs(w) > 1e-6) {
+            val nw = 1.0 / abs(w)
+            for (k in 0 until 9) inv[k] *= nw
+        }
+        return inv
+    }
+
+    private fun parseCssNumber(raw: String, defaultVal: Double): Double {
+        val s = raw.trim()
+        if (s.isEmpty()) return defaultVal
+        val isPct = s.endsWith("%")
+        val numStr = if (isPct) s.dropLast(1).trim() else s
+        val v = numStr.toDoubleOrNull() ?: return defaultVal
+        if (!v.isFinite()) return defaultVal
+        return if (isPct) v / 100.0 else v
+    }
+
+    private fun parseCssAngleRad(raw: String): Double {
+        val s = raw.trim().lowercase(Locale.US)
+        if (s.isEmpty()) return 0.0
+        val deg = when {
+            s.endsWith("deg") -> s.dropLast(3).trim().toDoubleOrNull() ?: 0.0
+            s.endsWith("rad") -> (s.dropLast(3).trim().toDoubleOrNull() ?: 0.0) * (180.0 / PI)
+            s.endsWith("grad") -> (s.dropLast(4).trim().toDoubleOrNull() ?: 0.0) * 0.9
+            s.endsWith("turn") -> (s.dropLast(4).trim().toDoubleOrNull() ?: 0.0) * 360.0
+            else -> s.toDoubleOrNull() ?: 0.0
+        }
+        if (!deg.isFinite()) return 0.0
+        return deg * (PI / 180.0)
+    }
+
+    private fun parseCssPx(raw: String): Double {
+        val s = raw.trim().lowercase(Locale.US)
+        if (s.isEmpty()) return 0.0
+        val numStr = if (s.endsWith("px")) s.dropLast(2).trim() else s
+        val v = numStr.toDoubleOrNull() ?: return 0.0
+        return if (v.isFinite() && v > 0.0) v else 0.0
+    }
+
+    private fun leftMultiply3x4(a: DoubleArray, b: DoubleArray): DoubleArray {
+        val out = DoubleArray(12)
+        for (r in 0 until 3) {
+            val ar0 = a[r * 4 + 0]
+            val ar1 = a[r * 4 + 1]
+            val ar2 = a[r * 4 + 2]
+            val art = a[r * 4 + 3]
+            out[r * 4 + 0] = ar0 * b[0] + ar1 * b[4] + ar2 * b[8]
+            out[r * 4 + 1] = ar0 * b[1] + ar1 * b[5] + ar2 * b[9]
+            out[r * 4 + 2] = ar0 * b[2] + ar1 * b[6] + ar2 * b[10]
+            out[r * 4 + 3] = ar0 * b[3] + ar1 * b[7] + ar2 * b[11] + art
+        }
+        return out
+    }
+
+    /**
+     * Compiles a CSS `filter` string in exact W3C Filter Effects Level 1 left-to-right order into
+     * a single 3x4 affine RGB color matrix plus accumulated Gaussian blur radius and opacity factor.
+     * Results are cached in a 32-entry LRU map to eliminate per-frame regex parsing on static filters.
+     */
+    internal fun compileCssFilterChain(filterStr: String?): CompiledCssFilter {
+        val trimmed = filterStr?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals("none", ignoreCase = true)) {
+            return CompiledCssFilter.IDENTITY
+        }
+        synchronized(filterCacheLock) {
+            filterCache[trimmed]?.let { return it }
+        }
+        var m = doubleArrayOf(
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+        )
+        var blurPx = 0.0
+        var opacityMul = 1.0
+        for (match in FILTER_FUNC_REGEX.findAll(trimmed)) {
+            val fn = match.groupValues[1].lowercase(Locale.US)
+            val arg = match.groupValues[2].trim()
+            val fnMat: DoubleArray? = when (fn) {
+                "brightness" -> {
+                    val v = parseCssNumber(arg, 1.0).coerceIn(0.0, 8.0)
+                    doubleArrayOf(
+                        v, 0.0, 0.0, 0.0,
+                        0.0, v, 0.0, 0.0,
+                        0.0, 0.0, v, 0.0,
+                    )
+                }
+                "contrast" -> {
+                    val v = parseCssNumber(arg, 1.0).coerceIn(0.0, 8.0)
+                    val t = 0.5 * (1.0 - v)
+                    doubleArrayOf(
+                        v, 0.0, 0.0, t,
+                        0.0, v, 0.0, t,
+                        0.0, 0.0, v, t,
+                    )
+                }
+                "saturate" -> {
+                    val s = parseCssNumber(arg, 1.0).coerceIn(0.0, 8.0)
+                    doubleArrayOf(
+                        0.2126 + 0.7874 * s, 0.7152 - 0.7152 * s, 0.0722 - 0.0722 * s, 0.0,
+                        0.2126 - 0.2126 * s, 0.7152 + 0.2848 * s, 0.0722 - 0.0722 * s, 0.0,
+                        0.2126 - 0.2126 * s, 0.7152 - 0.7152 * s, 0.0722 + 0.9278 * s, 0.0,
+                    )
+                }
+                "grayscale" -> {
+                    val g = parseCssNumber(arg, 0.0).coerceIn(0.0, 1.0)
+                    val s = 1.0 - g
+                    doubleArrayOf(
+                        0.2126 + 0.7874 * s, 0.7152 - 0.7152 * s, 0.0722 - 0.0722 * s, 0.0,
+                        0.2126 - 0.2126 * s, 0.7152 + 0.2848 * s, 0.0722 - 0.0722 * s, 0.0,
+                        0.2126 - 0.2126 * s, 0.7152 - 0.7152 * s, 0.0722 + 0.9278 * s, 0.0,
+                    )
+                }
+                "sepia" -> {
+                    val t = parseCssNumber(arg, 0.0).coerceIn(0.0, 1.0)
+                    val inv = 1.0 - t
+                    doubleArrayOf(
+                        inv + 0.393 * t, 0.769 * t, 0.189 * t, 0.0,
+                        0.349 * t, inv + 0.686 * t, 0.168 * t, 0.0,
+                        0.272 * t, 0.534 * t, inv + 0.131 * t, 0.0,
+                    )
+                }
+                "hue-rotate" -> {
+                    val rad = parseCssAngleRad(arg)
+                    val c = cos(rad)
+                    val s = sin(rad)
+                    doubleArrayOf(
+                        0.213 + 0.787 * c - 0.213 * s, 0.715 - 0.715 * c - 0.715 * s, 0.072 - 0.072 * c + 0.928 * s, 0.0,
+                        0.213 - 0.213 * c + 0.143 * s, 0.715 + 0.285 * c + 0.140 * s, 0.072 - 0.072 * c - 0.283 * s, 0.0,
+                        0.213 - 0.213 * c - 0.787 * s, 0.715 - 0.715 * c + 0.715 * s, 0.072 + 0.928 * c + 0.072 * s, 0.0,
+                    )
+                }
+                "invert" -> {
+                    val t = parseCssNumber(arg, 0.0).coerceIn(0.0, 1.0)
+                    val sc = 1.0 - 2.0 * t
+                    doubleArrayOf(
+                        sc, 0.0, 0.0, t,
+                        0.0, sc, 0.0, t,
+                        0.0, 0.0, sc, t,
+                    )
+                }
+                "opacity" -> {
+                    opacityMul *= parseCssNumber(arg, 1.0).coerceIn(0.0, 1.0)
+                    null
+                }
+                "blur" -> {
+                    blurPx = (blurPx + parseCssPx(arg).coerceIn(0.0, 64.0)).coerceIn(0.0, 64.0)
+                    null
+                }
+                else -> null
+            }
+            if (fnMat != null) {
+                m = leftMultiply3x4(fnMat, m)
+            }
+        }
+        val colorIdentity =
+            abs(m[0] - 1.0) < EPS && abs(m[1]) < EPS && abs(m[2]) < EPS && abs(m[3]) < EPS &&
+                abs(m[4]) < EPS && abs(m[5] - 1.0) < EPS && abs(m[6]) < EPS && abs(m[7]) < EPS &&
+                abs(m[8]) < EPS && abs(m[9]) < EPS && abs(m[10] - 1.0) < EPS && abs(m[11]) < EPS
+        val blurF = blurPx.toFloat()
+        val opF = opacityMul.toFloat().coerceIn(0f, 1f)
+        val compiled = CompiledCssFilter(
+            row0 = floatArrayOf(m[0].toFloat(), m[1].toFloat(), m[2].toFloat(), m[3].toFloat()),
+            row1 = floatArrayOf(m[4].toFloat(), m[5].toFloat(), m[6].toFloat(), m[7].toFloat()),
+            row2 = floatArrayOf(m[8].toFloat(), m[9].toFloat(), m[10].toFloat(), m[11].toFloat()),
+            blurPx = blurF,
+            opacityMul = opF,
+            isIdentity = colorIdentity && blurF < 0.25f && opF >= 0.999f,
+        )
+        synchronized(filterCacheLock) {
+            filterCache[trimmed] = compiled
+        }
+        return compiled
+    }
+
+    private fun isColorMatrixIdentity(f: CompiledCssFilter): Boolean =
+        abs(f.row0[0] - 1f) < EPS.toFloat() && abs(f.row0[1]) < EPS.toFloat() && abs(f.row0[2]) < EPS.toFloat() && abs(f.row0[3]) < EPS.toFloat() &&
+            abs(f.row1[0]) < EPS.toFloat() && abs(f.row1[1] - 1f) < EPS.toFloat() && abs(f.row1[2]) < EPS.toFloat() && abs(f.row1[3]) < EPS.toFloat() &&
+            abs(f.row2[0]) < EPS.toFloat() && abs(f.row2[1]) < EPS.toFloat() && abs(f.row2[2] - 1f) < EPS.toFloat() && abs(f.row2[3]) < EPS.toFloat()
+
+    private fun parseFloatSafe(raw: String?, defaultVal: Float): Float =
+        raw?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() } ?: defaultVal
+
+    /**
+     * Parses the compact tilde-delimited JS payload format (safe inside `;`-delimited `|VB:` batches):
+     * `H~opacity[b]~clipRect~clipRadii~localShape~mask~blend~filterStr`
+     * (or shorthand `I` for exact identity).
+     */
+    internal fun parseVideoTransformPayload(payload: String?, renderH: Int): VideoGpuTransformState {
+        val raw = payload?.trim().orEmpty()
+        if (raw.isEmpty() || raw == "I") return VideoGpuTransformState.IDENTITY
+
+        val parts = raw.split('~', limit = 8)
+        val hToken = parts.getOrNull(0)?.trim().orEmpty()
+        var forwardDet = 1.0
+        val inv: DoubleArray = if (hToken.isEmpty() || hToken == "I") {
+            doubleArrayOf(
+                1.0, 0.0, 0.0,
+                0.0, 1.0, 0.0,
+                0.0, 0.0, 1.0,
+            )
+        } else {
+            val hVals = hToken.split(',')
+            if (hVals.size != 9) return VideoGpuTransformState.IDENTITY
+            val forward = DoubleArray(9)
+            for (k in 0 until 9) {
+                val dv = hVals[k].trim().toDoubleOrNull() ?: return VideoGpuTransformState.IDENTITY
+                if (!dv.isFinite()) return VideoGpuTransformState.IDENTITY
+                forward[k] = dv
+            }
+            forwardDet = determinant3x3RowMajor(forward)
+            invert3x3RowMajor(forward) ?: doubleArrayOf(
+                1.0, 0.0, 0.0,
+                0.0, 1.0, 0.0,
+                0.0, 0.0, 1.0,
+            )
+        }
+
+        val opRaw = parts.getOrNull(1)?.trim().orEmpty()
+        val backfaceHidden = opRaw.endsWith("b")
+        val opStr = if (backfaceHidden) opRaw.dropLast(1) else opRaw
+        var opacity = parseFloatSafe(opStr, 1f).coerceIn(0f, 1f)
+        // Exact 3D backface-visibility: hidden check via forward homography Jacobian orientation.
+        if (backfaceHidden && forwardDet <= 1e-10) {
+            opacity = 0f
+        }
+
+        // Screen-space overflow:hidden intersection rect
+        var clipL = 0f; var clipT = 0f; var clipR = 1f; var clipB = 1f
+        val clipToken = parts.getOrNull(2)?.trim().orEmpty()
+        if (clipToken.isNotEmpty() && clipToken != "I") {
+            val cVals = clipToken.split(',')
+            if (cVals.size >= 4) {
+                clipL = parseFloatSafe(cVals[0], 0f).coerceIn(0f, 1f)
+                clipT = parseFloatSafe(cVals[1], 0f).coerceIn(0f, 1f)
+                clipR = parseFloatSafe(cVals[2], 1f).coerceIn(0f, 1f)
+                clipB = parseFloatSafe(cVals[3], 1f).coerceIn(0f, 1f)
+                if (clipR <= clipL || clipB <= clipT) opacity = 0f
+            }
+        }
+
+        // 4 independent corner radii (TL, TR, BR, BL in px -> IQ order TR, BR, TL, BL normalized by renderH)
+        val safeH = renderH.coerceAtLeast(1).toFloat()
+        var rTL = 0f; var rTR = 0f; var rBR = 0f; var rBL = 0f
+        val radToken = parts.getOrNull(3)?.trim().orEmpty()
+        if (radToken.isNotEmpty() && radToken != "I") {
+            val rVals = radToken.split(',')
+            if (rVals.size >= 4) {
+                rTL = (parseFloatSafe(rVals[0], 0f).coerceAtLeast(0f) / safeH).coerceIn(0f, 0.5f)
+                rTR = (parseFloatSafe(rVals[1], 0f).coerceAtLeast(0f) / safeH).coerceIn(0f, 0.5f)
+                rBR = (parseFloatSafe(rVals[2], 0f).coerceAtLeast(0f) / safeH).coerceIn(0f, 0.5f)
+                rBL = (parseFloatSafe(rVals[3], 0f).coerceAtLeast(0f) / safeH).coerceIn(0f, 0.5f)
+            } else if (rVals.size == 1) {
+                val u = (parseFloatSafe(rVals[0], 0f).coerceAtLeast(0f) / safeH).coerceIn(0f, 0.5f)
+                rTL = u; rTR = u; rBR = u; rBL = u
+            }
+        }
+        val clipRadii = floatArrayOf(rTR, rBR, rTL, rBL)
+
+        // Local-space clip shape (immune to rotation/3D bounding-box inflation)
+        var shapeType = SHAPE_NONE
+        val clipLocal0 = floatArrayOf(1f, 0f, 0f, 1f)
+        val clipLocal1 = floatArrayOf(0f, 0f, 0f, 1f)
+        val clipShape = floatArrayOf(0f, 0f, 1f, 1f)
+        val clipShapeRadii = floatArrayOf(0f, 0f, 0f, 0f)
+        val polyPts = FloatArray(MAX_POLYGON_VERTICES * 2)
+        val shapeToken = parts.getOrNull(4)?.trim().orEmpty()
+        if (shapeToken.length >= 2 && shapeToken[1] == ':') {
+            val kind = shapeToken[0]
+            val sv = shapeToken.substring(2).split(',')
+            if (sv.size >= 7) {
+                clipLocal0[0] = parseFloatSafe(sv[0], 1f)
+                clipLocal0[1] = parseFloatSafe(sv[1], 0f)
+                clipLocal0[2] = parseFloatSafe(sv[2], 0f)
+                clipLocal0[3] = parseFloatSafe(sv[3], 1f)
+                clipLocal1[0] = parseFloatSafe(sv[4], 0f)
+                clipLocal1[1] = parseFloatSafe(sv[5], 0f)
+                val shapeAspect = parseFloatSafe(sv[6], 1f).coerceIn(0.05f, 20f)
+                when (kind) {
+                    'R' -> if (sv.size >= 15) {
+                        shapeType = SHAPE_ROUNDED_RECT
+                        clipShape[0] = parseFloatSafe(sv[7], 0f)
+                        clipShape[1] = parseFloatSafe(sv[8], 0f)
+                        clipShape[2] = parseFloatSafe(sv[9], 1f)
+                        clipShape[3] = parseFloatSafe(sv[10], 1f)
+                        val lrTL = parseFloatSafe(sv[11], 0f).coerceIn(0f, 0.5f)
+                        val lrTR = parseFloatSafe(sv[12], 0f).coerceIn(0f, 0.5f)
+                        val lrBR = parseFloatSafe(sv[13], 0f).coerceIn(0f, 0.5f)
+                        val lrBL = parseFloatSafe(sv[14], 0f).coerceIn(0f, 0.5f)
+                        clipShapeRadii[0] = lrTR; clipShapeRadii[1] = lrBR
+                        clipShapeRadii[2] = lrTL; clipShapeRadii[3] = lrBL
+                    }
+                    'C' -> if (sv.size >= 11) {
+                        shapeType = SHAPE_ELLIPSE
+                        clipShape[0] = parseFloatSafe(sv[7], 0.5f)
+                        clipShape[1] = parseFloatSafe(sv[8], 0.5f)
+                        clipShape[2] = parseFloatSafe(sv[9], 0.5f).coerceAtLeast(0.0001f)
+                        clipShape[3] = parseFloatSafe(sv[10], 0.5f).coerceAtLeast(0.0001f)
+                    }
+                    'P' -> {
+                        val vCount = ((sv.size - 7) / 2).coerceIn(0, MAX_POLYGON_VERTICES)
+                        if (vCount >= 3) {
+                            shapeType = SHAPE_POLYGON
+                            clipShape[0] = vCount.toFloat()
+                            for (vi in 0 until vCount) {
+                                polyPts[vi * 2] = parseFloatSafe(sv[7 + vi * 2], 0f)
+                                polyPts[vi * 2 + 1] = parseFloatSafe(sv[8 + vi * 2], 0f)
+                            }
+                            for (vi in vCount until MAX_POLYGON_VERTICES) {
+                                polyPts[vi * 2] = polyPts[0]
+                                polyPts[vi * 2 + 1] = polyPts[1]
+                            }
+                        }
+                    }
+                }
+                clipLocal1[2] = shapeType.toFloat()
+                clipLocal1[3] = shapeAspect
+            }
+        }
+
+        // 2-stop gradient mask (linear or radial)
+        var maskType = MASK_NONE
+        val mask0 = floatArrayOf(0f, 0f, 0f, 0f)
+        val mask1 = floatArrayOf(1f, 1f, 1f, 0f)
+        val maskToken = parts.getOrNull(5)?.trim().orEmpty()
+        if (maskToken.length >= 2 && maskToken[1] == ':') {
+            val mk = maskToken[0]
+            val mv = maskToken.substring(2).split(',')
+            if (mv.size >= 6) {
+                maskType = when (mk) {
+                    'L' -> MASK_LINEAR
+                    'R' -> MASK_RADIAL
+                    else -> MASK_NONE
+                }
+                if (maskType != MASK_NONE) {
+                    mask0[0] = maskType.toFloat()
+                    mask0[1] = parseFloatSafe(mv[0], 0f)
+                    mask0[2] = parseFloatSafe(mv[1], 1f)
+                    mask0[3] = parseFloatSafe(mv[2], 0f)
+                    mask1[0] = parseFloatSafe(mv[3], 1f)
+                    mask1[1] = parseFloatSafe(mv[4], 1f).coerceIn(0f, 1f)
+                    mask1[2] = parseFloatSafe(mv[5], 0f).coerceIn(0f, 1f)
+                }
+            }
+        }
+
+        // Separable mix-blend-mode against backdrop color uVideoBgAndMeta.rgb
+        val blendMode = parts.getOrNull(6)?.trim()?.toIntOrNull()?.coerceIn(0, 11) ?: 0
+
+        val filterToken = parts.getOrNull(7)?.trim().orEmpty()
+        val compiledFilter = compileCssFilterChain(filterToken)
+        opacity = (opacity * compiledFilter.opacityMul).coerceIn(0f, 1f)
+        val hasColorFilter = !isColorMatrixIdentity(compiledFilter)
+
+        val matIdentity =
+            abs(inv[0] - 1.0) < EPS && abs(inv[1]) < EPS && abs(inv[2]) < EPS &&
+                abs(inv[3]) < EPS && abs(inv[4] - 1.0) < EPS && abs(inv[5]) < EPS &&
+                abs(inv[6]) < EPS && abs(inv[7]) < EPS && abs(inv[8] - 1.0) < EPS
+        val clipIdentity =
+            abs(clipL) < EPS.toFloat() && abs(clipT) < EPS.toFloat() &&
+                abs(clipR - 1f) < EPS.toFloat() && abs(clipB - 1f) < EPS.toFloat() &&
+                rTL <= EPS.toFloat() && rTR <= EPS.toFloat() &&
+                rBR <= EPS.toFloat() && rBL <= EPS.toFloat() &&
+                shapeType == SHAPE_NONE
+        val hasTransformOrClip =
+            !matIdentity || !clipIdentity || opacity < 0.999f || maskType != MASK_NONE || blendMode != 0
+
+        return VideoGpuTransformState(
+            invRow0 = floatArrayOf(inv[0].toFloat(), inv[1].toFloat(), inv[2].toFloat(), opacity),
+            invRow1 = floatArrayOf(inv[3].toFloat(), inv[4].toFloat(), inv[5].toFloat(), compiledFilter.blurPx),
+            invRow2 = floatArrayOf(inv[6].toFloat(), inv[7].toFloat(), inv[8].toFloat(), blendMode.toFloat()),
+            clipRect = floatArrayOf(clipL, clipT, clipR, clipB),
+            clipRadii = clipRadii,
+            clipLocal0 = clipLocal0,
+            clipLocal1 = clipLocal1,
+            clipShape = clipShape,
+            clipShapeRadii = clipShapeRadii,
+            polyPts = polyPts,
+            mask0 = mask0,
+            mask1 = mask1,
+            colorRow0 = compiledFilter.row0,
+            colorRow1 = compiledFilter.row1,
+            colorRow2 = compiledFilter.row2,
+            hasTransformOrClip = hasTransformOrClip,
+            hasColorFilter = hasColorFilter,
+            opacity = opacity,
+            blurPx = compiledFilter.blurPx,
+            blendMode = blendMode,
+            shapeType = shapeType,
+            maskType = maskType,
+        )
+    }
+
+    private fun hasInlineVideoVisualStyling(style: String): Boolean {
+        if (style.isBlank()) return false
+        if (INLINE_VIDEO_STYLE_REGEX.containsMatchIn(style)) return true
+        val opMatch = INLINE_OPACITY_REGEX.find(style)
+        if (opMatch != null) {
+            val rawVal = opMatch.groupValues[1].toDoubleOrNull()
+            val v = if (rawVal != null && opMatch.groupValues[2] == "%") rawVal / 100.0 else rawVal
+            if (v != null && v.isFinite() && v < 0.999) return true
+        }
+        return false
+    }
+
+    /**
+     * Returns true when an HTML document with `<video>` tags contains visual CSS styling on a
+     * `<video>` (or its ancestor chain) or inside `<style>` blocks, preventing static Tier 0/1/1.5
+     * shortcuts from silently swallowing video-layer effects.
+     */
+    internal fun hasVideoDomVisualStyling(html: String?, parsedDoc: Document? = null): Boolean {
+        if (html.isNullOrBlank() || !html.contains("<video", ignoreCase = true)) return false
+        val doc = parsedDoc ?: runCatching { Jsoup.parse(html) }.getOrNull() ?: return false
+        val videos = doc.select("video")
+        if (videos.isEmpty()) return false
+        for (v in videos) {
+            var cur = v
+            while (true) {
+                val tag = cur.tagName().lowercase(Locale.US)
+                if (tag == "html" || tag == "body") break
+                if (hasInlineVideoVisualStyling(cur.attr("style"))) return true
+                cur = cur.parent() ?: break
+            }
+        }
+        val styles = doc.select("style:not([data-pi-vars=1])")
+        for (st in styles) {
+            val css = st.data().replace(Regex("""/\*[\s\S]*?\*/"""), "")
+            if (STYLE_BLOCK_VIDEO_EFFECT_REGEX.containsMatchIn(css)) {
+                return true
+            }
+        }
+        return false
+    }
+}

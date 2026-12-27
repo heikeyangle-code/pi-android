@@ -789,7 +789,7 @@ internal object StudioMedia3Pipeline {
             }
 
             if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
-                if (ir.htmlIsStaticPromotable) {
+                if (ir.htmlIsStaticPromotable && !StudioVideoDomBridge.hasVideoDomVisualStyling(ir.assembledHtml)) {
                     // Tier 1 static HTML: rasterize once and hand to official Media3 OverlayEffect + BitmapOverlay
                     // (zero live WebView during Transformer encoding, zero custom GLSL!)
                     val staticBmp = StudioStillAndPdfRenderer.captureHtmlStillBitmap(

@@ -93,6 +93,7 @@ internal object StudioVideoOverlayAccelerator {
         // Conservative: any styling that could target <video> elements means the rasterized
         // overlay could diverge from the live WebView compositing path.
         if (doc.select("video[style], video[class]").isNotEmpty()) return null
+        if (StudioVideoDomBridge.hasVideoDomVisualStyling(html, doc)) return null
         val styleText = doc.select("style").joinToString("\n") { it.data() }.lowercase(Locale.US)
         if (styleText.contains("video")) return null
 

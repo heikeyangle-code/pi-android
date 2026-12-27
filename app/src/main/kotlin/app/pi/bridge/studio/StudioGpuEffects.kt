@@ -108,56 +108,213 @@ uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
 uniform vec4 uTileBounds;
-uniform vec4 uVidM0;
-uniform vec2 uVidM1;
-uniform vec4 uVidColor0;
-uniform vec4 uVidColor1;
-uniform vec4 uVidColor2;
-uniform vec4 uVidLocal0;
-uniform vec2 uVidLocal1;
-uniform vec4 uVidClip;
-uniform vec4 uVidClip2;
-uniform vec4 uVidMisc;
-uniform vec3 uVidBg;
+
+uniform vec4 uVideoInvRow0;        // (h00, h01, h02, opacity)
+uniform vec4 uVideoInvRow1;        // (h10, h11, h12, blurPx)
+uniform vec4 uVideoInvRow2;        // (h20, h21, h22, blendMode)
+uniform vec4 uVideoClipRect;       // (clipL, clipT, clipR, clipB) in DOM UV [0..1]
+uniform vec4 uVideoClipRadii;      // (rTR, rBR, rTL, rBL) normalized by renderH
+uniform vec4 uVideoClipLocal0;     // (La, Lb, Lc, Ld)
+uniform vec4 uVideoClipLocal1;     // (Le, Lf, shapeType, shapeAspect)
+uniform vec4 uVideoClipShape;      // rect:(l,t,r,b) | ellipse:(cx,cy,rx,ry) | poly:(n,0,0,0)
+uniform vec4 uVideoClipShapeRadii; // local (rTR, rBR, rTL, rBL) normalized by clipBoxH
+uniform vec4 uVideoPoly0;          // (v0.xy, v1.xy)
+uniform vec4 uVideoPoly1;          // (v2.xy, v3.xy)
+uniform vec4 uVideoPoly2;          // (v4.xy, v5.xy)
+uniform vec4 uVideoPoly3;          // (v6.xy, v7.xy)
+uniform vec4 uVideoMask0;          // (maskType, dx/cx, dy/cy, s0/r0)
+uniform vec4 uVideoMask1;          // (s1/r1, a0, a1, 0)
+uniform vec4 uVideoColorRow0;
+uniform vec4 uVideoColorRow1;
+uniform vec4 uVideoColorRow2;
+uniform vec4 uVideoTexelAndFlags;  // (1/W, 1/H, hasTransformOrClip, hasColorFilter)
+uniform vec4 uVideoBgAndMeta;      // (bgR, bgG, bgB, aspectWOverH)
 varying vec2 vTexSamplingCoord;
 
-void main() {
-    vec4 base = texture2D(uTexSampler, vTexSamplingCoord);
-    if (uVidMisc.z > 0.5) {
-        vec2 q = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
-        vec2 src = vec2(uVidM0.x * q.x + uVidM0.z * q.y + uVidM1.x, uVidM0.y * q.x + uVidM0.w * q.y + uVidM1.y);
-        vec2 ql = vec2(uVidLocal0.x * q.x + uVidLocal0.z * q.y + uVidLocal1.x, uVidLocal0.y * q.x + uVidLocal0.w * q.y + uVidLocal1.y);
-        float inB = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
-        float clipA = 1.0;
-        if (uVidClip.x > 0.5 && uVidClip.x < 1.5) {
-            clipA = step(uVidClip.y, ql.x) * step(ql.x, uVidClip.w) * step(uVidClip.z, ql.y) * step(ql.y, uVidClip2.x);
-        } else if (uVidClip.x > 1.5) {
-            vec2 dd = (ql - vec2(uVidClip.y, uVidClip.z)) / max(vec2(uVidClip.w, uVidClip2.x), vec2(0.0001));
-            clipA = step(dot(dd, dd), 1.0);
+float sdRoundedBox4(vec2 p, vec2 b, vec4 r) {
+    vec2 rr = (p.x > 0.0) ? r.xy : r.zw;
+    float rad = (p.y > 0.0) ? rr.y : rr.x;
+    rad = min(rad, min(b.x, b.y));
+    vec2 q = abs(p) - b + vec2(rad);
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;
+}
+
+void polyEdge(vec2 p, vec2 a, vec2 b, inout float inside, inout float minD2) {
+    vec2 e = b - a;
+    vec2 w = p - a;
+    float ee = max(dot(e, e), 1e-8);
+    vec2 proj = w - e * clamp(dot(w, e) / ee, 0.0, 1.0);
+    minD2 = min(minD2, dot(proj, proj));
+    bool condA = a.y > p.y;
+    bool condB = b.y > p.y;
+    if (condA != condB) {
+        float xInt = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+        if (p.x < xInt) {
+            inside = 1.0 - inside;
         }
-        vec3 vcol = uVidBg;
-        if (inB * clipA > 0.5) {
-            vec2 buv = vec2(src.x, 1.0 - src.y);
-            if (uVidMisc.y > 0.25) {
-                vec2 r = vec2(uVidMisc.y) * uVidClip2.yz;
-                vec2 rA = r * 0.7;
-                vec3 sum = texture2D(uTexSampler, buv).rgb * 0.25;
-                sum += texture2D(uTexSampler, clamp(buv + vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
-                sum += texture2D(uTexSampler, clamp(buv - vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
-                sum += texture2D(uTexSampler, clamp(buv + vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
-                sum += texture2D(uTexSampler, clamp(buv - vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
-                sum += texture2D(uTexSampler, clamp(buv + vec2(r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
-                sum += texture2D(uTexSampler, clamp(buv + vec2(-r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
-                sum += texture2D(uTexSampler, clamp(buv + vec2(r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
-                sum += texture2D(uTexSampler, clamp(buv + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
-                vcol = sum;
-            } else {
-                vcol = texture2D(uTexSampler, buv).rgb;
+    }
+}
+
+float evalPolygonMask(vec2 p, float aa) {
+    float inside = 0.0;
+    float minD2 = 1e6;
+    polyEdge(p, uVideoPoly0.xy, uVideoPoly0.zw, inside, minD2);
+    polyEdge(p, uVideoPoly0.zw, uVideoPoly1.xy, inside, minD2);
+    polyEdge(p, uVideoPoly1.xy, uVideoPoly1.zw, inside, minD2);
+    polyEdge(p, uVideoPoly1.zw, uVideoPoly2.xy, inside, minD2);
+    polyEdge(p, uVideoPoly2.xy, uVideoPoly2.zw, inside, minD2);
+    polyEdge(p, uVideoPoly2.zw, uVideoPoly3.xy, inside, minD2);
+    polyEdge(p, uVideoPoly3.xy, uVideoPoly3.zw, inside, minD2);
+    polyEdge(p, uVideoPoly3.zw, uVideoPoly0.xy, inside, minD2);
+    float sd = sqrt(minD2) * (inside > 0.5 ? -1.0 : 1.0);
+    return 1.0 - smoothstep(-aa * 0.5, aa * 0.5, sd);
+}
+
+float blendColorDodgeCh(float b, float s) {
+    if (b <= 0.0) return 0.0;
+    if (s >= 1.0) return 1.0;
+    return min(1.0, b / max(1.0 - s, 0.0001));
+}
+
+float blendColorBurnCh(float b, float s) {
+    if (b >= 1.0) return 1.0;
+    if (s <= 0.0) return 0.0;
+    return 1.0 - min(1.0, (1.0 - b) / max(s, 0.0001));
+}
+
+float blendSoftLightCh(float b, float s) {
+    if (s <= 0.5) {
+        return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+    }
+    float d = (b <= 0.25) ? (((16.0 * b - 12.0) * b + 4.0) * b) : sqrt(max(b, 0.0));
+    return b + (2.0 * s - 1.0) * (d - b);
+}
+
+vec3 applyBlendMode(vec3 b, vec3 s, float mode) {
+    if (mode < 1.5) return b * s;
+    if (mode < 2.5) return 1.0 - (1.0 - b) * (1.0 - s);
+    if (mode < 3.5) return mix(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, b));
+    if (mode < 4.5) return min(b, s);
+    if (mode < 5.5) return max(b, s);
+    if (mode < 6.5) return vec3(blendColorDodgeCh(b.r, s.r), blendColorDodgeCh(b.g, s.g), blendColorDodgeCh(b.b, s.b));
+    if (mode < 7.5) return vec3(blendColorBurnCh(b.r, s.r), blendColorBurnCh(b.g, s.g), blendColorBurnCh(b.b, s.b));
+    if (mode < 8.5) return mix(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, s));
+    if (mode < 9.5) return vec3(blendSoftLightCh(b.r, s.r), blendSoftLightCh(b.g, s.g), blendSoftLightCh(b.b, s.b));
+    if (mode < 10.5) return abs(b - s);
+    return b + s - 2.0 * b * s;
+}
+
+vec3 sampleVideoWithBlur(vec2 uv, float blurPx) {
+    if (blurPx <= 0.25) {
+        return texture2D(uTexSampler, uv).rgb;
+    }
+    vec2 r = vec2(min(blurPx, 24.0)) * uVideoTexelAndFlags.xy;
+    if (blurPx <= 4.0) {
+        vec2 rA = r * 0.7;
+        vec3 sum = texture2D(uTexSampler, uv).rgb * 0.25;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv - vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+        return sum;
+    }
+    vec2 rIn = r * 0.45;
+    vec2 rDiag = r * 0.70;
+    vec3 sum = texture2D(uTexSampler, uv).rgb * 0.18;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rDiag.x, rDiag.y), 0.0, 1.0)).rgb * 0.065;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-rDiag.x, rDiag.y), 0.0, 1.0)).rgb * 0.065;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rDiag.x, -rDiag.y), 0.0, 1.0)).rgb * 0.065;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-rDiag.x, -rDiag.y), 0.0, 1.0)).rgb * 0.065;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, 0.0), 0.0, 1.0)).rgb * 0.04;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(r.x, 0.0), 0.0, 1.0)).rgb * 0.04;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, r.y), 0.0, 1.0)).rgb * 0.04;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, r.y), 0.0, 1.0)).rgb * 0.04;
+    return sum;
+}
+
+void main() {
+    vec4 base;
+    if (uVideoTexelAndFlags.z < 0.5 && uVideoTexelAndFlags.w < 0.5 && uVideoInvRow1.w < 0.25) {
+        base = texture2D(uTexSampler, vTexSamplingCoord);
+    } else {
+        vec2 domUv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        float aa = max(uVideoTexelAndFlags.y, 0.0005);
+        vec3 srcH = vec3(
+            dot(uVideoInvRow0.xyz, vec3(domUv, 1.0)),
+            dot(uVideoInvRow1.xyz, vec3(domUv, 1.0)),
+            dot(uVideoInvRow2.xyz, vec3(domUv, 1.0))
+        );
+        float validW = step(0.0001, srcH.z);
+        vec2 srcDom = srcH.xy / max(srcH.z, 0.0001);
+        float inBounds = validW * step(0.0, srcDom.x) * step(srcDom.x, 1.0)
+                                * step(0.0, srcDom.y) * step(srcDom.y, 1.0);
+
+        float clipMask = 1.0;
+        if (uVideoTexelAndFlags.z > 0.5) {
+            float aspect = max(uVideoBgAndMeta.w, 0.05);
+            vec2 cCenter = 0.5 * (uVideoClipRect.xy + uVideoClipRect.zw);
+            vec2 cHalf = 0.5 * (uVideoClipRect.zw - uVideoClipRect.xy);
+            vec2 pScr = vec2((domUv.x - cCenter.x) * aspect, domUv.y - cCenter.y);
+            vec2 bScr = vec2(cHalf.x * aspect, cHalf.y);
+            float dScr = sdRoundedBox4(pScr, bScr, uVideoClipRadii);
+            clipMask *= (1.0 - smoothstep(-aa * 0.5, aa * 0.5, dScr));
+
+            float shapeType = uVideoClipLocal1.z;
+            if (shapeType > 0.5) {
+                vec2 ql = vec2(
+                    uVideoClipLocal0.x * domUv.x + uVideoClipLocal0.z * domUv.y + uVideoClipLocal1.x,
+                    uVideoClipLocal0.y * domUv.x + uVideoClipLocal0.w * domUv.y + uVideoClipLocal1.y
+                );
+                if (shapeType < 1.5) {
+                    float sAsp = max(uVideoClipLocal1.w, 0.05);
+                    vec2 lc = 0.5 * (uVideoClipShape.xy + uVideoClipShape.zw);
+                    vec2 lb = 0.5 * (uVideoClipShape.zw - uVideoClipShape.xy);
+                    float dLoc = sdRoundedBox4(vec2((ql.x - lc.x) * sAsp, ql.y - lc.y), vec2(lb.x * sAsp, lb.y), uVideoClipShapeRadii);
+                    clipMask *= (1.0 - smoothstep(-aa * 0.5, aa * 0.5, dLoc));
+                } else if (shapeType < 2.5) {
+                    vec2 dd = (ql - uVideoClipShape.xy) / max(uVideoClipShape.zw, vec2(0.0001));
+                    float lenD = length(dd);
+                    float aaE = max(aa / max(min(uVideoClipShape.z, uVideoClipShape.w), 0.01), 0.002);
+                    clipMask *= (1.0 - smoothstep(1.0 - aaE, 1.0 + aaE, lenD));
+                } else {
+                    clipMask *= evalPolygonMask(ql, max(aa * 1.2, 0.001));
+                }
             }
-            vcol = clamp(vec3(dot(uVidColor0.xyz, vcol) + uVidColor0.w,
-                              dot(uVidColor1.xyz, vcol) + uVidColor1.w,
-                              dot(uVidColor2.xyz, vcol) + uVidColor2.w), 0.0, 1.0);
-            vcol = mix(uVidBg, vcol, uVidMisc.x);
+        }
+
+        float gradMask = 1.0;
+        if (uVideoMask0.x > 0.5) {
+            float tVal = (uVideoMask0.x < 1.5)
+                ? (dot(domUv - vec2(0.5), uVideoMask0.yz) + 0.5)
+                : length(domUv - uVideoMask0.yz);
+            float u = clamp((tVal - uVideoMask0.w) / max(uVideoMask1.x - uVideoMask0.w, 0.0001), 0.0, 1.0);
+            gradMask = mix(uVideoMask1.y, uVideoMask1.z, u);
+        }
+
+        float vAlpha = clamp(inBounds * clipMask * gradMask * uVideoInvRow0.w, 0.0, 1.0);
+        vec3 vcol = uVideoBgAndMeta.rgb;
+        if (vAlpha > 0.001) {
+            vec2 sampleUv = vec2(srcDom.x, 1.0 - srcDom.y);
+            vec3 sampled = sampleVideoWithBlur(sampleUv, uVideoInvRow1.w);
+            if (uVideoTexelAndFlags.w > 0.5) {
+                sampled = clamp(vec3(
+                    dot(uVideoColorRow0.xyz, sampled) + uVideoColorRow0.w,
+                    dot(uVideoColorRow1.xyz, sampled) + uVideoColorRow1.w,
+                    dot(uVideoColorRow2.xyz, sampled) + uVideoColorRow2.w
+                ), 0.0, 1.0);
+            }
+            if (uVideoInvRow2.w > 0.5) {
+                sampled = clamp(applyBlendMode(uVideoBgAndMeta.rgb, sampled, uVideoInvRow2.w), 0.0, 1.0);
+            }
+            vcol = mix(uVideoBgAndMeta.rgb, sampled, vAlpha);
         }
         base = vec4(vcol, 1.0);
     }
@@ -1800,21 +1957,50 @@ void main() {
                         program.setFloatsUniform("uTileBounds", currentTileBounds)
                         program.setFloatUniform("uOverlayAlpha", alpha)
                         program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
-                        val vfx = parseVideoFxPayload(frameFxPayload)
-                        if (vfx != null) {
-                            program.setFloatsUniform("uVidM0", floatArrayOf(vfx[0], vfx[1], vfx[2], vfx[3]))
-                            program.setFloatsUniform("uVidM1", floatArrayOf(vfx[4], vfx[5]))
-                            program.setFloatsUniform("uVidColor0", floatArrayOf(vfx[6], vfx[7], vfx[8], vfx[9]))
-                            program.setFloatsUniform("uVidColor1", floatArrayOf(vfx[10], vfx[11], vfx[12], vfx[13]))
-                            program.setFloatsUniform("uVidColor2", floatArrayOf(vfx[14], vfx[15], vfx[16], vfx[17]))
-                            program.setFloatsUniform("uVidLocal0", floatArrayOf(vfx[18], vfx[19], vfx[20], vfx[21]))
-                            program.setFloatsUniform("uVidLocal1", floatArrayOf(vfx[22], vfx[23]))
-                            program.setFloatsUniform("uVidClip", floatArrayOf(vfx[24], vfx[25], vfx[26], vfx[27]))
-                            program.setFloatsUniform("uVidClip2", floatArrayOf(vfx[28], 1f / renderW.coerceAtLeast(1), 1f / renderH.coerceAtLeast(1), 0f))
-                            program.setFloatsUniform("uVidMisc", floatArrayOf(vfx[29], vfx[30], 1f, 0f))
-                            program.setFloatsUniform("uVidBg", floatArrayOf(Color.red(bgColorArgb) / 255f, Color.green(bgColorArgb) / 255f, Color.blue(bgColorArgb) / 255f))
-                        } else {
-                            program.setFloatsUniform("uVidMisc", floatArrayOf(1f, 0f, 0f, 0f))
+                        val vidState = StudioVideoDomBridge.parseVideoTransformPayload(frameFxPayload, renderH)
+                        val safeW = renderW.coerceAtLeast(1).toFloat()
+                        val safeH = renderH.coerceAtLeast(1).toFloat()
+                        val vidActive = vidState.hasTransformOrClip || vidState.hasColorFilter || vidState.blurPx >= 0.25f
+                        program.setFloatsUniform(
+                            "uVideoTexelAndFlags",
+                            floatArrayOf(
+                                1f / safeW,
+                                1f / safeH,
+                                if (vidState.hasTransformOrClip) 1f else 0f,
+                                if (vidState.hasColorFilter) 1f else 0f,
+                            ),
+                        )
+                        program.setFloatsUniform("uVideoInvRow1", vidState.invRow1)
+                        if (vidActive) {
+                            program.setFloatsUniform("uVideoInvRow0", vidState.invRow0)
+                            program.setFloatsUniform("uVideoInvRow2", vidState.invRow2)
+                            program.setFloatsUniform("uVideoClipRect", vidState.clipRect)
+                            program.setFloatsUniform("uVideoClipRadii", vidState.clipRadii)
+                            program.setFloatsUniform("uVideoClipLocal0", vidState.clipLocal0)
+                            program.setFloatsUniform("uVideoClipLocal1", vidState.clipLocal1)
+                            program.setFloatsUniform("uVideoClipShape", vidState.clipShape)
+                            program.setFloatsUniform("uVideoClipShapeRadii", vidState.clipShapeRadii)
+                            if (vidState.shapeType == StudioVideoDomBridge.SHAPE_POLYGON) {
+                                val pp = vidState.polyPts
+                                program.setFloatsUniform("uVideoPoly0", floatArrayOf(pp[0], pp[1], pp[2], pp[3]))
+                                program.setFloatsUniform("uVideoPoly1", floatArrayOf(pp[4], pp[5], pp[6], pp[7]))
+                                program.setFloatsUniform("uVideoPoly2", floatArrayOf(pp[8], pp[9], pp[10], pp[11]))
+                                program.setFloatsUniform("uVideoPoly3", floatArrayOf(pp[12], pp[13], pp[14], pp[15]))
+                            }
+                            program.setFloatsUniform("uVideoMask0", vidState.mask0)
+                            program.setFloatsUniform("uVideoMask1", vidState.mask1)
+                            program.setFloatsUniform("uVideoColorRow0", vidState.colorRow0)
+                            program.setFloatsUniform("uVideoColorRow1", vidState.colorRow1)
+                            program.setFloatsUniform("uVideoColorRow2", vidState.colorRow2)
+                            program.setFloatsUniform(
+                                "uVideoBgAndMeta",
+                                floatArrayOf(
+                                    Color.red(bgColorArgb) / 255f,
+                                    Color.green(bgColorArgb) / 255f,
+                                    Color.blue(bgColorArgb) / 255f,
+                                    safeW / safeH,
+                                ),
+                            )
                         }
                         program.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -1932,19 +2118,6 @@ void main() {
         val top = parts.getOrNull(1)?.toIntOrNull() ?: 0
         val bottom = parts.getOrNull(2)?.toIntOrNull() ?: totalHeight
         return SeekFrameDirective(code, top, bottom, videoPayload, videoBatchPayload)
-    }
-
-    internal fun parseVideoFxPayload(payload: String?): FloatArray? {
-        if (payload.isNullOrBlank()) return null
-        val parts = payload.split(',')
-        if (parts.size < 31) return null
-        val out = FloatArray(31)
-        for (i in 0 until 31) {
-            val v = parts[i].trim().toFloatOrNull() ?: return null
-            if (!v.isFinite()) return null
-            out[i] = v
-        }
-        return out
     }
 
     internal fun computeDirtyVerticalBand(
@@ -2425,91 +2598,424 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
   }
   function __piVidNum(s){ var v = parseFloat(s); return isFinite(v) ? v : 0; }
-  function __piVidColorMatrix(filterStr){
-    var m = [1,0,0,0, 0,1,0,0, 0,0,1,0];
-    var blur = 0;
-    if (!filterStr || filterStr === 'none') return { m: m, blur: 0 };
-    function mul(a, b) {
-      var out = new Array(12);
-      for (var r = 0; r < 3; r++) {
-        for (var c = 0; c < 4; c++) {
-          var v = 0;
-          for (var k = 0; k < 3; k++) v += a[r*4+k] * b[k*4+c];
-          if (c === 3) v += a[r*4+3];
-          out[r*4+c] = v;
+  function __piFmt5(v){ return isFinite(v) ? String(Math.round(v * 100000) / 100000) : '0'; }
+  function __piMat4Id(){ return [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]; }
+  function __piMat4Mul(a, b){
+    var o = new Array(16);
+    for (var r = 0; r < 4; r++) {
+      var r4 = r * 4;
+      for (var c = 0; c < 4; c++) {
+        o[r4 + c] = a[r4]*b[c] + a[r4+1]*b[4+c] + a[r4+2]*b[8+c] + a[r4+3]*b[12+c];
+      }
+    }
+    return o;
+  }
+  function __piMat4Trans(x, y, z){ return [1,0,0,x, 0,1,0,y, 0,0,1,z, 0,0,0,1]; }
+  function __piMat4Scale(x, y, z){ return [x,0,0,0, 0,y,0,0, 0,0,z,0, 0,0,0,1]; }
+  function __piMat4Persp(d){ return (d > 1e-3) ? [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,-1/d,1] : __piMat4Id(); }
+  function __piMat4RotAxis(ax, ay, az, rad){
+    var len = Math.sqrt(ax*ax + ay*ay + az*az);
+    if (len < 1e-8) return __piMat4Id();
+    var x = ax/len, y = ay/len, z = az/len;
+    var c = Math.cos(rad), s = Math.sin(rad), t = 1 - c;
+    return [
+      t*x*x + c,   t*x*y - s*z, t*x*z + s*y, 0,
+      t*x*y + s*z, t*y*y + c,   t*y*z - s*x, 0,
+      t*x*z - s*y, t*y*z + s*x, t*z*z + c,   0,
+      0,           0,           0,           1
+    ];
+  }
+  function __piParseAngleRad(raw){
+    if (!raw) return 0;
+    var s = String(raw).trim().toLowerCase();
+    var v = parseFloat(s);
+    if (!isFinite(v)) return 0;
+    if (s.endsWith('rad')) return v;
+    if (s.endsWith('turn')) return v * Math.PI * 2;
+    if (s.endsWith('grad')) return v * Math.PI / 200;
+    return v * Math.PI / 180;
+  }
+  function __piParseCssMatrix(t){
+    if (!t || t === 'none') return __piMat4Id();
+    var m3 = /^matrix3d\(([^)]+)\)/i.exec(t);
+    if (m3) {
+      var p = m3[1].split(',');
+      if (p.length === 16) {
+        var c = p.map(function(x){ return __piVidNum(x); });
+        // CSS matrix3d is column-major -> convert to row-major
+        return [
+          c[0], c[4], c[8],  c[12],
+          c[1], c[5], c[9],  c[13],
+          c[2], c[6], c[10], c[14],
+          c[3], c[7], c[11], c[15]
+        ];
+      }
+    }
+    var m2 = /^matrix\(([^)]+)\)/i.exec(t);
+    if (m2) {
+      var q = m2[1].split(',');
+      if (q.length === 6) {
+        var a = __piVidNum(q[0]), b = __piVidNum(q[1]), c2 = __piVidNum(q[2]), d = __piVidNum(q[3]), e = __piVidNum(q[4]), f = __piVidNum(q[5]);
+        return [a, c2, 0, e,  b, d, 0, f,  0, 0, 1, 0,  0, 0, 0, 1];
+      }
+    }
+    return __piMat4Id();
+  }
+  function __piBuildElementTransformMatrix(cs, boxW, boxH){
+    var m = __piMat4Id();
+    // W3C CSS Transforms Level 2 composition order: translate * rotate * scale * transform
+    var tr = cs.translate;
+    if (tr && tr !== 'none') {
+      var tp = tr.trim().split(/\s+/);
+      var tx = tp[0] ? (tp[0].indexOf('%') >= 0 ? parseFloat(tp[0]) * boxW / 100 : __piVidNum(tp[0])) : 0;
+      var ty = tp[1] ? (tp[1].indexOf('%') >= 0 ? parseFloat(tp[1]) * boxH / 100 : __piVidNum(tp[1])) : 0;
+      var tz = tp[2] ? __piVidNum(tp[2]) : 0;
+      m = __piMat4Mul(m, __piMat4Trans(tx, ty, tz));
+    }
+    var rt = cs.rotate;
+    if (rt && rt !== 'none') {
+      var rp = rt.trim().split(/\s+/);
+      if (rp.length === 1) {
+        m = __piMat4Mul(m, __piMat4RotAxis(0, 0, 1, __piParseAngleRad(rp[0])));
+      } else if (rp.length === 2) {
+        var ax = rp[0].toLowerCase();
+        var rad = __piParseAngleRad(rp[1]);
+        if (ax === 'x') m = __piMat4Mul(m, __piMat4RotAxis(1, 0, 0, rad));
+        else if (ax === 'y') m = __piMat4Mul(m, __piMat4RotAxis(0, 1, 0, rad));
+        else m = __piMat4Mul(m, __piMat4RotAxis(0, 0, 1, rad));
+      } else if (rp.length >= 4) {
+        m = __piMat4Mul(m, __piMat4RotAxis(__piVidNum(rp[0]), __piVidNum(rp[1]), __piVidNum(rp[2]), __piParseAngleRad(rp[3])));
+      }
+    }
+    var sc = cs.scale;
+    if (sc && sc !== 'none') {
+      var sp = sc.trim().split(/\s+/);
+      var sx = __piVidNum(sp[0]) || 1;
+      var sy = sp.length > 1 ? __piVidNum(sp[1]) : sx;
+      var sz = sp.length > 2 ? __piVidNum(sp[2]) : 1;
+      m = __piMat4Mul(m, __piMat4Scale(sx, sy, sz));
+    }
+    var tf = cs.transform;
+    if (tf && tf !== 'none') {
+      m = __piMat4Mul(m, __piParseCssMatrix(tf));
+    }
+    return m;
+  }
+  function __piIsMat4Id(m){
+    return Math.abs(m[0]-1)<1e-5 && Math.abs(m[1])<1e-5 && Math.abs(m[2])<1e-5 && Math.abs(m[3])<1e-5 &&
+           Math.abs(m[4])<1e-5 && Math.abs(m[5]-1)<1e-5 && Math.abs(m[6])<1e-5 && Math.abs(m[7])<1e-5 &&
+           Math.abs(m[8])<1e-5 && Math.abs(m[9])<1e-5 && Math.abs(m[10]-1)<1e-5 && Math.abs(m[11])<1e-5 &&
+           Math.abs(m[12])<1e-5 && Math.abs(m[13])<1e-5 && Math.abs(m[14])<1e-5 && Math.abs(m[15]-1)<1e-5;
+  }
+  function __piIsMat4AxisAligned2D(m){
+    return Math.abs(m[1])<1e-4 && Math.abs(m[2])<1e-4 &&
+           Math.abs(m[4])<1e-4 && Math.abs(m[6])<1e-4 &&
+           Math.abs(m[12])<1e-5 && Math.abs(m[13])<1e-5 && Math.abs(m[15]-1)<1e-4 &&
+           m[0] > 0 && m[5] > 0;
+  }
+  function __piMat3Mul(a, b){
+    return [
+      a[0]*b[0]+a[1]*b[3]+a[2]*b[6], a[0]*b[1]+a[1]*b[4]+a[2]*b[7], a[0]*b[2]+a[1]*b[5]+a[2]*b[8],
+      a[3]*b[0]+a[4]*b[3]+a[5]*b[6], a[3]*b[1]+a[4]*b[4]+a[5]*b[7], a[3]*b[2]+a[4]*b[5]+a[5]*b[8],
+      a[6]*b[0]+a[7]*b[3]+a[8]*b[6], a[6]*b[1]+a[7]*b[4]+a[8]*b[7], a[6]*b[2]+a[7]*b[5]+a[8]*b[8]
+    ];
+  }
+  function __piInv2DFromMat4(M, canvasW, canvasH, cbW, cbH){
+    var a = M[0], b = M[4], c = M[1], d = M[5], e = M[3], f = M[7];
+    var det = a * d - b * c;
+    if (!isFinite(det) || Math.abs(det) < 1e-8) return [canvasW/cbW, 0, 0, canvasH/cbH, 0, 0];
+    var ia = d / det, ib = -b / det, ic = -c / det, id = a / det;
+    var ie = -(ia * e + ic * f), if2 = -(ib * e + id * f);
+    return [ia * canvasW / cbW, ib * canvasW / cbH, ic * canvasH / cbW, id * canvasH / cbH, ie / cbW, if2 / cbH];
+  }
+  function __piParseCornerRadiiPx(cs, boxW, boxH){
+    function one(v){
+      if (!v) return 0;
+      var tok = String(v).trim().split(/\s+/)[0];
+      if (!tok) return 0;
+      if (tok.indexOf('%') >= 0) return Math.min(boxW, boxH) * (parseFloat(tok) / 100);
+      var px = parseFloat(tok);
+      return isFinite(px) && px > 0 ? px : 0;
+    }
+    return [
+      one(cs.borderTopLeftRadius),
+      one(cs.borderTopRightRadius),
+      one(cs.borderBottomRightRadius),
+      one(cs.borderBottomLeftRadius)
+    ];
+  }
+  function __piParseBlendMode(raw){
+    if (!raw || raw === 'normal') return 0;
+    var map = {
+      'multiply':1,'screen':2,'overlay':3,'darken':4,'lighten':5,
+      'color-dodge':6,'color-burn':7,'hard-light':8,'soft-light':9,
+      'difference':10,'exclusion':11
+    };
+    return map[String(raw).toLowerCase()] || 0;
+  }
+  function __piParseColorAlpha(tok){
+    var s = String(tok || '').trim().toLowerCase();
+    if (!s || s === 'transparent') return 0;
+    var rgba = /rgba?\(([^)]+)\)/.exec(s);
+    if (rgba) {
+      var parts = rgba[1].split(/[,\s\/]+/).filter(Boolean);
+      if (parts.length >= 4) {
+        var a = parts[3];
+        return a.indexOf('%') >= 0 ? Math.max(0, Math.min(1, parseFloat(a)/100)) : Math.max(0, Math.min(1, parseFloat(a)));
+      }
+      return 1;
+    }
+    if (s[0] === '#' && (s.length === 5 || s.length === 9)) {
+      var hex = s.length === 5 ? (s[4]+s[4]) : s.slice(7, 9);
+      return parseInt(hex, 16) / 255;
+    }
+    return 1;
+  }
+  function __piExtractFnInner(str, fnName){
+    var lower = String(str || '').toLowerCase();
+    var idx = lower.indexOf(fnName + '(');
+    if (idx < 0) return null;
+    var start = idx + fnName.length + 1;
+    var depth = 1, i = start;
+    for (; i < str.length; i++) {
+      if (str[i] === '(') depth++;
+      else if (str[i] === ')') { depth--; if (depth === 0) return str.slice(start, i); }
+    }
+    return null;
+  }
+  function __piParseMaskGradient(maskStr){
+    if (!maskStr || maskStr === 'none') return '';
+    var inner = __piExtractFnInner(maskStr, 'linear-gradient');
+    if (inner !== null) {
+      var args = [];
+      var depth = 0, cur = '';
+      for (var i = 0; i < inner.length; i++) {
+        var ch = inner[i];
+        if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+        if (ch === ',' && depth === 0) { args.push(cur.trim()); cur = ''; }
+        else cur += ch;
+      }
+      if (cur.trim()) args.push(cur.trim());
+      if (args.length < 2) return '';
+      var dx = 0, dy = 1, stopStart = 0;
+      var first = args[0].toLowerCase();
+      if (first.indexOf('to ') === 0) {
+        stopStart = 1;
+        dx = first.indexOf('right') >= 0 ? 1 : (first.indexOf('left') >= 0 ? -1 : 0);
+        dy = first.indexOf('bottom') >= 0 ? 1 : (first.indexOf('top') >= 0 ? -1 : 0);
+        var dl = Math.sqrt(dx*dx + dy*dy) || 1;
+        dx /= dl; dy /= dl;
+      } else if (/^-?[\d.]+(?:deg|rad|turn|grad)$/i.test(first)) {
+        stopStart = 1;
+        var rad = __piParseAngleRad(first);
+        dx = Math.sin(rad); dy = -Math.cos(rad);
+      }
+      if (args.length - stopStart < 2) return '';
+      function parseStop(st, defPos){
+        var pm = /(\d+(?:\.\d+)?)\s*%/.exec(st);
+        var pos = pm ? (parseFloat(pm[1]) / 100) : defPos;
+        var col = pm ? st.slice(0, pm.index).trim() : st.trim();
+        return [pos, __piParseColorAlpha(col)];
+      }
+      var st0 = parseStop(args[stopStart], 0);
+      var st1 = parseStop(args[args.length - 1], 1);
+      return 'L:' + [dx, dy, st0[0], st1[0], st0[1], st1[1]].map(__piFmt5).join(',');
+    }
+    var innerR = __piExtractFnInner(maskStr, 'radial-gradient');
+    if (innerR !== null) {
+      var rargs = [];
+      var rdepth = 0, rcur = '';
+      for (var ri = 0; ri < innerR.length; ri++) {
+        var rch = innerR[ri];
+        if (rch === '(') rdepth++;
+        else if (rch === ')') rdepth--;
+        if (rch === ',' && rdepth === 0) { rargs.push(rcur.trim()); rcur = ''; }
+        else rcur += rch;
+      }
+      if (rcur.trim()) rargs.push(rcur.trim());
+      if (rargs.length < 2) return '';
+      var cx = 0.5, cy = 0.5, rStart = 0;
+      var rf = rargs[0].toLowerCase();
+      if (rf.indexOf('circle') >= 0 || rf.indexOf('ellipse') >= 0 || rf.indexOf('at ') >= 0) {
+        rStart = 1;
+        var atM = /at\s+([^\s]+)(?:\s+([^\s]+))?/.exec(rf);
+        if (atM) {
+          cx = atM[1].indexOf('%') >= 0 ? parseFloat(atM[1])/100 : (atM[1]==='left'?0:(atM[1]==='right'?1:0.5));
+          var cyT = atM[2] || '50%';
+          cy = cyT.indexOf('%') >= 0 ? parseFloat(cyT)/100 : (cyT==='top'?0:(cyT==='bottom'?1:0.5));
         }
       }
-      return out;
-    }
-    var re = /([a-z-]+)\s*\(([^)]*)\)/gi, mm;
-    while ((mm = re.exec(filterStr)) !== null) {
-      var fn = mm[1].toLowerCase();
-      var args = mm[2].trim().split(/\s+/);
-      var raw = args.length ? args[0] : '';
-      var pct = raw.indexOf('%') >= 0;
-      var v = parseFloat(raw);
-      if (!isFinite(v)) continue;
-      if (pct) v = v / 100.0;
-      var f = null;
-      if (fn === 'brightness') { f = [v,0,0,0, 0,v,0,0, 0,0,v,0]; }
-      else if (fn === 'contrast') { var c = v; f = [c,0,0,0.5*(1-c), 0,c,0,0.5*(1-c), 0,0,c,0.5*(1-c)]; }
-      else if (fn === 'saturate') { var s2 = v; f = [0.213+0.787*s2, 0.715-0.715*s2, 0.072-0.072*s2, 0, 0.213-0.213*s2, 0.715+0.285*s2, 0.072-0.072*s2, 0, 0.213-0.213*s2, 0.715-0.715*s2, 0.072+0.928*s2, 0]; }
-      else if (fn === 'grayscale') { var a1 = 1 - v; f = [0.2126+0.7874*a1, 0.7152-0.7152*a1, 0.0722-0.0722*a1, 0, 0.2126-0.2126*a1, 0.7152+0.2848*a1, 0.0722-0.0722*a1, 0, 0.2126-0.2126*a1, 0.7152-0.7152*a1, 0.0722+0.9278*a1, 0]; }
-      else if (fn === 'sepia') { var a2 = 1 - v; f = [0.393+0.607*a2, 0.769-0.769*a2, 0.189-0.189*a2, 0, 0.349-0.349*a2, 0.686+0.314*a2, 0.168-0.168*a2, 0, 0.272-0.272*a2, 0.534-0.534*a2, 0.131+0.869*a2, 0]; }
-      else if (fn === 'hue-rotate') {
-        var deg = v;
-        if (raw.indexOf('rad') >= 0) deg = v * 180 / Math.PI;
-        else if (raw.indexOf('turn') >= 0) deg = v * 360;
-        else if (raw.indexOf('grad') >= 0) deg = v * 0.9;
-        var rad = deg * Math.PI / 180.0, cs = Math.cos(rad), sn = Math.sin(rad);
-        f = [0.213+cs*0.787-sn*0.213, 0.715-cs*0.715-sn*0.715, 0.072-cs*0.072+sn*0.928, 0,
-             0.213-cs*0.213+sn*0.143, 0.715+cs*0.285+sn*0.140, 0.072-cs*0.072-sn*0.283, 0,
-             0.213-cs*0.213-sn*0.787, 0.715-cs*0.715+sn*0.715, 0.072+cs*0.928+sn*0.072, 0];
+      if (rargs.length - rStart < 2) return '';
+      function parseRStop(st, defPos){
+        var pm = /(\d+(?:\.\d+)?)\s*%/.exec(st);
+        var pos = pm ? (parseFloat(pm[1]) / 100) : defPos;
+        var col = pm ? st.slice(0, pm.index).trim() : st.trim();
+        return [pos * 0.7071, __piParseColorAlpha(col)];
       }
-      else if (fn === 'invert') { var iv = v; var sl = 1 - 2*iv; f = [sl,0,0,iv, 0,sl,0,iv, 0,0,sl,iv]; }
-      else if (fn === 'blur') { blur += v; continue; }
-      else { continue; }
-      m = mul(f, m);
+      var rs0 = parseRStop(rargs[rStart], 0);
+      var rs1 = parseRStop(rargs[rargs.length - 1], 1);
+      return 'R:' + [cx, cy, rs0[0], rs1[0], rs0[1], rs1[1]].map(__piFmt5).join(',');
     }
-    return { m: m, blur: blur };
+    return '';
   }
-  function __piVidMul(a, b) {
-    var out = new Array(12);
-    for (var r = 0; r < 3; r++) {
-      for (var c = 0; c < 4; c++) {
-        var v = 0;
-        for (var k = 0; k < 3; k++) v += a[r*4+k] * b[k*4+c];
-        if (c === 3) v += a[r*4+3];
-        out[r*4+c] = v;
+  function __piBuildLocalShapeToken(cpStr, clipM, canvasW, canvasH, cbW, cbH, fallbackRadiiPx){
+    var inv2 = __piInv2DFromMat4(clipM, canvasW, canvasH, cbW, cbH);
+    var sAsp = cbW / Math.max(cbH, 1);
+    var head = inv2.concat([sAsp]).map(__piFmt5).join(',');
+    function cpLen(s, base){
+      if (!s) return 0;
+      s = String(s).trim();
+      if (s.indexOf('%') >= 0) return parseFloat(s) / 100;
+      var pv = parseFloat(s);
+      return isFinite(pv) ? pv / base : 0;
+    }
+    if (cpStr && cpStr !== 'none') {
+      var mi = /^inset\(([^)]*)\)/i.exec(cpStr);
+      if (mi) {
+        var rPart = mi[1].split(/\s+round\s+/i);
+        var iv = rPart[0].trim().split(/\s+/);
+        var t1 = cpLen(iv[0], cbH), r1 = cpLen(iv[1] || iv[0], cbW), b1 = cpLen(iv[2] || iv[0], cbH), l1 = cpLen(iv[3] || iv[1] || iv[0], cbW);
+        var rTL = 0, rTR = 0, rBR = 0, rBL = 0;
+        if (rPart[1]) {
+          var rv = rPart[1].split('/')[0].trim().split(/\s+/);
+          rTL = cpLen(rv[0], cbH);
+          rTR = cpLen(rv[1] || rv[0], cbH);
+          rBR = cpLen(rv[2] || rv[0], cbH);
+          rBL = cpLen(rv[3] || rv[1] || rv[0], cbH);
+        }
+        return 'R:' + head + ',' + [l1, t1, 1-r1, 1-b1, rTL, rTR, rBR, rBL].map(__piFmt5).join(',');
+      }
+      var mxy = /^xywh\(([^)]*)\)/i.exec(cpStr);
+      if (mxy) {
+        var xr = mxy[1].split(/\s+round\s+/i);
+        var xv = xr[0].trim().split(/\s+/);
+        var lx = cpLen(xv[0], cbW), ty = cpLen(xv[1], cbH), ww = cpLen(xv[2], cbW), hh = cpLen(xv[3], cbH);
+        var xrTL = 0, xrTR = 0, xrBR = 0, xrBL = 0;
+        if (xr[1]) {
+          var xrv = xr[1].split('/')[0].trim().split(/\s+/);
+          xrTL = cpLen(xrv[0], cbH); xrTR = cpLen(xrv[1] || xrv[0], cbH);
+          xrBR = cpLen(xrv[2] || xrv[0], cbH); xrBL = cpLen(xrv[3] || xrv[1] || xrv[0], cbH);
+        }
+        return 'R:' + head + ',' + [lx, ty, lx+ww, ty+hh, xrTL, xrTR, xrBR, xrBL].map(__piFmt5).join(',');
+      }
+      var mrect = /^rect\(([^)]*)\)/i.exec(cpStr);
+      if (mrect) {
+        var rr = mrect[1].split(/\s+round\s+/i);
+        var rvv = rr[0].trim().split(/[\s,]+/);
+        var rt2 = rvv[0]==='auto' ? 0 : cpLen(rvv[0], cbH);
+        var rr2 = rvv[1]==='auto' ? 1 : cpLen(rvv[1], cbW);
+        var rb2 = rvv[2]==='auto' ? 1 : cpLen(rvv[2], cbH);
+        var rl2 = rvv[3]==='auto' ? 0 : cpLen(rvv[3], cbW);
+        var rrTL = 0, rrTR = 0, rrBR = 0, rrBL = 0;
+        if (rr[1]) {
+          var rrv = rr[1].split('/')[0].trim().split(/\s+/);
+          rrTL = cpLen(rrv[0], cbH); rrTR = cpLen(rrv[1] || rrv[0], cbH);
+          rrBR = cpLen(rrv[2] || rrv[0], cbH); rrBL = cpLen(rrv[3] || rrv[1] || rrv[0], cbH);
+        }
+        return 'R:' + head + ',' + [rl2, rt2, rr2, rb2, rrTL, rrTR, rrBR, rrBL].map(__piFmt5).join(',');
+      }
+      var mc = /^circle\(([^)]*)\)/i.exec(cpStr);
+      if (mc) {
+        var atP = mc[1].trim().split(/\s+at\s+/i);
+        var refDiag = Math.sqrt((cbW*cbW + cbH*cbH) * 0.5) || Math.min(cbW, cbH);
+        var radRaw = (atP[0] || '50%').trim();
+        var cxy = (atP[1] || '50% 50%').trim().split(/\s+/);
+        var cx = cpLen(cxy[0], cbW), cy = cpLen(cxy[1] || '50%', cbH);
+        var rPx = (radRaw === 'closest-side') ? Math.min(cx*cbW, (1-cx)*cbW, cy*cbH, (1-cy)*cbH)
+                : (radRaw === 'farthest-side') ? Math.max(cx*cbW, (1-cx)*cbW, cy*cbH, (1-cy)*cbH)
+                : cpLen(radRaw, refDiag) * refDiag;
+        return 'C:' + head + ',' + [cx, cy, rPx / cbW, rPx / cbH].map(__piFmt5).join(',');
+      }
+      var me = /^ellipse\(([^)]*)\)/i.exec(cpStr);
+      if (me) {
+        var eP = me[1].trim().split(/\s+at\s+/i);
+        var er = (eP[0] || '50% 50%').trim().split(/\s+/);
+        var ecxy = (eP[1] || '50% 50%').trim().split(/\s+/);
+        var ecx = cpLen(ecxy[0], cbW), ecy = cpLen(ecxy[1] || '50%', cbH);
+        var erx = cpLen(er[0] || '50%', cbW), ery = cpLen(er[1] || er[0] || '50%', cbH);
+        return 'C:' + head + ',' + [ecx, ecy, erx, ery].map(__piFmt5).join(',');
+      }
+      var mp = /^polygon\(([^)]*)\)/i.exec(cpStr);
+      if (mp) {
+        var pBody = mp[1].trim().replace(/^(?:nonzero|evenodd)\s*,\s*/i, '');
+        var vPairs = pBody.split(',');
+        var coords = [];
+        for (var vi = 0; vi < vPairs.length && coords.length < 16; vi++) {
+          var xy = vPairs[vi].trim().split(/\s+/);
+          if (xy.length >= 2) {
+            coords.push(cpLen(xy[0], cbW), cpLen(xy[1], cbH));
+          }
+        }
+        if (coords.length >= 6) {
+          return 'P:' + head + ',' + coords.map(__piFmt5).join(',');
+        }
       }
     }
-    return out;
+    if (fallbackRadiiPx) {
+      var fTL = fallbackRadiiPx[0] / Math.max(cbH, 1);
+      var fTR = fallbackRadiiPx[1] / Math.max(cbH, 1);
+      var fBR = fallbackRadiiPx[2] / Math.max(cbH, 1);
+      var fBL = fallbackRadiiPx[3] / Math.max(cbH, 1);
+      return 'R:' + head + ',' + [0, 0, 1, 1, fTL, fTR, fBR, fBL].map(__piFmt5).join(',');
+    }
+    return '';
   }
-  function __piVideoFxPayload(){
+  function __piSelectActiveVideo(){
+    var vids = document.querySelectorAll('video');
+    if (!vids || vids.length === 0) return null;
+    var sec = (window.__piStudioTimeMs || 0) / 1000.0;
+    var best = null, bestScore = -1, fallback = null;
+    for (var i = 0; i < vids.length; i++) {
+      var vv = vids[i];
+      if (vv.classList && vv.classList.contains('pi-hf-clip-hidden')) continue;
+      var hidden = false, op = 1, z = 0;
+      var cur = vv;
+      while (cur && cur !== document.documentElement) {
+        if (cur.classList && cur.classList.contains('pi-hf-clip-hidden')) { hidden = true; break; }
+        var cs = window.getComputedStyle(cur);
+        if (!cs || cs.display === 'none') { hidden = true; break; }
+        if (cur !== vv && cs.visibility === 'hidden') { hidden = true; break; }
+        var o = parseFloat(cs.opacity);
+        if (isFinite(o)) op *= Math.max(0, Math.min(1, o));
+        var zv = parseInt(cs.zIndex, 10);
+        if (isFinite(zv) && zv > z) z = zv;
+        cur = cur.parentElement;
+      }
+      if (hidden) continue;
+      fallback = vv;
+      var inWin = 1;
+      var st = parseSec(vv.getAttribute('data-start'));
+      var dur = parseSec(vv.getAttribute('data-duration'));
+      var en = parseSec(vv.getAttribute('data-end'));
+      if (en === null && st !== null && dur !== null) en = st + dur;
+      if (st !== null && sec < st - 0.001) inWin = 0;
+      if (en !== null && sec > en + 0.001) inWin = 0;
+      var score = inWin * 1000 + (op > 0.001 ? 100 : 0) + op * 10 + z * 0.01 + i * 0.0001;
+      if (score > bestScore) { bestScore = score; best = vv; }
+    }
+    return best || fallback;
+  }
+  function __piExtractVideoGpuState(){
     try {
-      var vids = document.querySelectorAll('video');
-      if (!vids || vids.length === 0) return '';
-      var active = null;
-      for (var i = 0; i < vids.length; i++) {
-        var vv = vids[i];
-        if (vv.classList && vv.classList.contains('pi-hf-clip-hidden')) continue;
-        active = vv; break;
-      }
+      var active = __piSelectActiveVideo();
       if (!active) return '';
       var canvasW = (typeof __piRenderW === 'number' && __piRenderW > 0) ? __piRenderW : (window.innerWidth || 720);
       var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
       var chain = [];
       var el = active;
       while (el) { chain.unshift(el); el = el.parentElement; }
-      var M = new DOMMatrix();
+      var M = __piMat4Id();
       var opacity = 1.0;
-      var cmTotal = [1,0,0,0, 0,1,0,0, 0,0,1,0];
-      var blurTotal = 0;
-      var clipStr = 'none';
-      var clipM = null, clipBoxW = 0, clipBoxH = 0;
-      var prevEl = null;
-      var prevOffsetParent = null;
-      var prevOffX = 0, prevOffY = 0;
+      var backfaceHidden = false;
+      var filterParts = [];
+      var blendMode = 0;
+      var maskToken = '';
+      var clipL = 0, clipT = 0, clipR = 1, clipB = 1;
+      var clipRadii = [0, 0, 0, 0];
+      var localShapeToken = '';
+      var prevEl = null, prevOffsetParent = null, prevOffX = 0, prevOffY = 0;
+      var pendingPersp = null;
       for (var k = 0; k < chain.length; k++) {
         var e = chain[k];
         var cs = window.getComputedStyle(e);
@@ -2518,8 +3024,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var curOx = e.offsetLeft || 0, curOy = e.offsetTop || 0;
         if (e !== document.documentElement) {
           if (curOp === prevEl) {
-            ox = curOx;
-            oy = curOy;
+            ox = curOx + (prevEl ? (prevEl.clientLeft || 0) : 0);
+            oy = curOy + (prevEl ? (prevEl.clientTop || 0) : 0);
           } else if (curOp === prevOffsetParent) {
             ox = curOx - prevOffX;
             oy = curOy - prevOffY;
@@ -2528,62 +3034,104 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
             oy = curOy;
           }
         }
-        prevEl = e;
-        prevOffsetParent = curOp;
-        prevOffX = curOx;
-        prevOffY = curOy;
-        var local = new DOMMatrix();
-        local = local.translate(ox, oy);
-        var t = cs.transform;
-        if (t && t !== 'none') {
-          var tm = null;
-          try { tm = new DOMMatrix(t); } catch(_) {}
-          if (tm) {
-            var to = (cs.transformOrigin || '0px 0px').split(/\s+/);
-            var tox = __piVidNum(to[0]);
-            var toy = to.length > 1 ? __piVidNum(to[1]) : tox;
-            local = local.translate(tox, toy).multiply(tm).translate(-tox, -toy);
+        prevEl = e; prevOffsetParent = curOp; prevOffX = curOx; prevOffY = curOy;
+        if (pendingPersp) {
+          M = __piMat4Mul(M, pendingPersp);
+          pendingPersp = null;
+        }
+        var ew = e.offsetWidth || canvasW;
+        var eh = e.offsetHeight || canvasH;
+        if (e === active && ew === 300 && eh === 150 && (!e.style.width && !e.style.height)) {
+          ew = canvasW; eh = canvasH;
+        }
+        var local = __piMat4Trans(ox, oy, 0);
+        var eTf = __piBuildElementTransformMatrix(cs, ew, eh);
+        if (!__piIsMat4Id(eTf)) {
+          var to = (cs.transformOrigin || '50% 50%').split(/\s+/);
+          var tox = to[0] ? (to[0].indexOf('%') >= 0 ? parseFloat(to[0]) * ew / 100 : __piVidNum(to[0])) : ew * 0.5;
+          var toy = to[1] ? (to[1].indexOf('%') >= 0 ? parseFloat(to[1]) * eh / 100 : __piVidNum(to[1])) : eh * 0.5;
+          var toz = to[2] ? __piVidNum(to[2]) : 0;
+          local = __piMat4Mul(local, __piMat4Trans(tox, toy, toz));
+          local = __piMat4Mul(local, eTf);
+          local = __piMat4Mul(local, __piMat4Trans(-tox, -toy, -toz));
+        }
+        M = __piMat4Mul(M, local);
+        // Ancestor perspective applies to children in this element's coordinate space
+        var persp = cs.perspective;
+        if (persp && persp !== 'none') {
+          var pd = parseFloat(persp);
+          if (isFinite(pd) && pd > 1) {
+            var po = (cs.perspectiveOrigin || '50% 50%').split(/\s+/);
+            var pox = po[0] ? (po[0].indexOf('%') >= 0 ? parseFloat(po[0]) * ew / 100 : __piVidNum(po[0])) : ew * 0.5;
+            var poy = po[1] ? (po[1].indexOf('%') >= 0 ? parseFloat(po[1]) * eh / 100 : __piVidNum(po[1])) : eh * 0.5;
+            pendingPersp = __piMat4Mul(__piMat4Trans(pox, poy, 0), __piMat4Mul(__piMat4Persp(pd), __piMat4Trans(-pox, -poy, 0)));
           }
         }
-        M = M.multiply(local);
-        // CSS filter on the video or any ancestor wrapper (outer filter applies after inner).
-        try {
-          var eflt = cs.filter || 'none';
-          if (eflt && eflt !== 'none') {
-            var ecm = __piVidColorMatrix(eflt);
-            cmTotal = __piVidMul(cmTotal, ecm.m);
-            blurTotal += (ecm.blur || 0);
-          }
-        } catch(_){}
-        // clip-path on the video or the nearest clipped ancestor wrapper.
-        try {
-          var ecp = cs.clipPath || 'none';
-          if (ecp && ecp !== 'none') {
-            clipStr = ecp;
-            clipM = new DOMMatrix([M.a, M.b, M.c, M.d, M.e, M.f]);
-            clipBoxW = e.offsetWidth || canvasW;
-            clipBoxH = e.offsetHeight || canvasH;
-          }
-        } catch(_){}
+        if (cs.backfaceVisibility === 'hidden') backfaceHidden = true;
         var op = parseFloat(cs.opacity);
         if (isFinite(op)) opacity *= Math.max(0, Math.min(1, op));
+        var eflt = cs.filter || 'none';
+        if (eflt && eflt !== 'none') filterParts.unshift(eflt);
+        if (blendMode === 0) {
+          var bm = __piParseBlendMode(cs.mixBlendMode);
+          if (bm > 0) blendMode = bm;
+        }
+        var emask = cs.maskImage || cs.webkitMaskImage || 'none';
+        if (emask && emask !== 'none') {
+          var mt = __piParseMaskGradient(emask);
+          if (mt) maskToken = mt;
+        }
+        var ovX = cs.overflowX || cs.overflow || 'visible';
+        var ovY = cs.overflowY || cs.overflow || 'visible';
+        var isClippedOv = (e !== document.documentElement && e !== document.body) &&
+          (ovX === 'hidden' || ovX === 'clip' || ovY === 'hidden' || ovY === 'clip');
+        var eRad = __piParseCornerRadiiPx(cs, ew, eh);
+        var hasRad = eRad[0] > 0.25 || eRad[1] > 0.25 || eRad[2] > 0.25 || eRad[3] > 0.25;
+        if (isClippedOv || (e === active && hasRad)) {
+          if (__piIsMat4AxisAligned2D(M)) {
+            var lPx = M[3], tPx = M[7], rPx = lPx + ew * M[0], bPx = tPx + eh * M[5];
+            clipL = Math.max(clipL, lPx / canvasW);
+            clipT = Math.max(clipT, tPx / canvasH);
+            clipR = Math.min(clipR, rPx / canvasW);
+            clipB = Math.min(clipB, bPx / canvasH);
+            if (hasRad) {
+              var sRad = Math.min(M[0], M[5]);
+              for (var ri2 = 0; ri2 < 4; ri2++) {
+                clipRadii[ri2] = Math.max(clipRadii[ri2], eRad[ri2] * sRad);
+              }
+            }
+          } else {
+            localShapeToken = __piBuildLocalShapeToken('none', M, canvasW, canvasH, ew, eh, eRad);
+          }
+        }
+        var ecp = cs.clipPath || cs.webkitClipPath || 'none';
+        if (ecp && ecp !== 'none') {
+          var st = __piBuildLocalShapeToken(ecp, M, canvasW, canvasH, ew, eh, null);
+          if (st) localShapeToken = st;
+        }
       }
       var boxW = active.offsetWidth || canvasW;
       var boxH = active.offsetHeight || canvasH;
+      if (boxW === 300 && boxH === 150 && (!active.style.width && !active.style.height)) {
+        boxW = canvasW; boxH = canvasH;
+      }
       var nat = null;
-      if (window.__piVideoNatural && active.id && window.__piVideoNatural[active.id]) nat = window.__piVideoNatural[active.id];
+      if (typeof __piVideoNatural === 'object' && __piVideoNatural && active.id && __piVideoNatural[active.id]) {
+        nat = __piVideoNatural[active.id];
+      }
       var nw = (nat && nat[0] > 0) ? nat[0] : canvasW;
       var nh = (nat && nat[1] > 0) ? nat[1] : canvasH;
       var acs = window.getComputedStyle(active);
       var fit = ((acs.objectFit || 'fill') + '').toLowerCase();
       var pos = ((acs.objectPosition || '50% 50%') + '').split(/\s+/);
       function posFrac(p){ if (!p) return 0.5; if (p.indexOf('%') >= 0) return parseFloat(p)/100; var pv = parseFloat(p); return isFinite(pv) ? pv : 0.5; }
-      var px0 = posFrac(pos[0]); var py0 = posFrac(pos[1]);
+      var px0 = posFrac(pos[0]), py0 = posFrac(pos[1]);
       var fitS = Math.min(canvasW / nw, canvasH / nh);
       var fw = nw * fitS, fh = nh * fitS;
       var fOffX = (canvasW - fw) / 2, fOffY = (canvasH - fh) / 2;
-      var Minv = M.inverse();
-      var total;
+      // Forward B: uTexSampler DOM UV [0..1] -> local <video> pixel coords
+      var B;
+      var overflowsBox = false;
       if (fit === 'cover' || fit === 'contain' || fit === 'scale-down' || fit === 'none') {
         var s = 1;
         if (fit !== 'none') {
@@ -2591,93 +3139,45 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           if (fit === 'scale-down') s = Math.min(1, s);
         }
         var dw = nw * s, dh = nh * s;
+        if (dw > boxW + 0.5 || dh > boxH + 0.5) overflowsBox = true;
         var ox2 = (boxW - dw) * px0, oy2 = (boxH - dh) * py0;
-        var kk = fitS / s;
-        var localToBase = new DOMMatrix([kk, 0, 0, kk, fOffX - kk * ox2, fOffY - kk * oy2]);
-        total = localToBase.multiply(Minv);
+        var kk = s / fitS;
+        B = [kk * canvasW, 0, ox2 - kk * fOffX,  0, kk * canvasH, oy2 - kk * fOffY,  0, 0, 1];
       } else {
-        var kx = (nw / boxW) * fitS, ky = (nh / boxH) * fitS;
-        var localToBaseFill = new DOMMatrix([kx, 0, 0, ky, fOffX, fOffY]);
-        total = localToBaseFill.multiply(Minv);
+        var kx = (boxW / fw) * canvasW, ky = (boxH / fh) * canvasH;
+        B = [kx, 0, -fOffX * boxW / fw,  0, ky, -fOffY * boxH / fh,  0, 0, 1];
       }
-      var A = total.a;
-      var C = total.c * canvasH / canvasW;
-      var E = total.e / canvasW;
-      var B = total.b * canvasW / canvasH;
-      var D = total.d;
-      var F = total.f / canvasH;
-      // Clip-path is evaluated in the clipped element's border-box normalized coords.
-      var clipInv = clipM ? clipM.inverse() : Minv;
-      var cbW = clipM ? clipBoxW : boxW;
-      var cbH = clipM ? clipBoxH : boxH;
-      var La = clipInv.a * canvasW / cbW;
-      var Lc = clipInv.c * canvasH / cbW;
-      var Le = clipInv.e / cbW;
-      var Lb = clipInv.b * canvasW / cbH;
-      var Ld = clipInv.d * canvasH / cbH;
-      var Lf = clipInv.f / cbH;
-      var clipType = 0, p0 = 0, p1 = 0, p2 = 0, p3 = 0;
-      var cp = clipStr;
-      if (cp && cp !== 'none') {
-        function cpLen(s, base) {
-          if (!s) return 0;
-          if (s.indexOf('%') >= 0) return parseFloat(s) / 100.0;
-          var pv = parseFloat(s); return isFinite(pv) ? pv / base : 0;
-        }
-        var mi = /^inset\(([^)]*)\)/i.exec(cp);
-        if (mi) {
-          var iv = mi[1].replace(/round[^)]*/i, '').trim().split(/\s+/);
-          var t1 = cpLen(iv[0], cbH), r1 = cpLen(iv[1] || iv[0], cbW), b1 = cpLen(iv[2] || iv[0], cbH), l1 = cpLen(iv[3] || iv[1] || iv[0], cbW);
-          clipType = 1; p0 = l1; p1 = t1; p2 = 1 - r1; p3 = 1 - b1;
+      if (overflowsBox && !localShapeToken) {
+        if (__piIsMat4AxisAligned2D(M)) {
+          clipL = Math.max(clipL, M[3] / canvasW);
+          clipT = Math.max(clipT, M[7] / canvasH);
+          clipR = Math.min(clipR, (M[3] + boxW * M[0]) / canvasW);
+          clipB = Math.min(clipB, (M[7] + boxH * M[5]) / canvasH);
         } else {
-          var mc = /^circle\(([^)]*)\)/i.exec(cp);
-          var me = /^ellipse\(([^)]*)\)/i.exec(cp);
-          if (mc) {
-            var cv = mc[1].trim();
-            var atParts = cv.split(/\s+at\s+/i);
-            var refDiag = Math.sqrt((cbW * cbW + cbH * cbH) * 0.5) || Math.min(cbW, cbH);
-            var rr = cpLen((atParts[0] || '50%').trim(), refDiag);
-            var cxy = (atParts[1] || '50% 50%').trim().split(/\s+/);
-            var cx = cpLen(cxy[0], cbW), cy = cpLen(cxy[1] || '50%', cbH);
-            clipType = 2; p0 = cx; p1 = cy; p2 = rr * refDiag / cbW; p3 = rr * refDiag / cbH;
-          } else if (me) {
-            var ev = me[1].trim();
-            var eParts = ev.split(/\s+at\s+/i);
-            var rr2 = (eParts[0] || '50% 50%').trim().split(/\s+/);
-            var cxy2 = (eParts[1] || '50% 50%').trim().split(/\s+/);
-            clipType = 2; p0 = cpLen(cxy2[0], cbW); p1 = cpLen(cxy2[1] || '50%', cbH);
-            p2 = cpLen(rr2[0] || '50%', cbW); p3 = cpLen(rr2[1] || rr2[0] || '50%', cbH);
-          }
+          localShapeToken = __piBuildLocalShapeToken('none', M, canvasW, canvasH, boxW, boxH, __piParseCornerRadiiPx(acs, boxW, boxH));
         }
       }
-      var cm = { m: cmTotal, blur: blurTotal };
-      // No real visual effect (identity mapping, identity color matrix, no blur/clip, opacity 1):
-      // return an empty payload so the native shader takes its fast default path.
-      var mIdentity = Math.abs(A - 1) < 1e-4 && Math.abs(B) < 1e-4 && Math.abs(C) < 1e-4 &&
-        Math.abs(D - 1) < 1e-4 && Math.abs(E) < 1e-4 && Math.abs(F) < 1e-4;
-      var cIdentity = true;
-      for (var ci2 = 0; ci2 < 12; ci2++) {
-        var wantC = ((ci2 % 5) === 0) ? 1 : 0;
-        if (Math.abs(cm.m[ci2] - wantC) > 1e-4) { cIdentity = false; break; }
+      var M3 = [M[0], M[1], M[3],  M[4], M[5], M[7],  M[12], M[13], M[15]];
+      var Sinv = [1/canvasW, 0, 0,  0, 1/canvasH, 0,  0, 0, 1];
+      var H = __piMat3Mul(Sinv, __piMat3Mul(M3, B));
+      var hId = Math.abs(H[0]-1)<1e-4 && Math.abs(H[1])<1e-4 && Math.abs(H[2])<1e-4 &&
+                Math.abs(H[3])<1e-4 && Math.abs(H[4]-1)<1e-4 && Math.abs(H[5])<1e-4 &&
+                Math.abs(H[6])<1e-4 && Math.abs(H[7])<1e-4 && Math.abs(H[8]-1)<1e-4;
+      var cId = clipL <= 1e-4 && clipT <= 1e-4 && clipR >= 0.9999 && clipB >= 0.9999;
+      var rId = clipRadii[0] <= 0.25 && clipRadii[1] <= 0.25 && clipRadii[2] <= 0.25 && clipRadii[3] <= 0.25;
+      var filterStr = filterParts.join(' ').replace(/[;~]/g, ' ').trim();
+      if (hId && cId && rId && !localShapeToken && !maskToken && blendMode === 0 && !filterStr && opacity >= 0.999 && !backfaceHidden) {
+        return '';
       }
-      if (mIdentity && cIdentity && (cm.blur || 0) <= 0.001 && clipType === 0 && opacity >= 0.999) return '';
-      var parts = [A, B, C, D, E, F];
-      for (var ci = 0; ci < 12; ci++) parts.push(cm.m[ci]);
-      parts.push(La, Lb, Lc, Ld, Le, Lf);
-      parts.push(clipType, p0, p1, p2, p3);
-      parts.push(opacity);
-      parts.push(cm.blur || 0);
-      var out = [];
-      for (var pi = 0; pi < parts.length; pi++) {
-        var pv2 = parts[pi];
-        if (!isFinite(pv2)) pv2 = 0;
-        out.push((Math.round(pv2 * 100000) / 100000).toString());
-      }
-      return out.join(',');
+      var hTok = hId ? 'I' : H.map(__piFmt5).join(',');
+      var opTok = __piFmt5(opacity) + (backfaceHidden ? 'b' : '');
+      var clipTok = cId ? 'I' : [clipL, clipT, clipR, clipB].map(__piFmt5).join(',');
+      var radTok = rId ? 'I' : clipRadii.map(__piFmt5).join(',');
+      return [hTok, opTok, clipTok, radTok, localShapeToken, maskToken, String(blendMode), filterStr].join('~');
     } catch(e) { return ''; }
   }
   function __piAppendVideoFx(sig){
-    try { var p = __piVideoFxPayload(); return p ? (sig + '|V:' + p) : sig; } catch(e) { return sig; }
+    try { var p = __piExtractVideoGpuState(); return p ? (sig + '|V:' + p) : sig; } catch(e) { return sig; }
   }
   window.__piStudioSeek = function(ms, forceRepaint){
     window.__piStudioTimeMs = ms;
