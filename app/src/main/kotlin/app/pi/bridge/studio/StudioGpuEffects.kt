@@ -564,6 +564,7 @@ void main() {
         val latch: CountDownLatch = CountDownLatch(1),
         val error: AtomicReference<Throwable?> = AtomicReference(null),
         val unchanged: AtomicBoolean = AtomicBoolean(false),
+        val visualStateTimedOut: AtomicBoolean = AtomicBoolean(false),
         val videoFx: AtomicReference<List<String>> = AtomicReference(emptyList()),
     )
 
@@ -1722,15 +1723,15 @@ void main() {
                  * mixed old/new scene tiles that would otherwise slip past the SolidColorDrawQuad
                  * verification stamp. Intentionally omits wv.invalidate() to avoid premature draws.
                  */
-                private fun awaitAtlasVisualStateCommit(wv: WebView, onDone: () -> Unit) {
+                private fun awaitAtlasVisualStateCommit(wv: WebView, onDone: (timedOut: Boolean) -> Unit) {
                     if (released.get() || renderProcessDead.get()) {
-                        onDone()
+                        onDone(false)
                         return
                     }
                     val completed = AtomicBoolean(false)
-                    fun finish() {
+                    fun finish(timedOut: Boolean) {
                         if (completed.compareAndSet(false, true)) {
-                            onDone()
+                            onDone(timedOut)
                         }
                     }
                     val timeoutMs = StudioTileAtlas.computeVisualStateTimeoutMs(batchDurationEmaMs)
@@ -1740,18 +1741,18 @@ void main() {
                             runCatching { wv.postInvalidateOnAnimation() }
                         }
                     }
-                    postMainDelayed(timeoutMs) { finish() }
+                    postMainDelayed(timeoutMs) { finish(true) }
                     try {
                         wv.postVisualStateCallback(
                             visualStateSeq.incrementAndGet(),
                             object : WebView.VisualStateCallback() {
                                 override fun onComplete(requestId: Long) {
-                                    finish()
+                                    finish(false)
                                 }
                             },
                         )
                     } catch (_: Throwable) {
-                        finish()
+                        finish(false)
                     }
                 }
 
@@ -1806,7 +1807,10 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                awaitAtlasVisualStateCommit(wv) { job.latch.countDown() }
+                                awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                    if (timedOut) job.visualStateTimedOut.set(true)
+                                    job.latch.countDown()
+                                }
                                 return@evaluateJavascript
                             }
                             var tries = 0
@@ -1830,7 +1834,10 @@ void main() {
                                         if (doneDir.videoBatchPayload != null) {
                                             job.videoFx.set(doneDir.videoBatchPayload.split(';'))
                                         }
-                                        awaitAtlasVisualStateCommit(wv) { job.latch.countDown() }
+                                        awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                            if (timedOut) job.visualStateTimedOut.set(true)
+                                            job.latch.countDown()
+                                        }
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
                                     }
@@ -1853,8 +1860,10 @@ void main() {
                     batchVideoFx = job.videoFx.get()
                     if (!job.unchanged.get()) {
                         if (!awaitAtlasBatchSeq(job.seq, 5000L)) return false
-                        val elapsedMs = (android.os.SystemClock.uptimeMillis() - job.startedAtMs).coerceAtLeast(1L)
-                        batchDurationEmaMs = StudioTileAtlas.updateBatchDurationEmaMs(batchDurationEmaMs, elapsedMs)
+                        if (!job.visualStateTimedOut.get()) {
+                            val elapsedMs = (android.os.SystemClock.uptimeMillis() - job.startedAtMs).coerceAtLeast(1L)
+                            batchDurationEmaMs = StudioTileAtlas.updateBatchDurationEmaMs(batchDurationEmaMs, elapsedMs)
+                        }
                     }
                     return true
                 }
@@ -1877,16 +1886,17 @@ void main() {
                         synchronized(frameLock) {
                             if (frameAvailable.get()) {
                                 frameAvailable.set(false)
-                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 16)
+                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
                             }
                         }
                         if (toDrain > 0) {
                             var latched = false
                             for (step in 0 until toDrain) {
-                                latched = runCatching {
+                                val stepOk = runCatching {
                                     surfaceTexture.updateTexImage()
                                     surfaceTexture.getTransformMatrix(stMatrix)
                                 }.isSuccess
+                                if (stepOk) latched = true
                             }
                             if (latched && verifyAllTileStamps(expectedSeq)) {
                                 hasRenderedOverlayFrame = true
@@ -1938,6 +1948,7 @@ void main() {
                         ?: throw VideoFrameProcessingException("WebView unavailable during atlas batch seek")
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
+                    val visualStateTimedOutRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
                     val batchVideoFxRef = AtomicReference<List<String>>(emptyList())
                     val batchStartMs = android.os.SystemClock.uptimeMillis()
@@ -1978,7 +1989,10 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                awaitAtlasVisualStateCommit(wv) { jsLatch.countDown() }
+                                awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                    if (timedOut) visualStateTimedOutRef.set(true)
+                                    jsLatch.countDown()
+                                }
                                 return@evaluateJavascript
                             }
                             var tries = 0
@@ -2007,7 +2021,10 @@ void main() {
                                         if (doneDir.videoBatchPayload != null) {
                                             batchVideoFxRef.set(doneDir.videoBatchPayload.split(';'))
                                         }
-                                        awaitAtlasVisualStateCommit(wv) { jsLatch.countDown() }
+                                        awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                            if (timedOut) visualStateTimedOutRef.set(true)
+                                            jsLatch.countDown()
+                                        }
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
                                     }
@@ -2032,8 +2049,10 @@ void main() {
                         if (!awaitAtlasBatchSeq(seq, verifyTimeoutMs)) {
                             throw VideoFrameProcessingException("WebView atlas batch produced no verified frame for seq=$seq")
                         }
-                        val elapsedMs = (android.os.SystemClock.uptimeMillis() - batchStartMs).coerceAtLeast(1L)
-                        batchDurationEmaMs = StudioTileAtlas.updateBatchDurationEmaMs(batchDurationEmaMs, elapsedMs)
+                        if (!visualStateTimedOutRef.get()) {
+                            val elapsedMs = (android.os.SystemClock.uptimeMillis() - batchStartMs).coerceAtLeast(1L)
+                            batchDurationEmaMs = StudioTileAtlas.updateBatchDurationEmaMs(batchDurationEmaMs, elapsedMs)
+                        }
                     }
                 }
 
@@ -2590,7 +2609,38 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piVideoFxCacheValid = false;
   var __piVideoFxCacheKey = '';
   var __piVideoFxCachePayload = '';
+  var __piAnimStyleRe = /animation|transition/i;
   var __piDomObserver = null;
+  try {
+    if (typeof Element !== 'undefined' && Element.prototype && typeof Element.prototype.animate === 'function') {
+      var __piOrigAnimate = Element.prototype.animate;
+      Element.prototype.animate = function(){
+        __piAnimStructRev++;
+        if (__piTransparentBg) __piVideoChainDirtyRev++;
+        return __piOrigAnimate.apply(this, arguments);
+      };
+    }
+  } catch(_){}
+  try {
+    if (typeof CSSStyleSheet !== 'undefined' && CSSStyleSheet.prototype) {
+      if (typeof CSSStyleSheet.prototype.insertRule === 'function') {
+        var __piOrigInsertRule = CSSStyleSheet.prototype.insertRule;
+        CSSStyleSheet.prototype.insertRule = function(){
+          __piAnimStructRev++;
+          if (__piTransparentBg) __piVideoChainDirtyRev++;
+          return __piOrigInsertRule.apply(this, arguments);
+        };
+      }
+      if (typeof CSSStyleSheet.prototype.deleteRule === 'function') {
+        var __piOrigDeleteRule = CSSStyleSheet.prototype.deleteRule;
+        CSSStyleSheet.prototype.deleteRule = function(){
+          __piAnimStructRev++;
+          if (__piTransparentBg) __piVideoChainDirtyRev++;
+          return __piOrigDeleteRule.apply(this, arguments);
+        };
+      }
+    }
+  } catch(_){}
   var __piSilencingMedia = false;
   window.__piStudioTimeMs = 0;
   window.__piStudioAssetsReady = false;
@@ -2891,7 +2941,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
             __piVideoChainDirtyRev++;
           }
         }
-        if (attrName === 'class' || (attrName === 'style' && ((curVal && (curVal.indexOf('animation') >= 0 || curVal.indexOf('transition') >= 0)) || (rec.oldValue && (rec.oldValue.indexOf('animation') >= 0 || rec.oldValue.indexOf('transition') >= 0))))) {
+        if (attrName === 'class' || (attrName === 'style' && ((curVal && __piAnimStyleRe.test(curVal)) || (rec.oldValue && __piAnimStyleRe.test(rec.oldValue))))) {
           __piAnimStructRev++;
         }
         if (rec.target && isVideoOnlyNode(rec.target, 0)) continue;
@@ -3839,6 +3889,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       __piLastVisualSig = null;
       window.__piStudioSeekPending = pendingPromises.length;
       Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
+        if (__piTransparentBg) __piVideoChainDirtyRev++;
         window.__piStudioSeekPending = 0;
       });
       return __piAppendVideoFx('2');
