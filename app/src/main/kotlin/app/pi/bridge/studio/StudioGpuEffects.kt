@@ -1249,7 +1249,7 @@ void main() {
                                     renderW = renderW,
                                     renderH = renderH,
                                     transparentBg = transparentBackground,
-                                    disableWillChange = false,
+                                    disableWillChange = true,
                                     reportDirtyBand = false,
                                     videoNaturalJson = videoNaturalJson,
                                     atlasTileStampH = atlasLayout.effectiveStampH,
@@ -1271,7 +1271,7 @@ void main() {
                                     renderW = renderW,
                                     renderH = renderH,
                                     transparentBg = transparentBackground,
-                                    disableWillChange = useBitmapAlphaOverlay,
+                                    disableWillChange = true,
                                     reportDirtyBand = useBitmapAlphaOverlay,
                                     videoNaturalJson = videoNaturalJson,
                                 )
@@ -1430,7 +1430,7 @@ void main() {
                                             renderW = renderW,
                                             renderH = renderH,
                                             transparentBg = transparentBackground,
-                                            disableWillChange = false,
+                                            disableWillChange = true,
                                             reportDirtyBand = false,
                                             videoNaturalJson = videoNaturalJson,
                                             atlasTileStampH = atlasLayout.effectiveStampH,
@@ -1452,7 +1452,7 @@ void main() {
                                             renderW = renderW,
                                             renderH = renderH,
                                             transparentBg = transparentBackground,
-                                            disableWillChange = useBitmapAlphaOverlay,
+                                            disableWillChange = true,
                                             reportDirtyBand = useBitmapAlphaOverlay,
                                             videoNaturalJson = videoNaturalJson,
                                         )
@@ -2563,8 +2563,11 @@ void main() {
         }
         // In Android WebView LAYER_TYPE_SOFTWARE, Chromium's cc::SoftwareRenderer mis-scales layers
         // promoted by `will-change: transform/opacity` (squishing animated subtitles horizontally to ~64%).
-        // Neutralizing `will-change` (a pure GPU compositor hint) restores 100% exact geometry everywhere,
-        // including official registry templates that ship with `will-change: transform`.
+        // On the hardware VirtualDisplay path, a transformed `will-change: transform` container becomes
+        // a huge world-space composited layer whose tiles rasterize asynchronously; Chromium can swap a
+        // frame before those tiles are ready, leaving half-painted photo tiles in the atlas. Neutralizing
+        // `will-change` (a pure GPU compositor hint) restores exact geometry and keeps raster synchronous
+        // with the commit, including official registry templates that ship with `will-change: transform`.
         val willChangeRule = if (disableWillChange) {
             "*,*::before,*::after{will-change:auto!important;}\n"
         } else {

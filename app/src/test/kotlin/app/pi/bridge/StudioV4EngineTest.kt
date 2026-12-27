@@ -1580,7 +1580,7 @@ class StudioV4EngineTest {
             transparentBg = false,
             disableWillChange = false,
         )
-        assertFalse("Hardware Presentation path must not inject will-change override", hwShim.contains("will-change:auto!important"))
+        assertFalse("disableWillChange=false must not inject will-change override", hwShim.contains("will-change:auto!important"))
         assertTrue("Hardware Presentation path must skip dirty-band JS walk", hwShim.contains("var __piReportDirtyBand = false;"))
     }
 
