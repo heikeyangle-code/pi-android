@@ -1504,7 +1504,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             val directive = parseSeekFrameDirective(rawRes, renderH)
-                            val cleaned = rawRes?.trim()?.removeSurrounding(""").orEmpty()
+                            val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
                             val status = directive.statusCode
                             if (status == 0) {
                                 err.set(IllegalStateException("Atlas prefetch seek failed: ${cleaned.ifBlank { "0" }}"))
@@ -1661,7 +1661,7 @@ void main() {
                         val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], $forceRepaintLit, $seq):'1';})()"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
-                            val cleaned = rawRes?.trim()?.removeSurrounding(""").orEmpty()
+                            val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
                             val status = directive.statusCode
                             batchVideoFx = directive.videoBatchPayload?.split(';') ?: emptyList()
                             if (status == 0) {
