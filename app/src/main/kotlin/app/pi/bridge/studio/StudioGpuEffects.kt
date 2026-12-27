@@ -107,6 +107,7 @@ uniform sampler2D uOverlay2dSampler;
 uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
+uniform float uSkipBaseSample;
 uniform vec4 uTileBounds;
 
 uniform vec4 uVideoInvRow0;        // (h00, h01, h02, opacity)
@@ -241,6 +242,19 @@ vec3 sampleVideoWithBlur(vec2 uv, float blurPx) {
 }
 
 void main() {
+    vec4 ov;
+    if (uUse2dOverlay > 0.5) {
+        vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        ov = texture2D(uOverlay2dSampler, clamp(ovUv2d, 0.0, 1.0));
+    } else {
+        vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
+        vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
+        ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
+    }
+    if (uSkipBaseSample > 0.5) {
+        gl_FragColor = vec4(ov.rgb, 1.0);
+        return;
+    }
     vec4 base;
     if (uVideoTexelAndFlags.z < 0.5 && uVideoTexelAndFlags.w < 0.5 && uVideoInvRow1.w < 0.25) {
         base = texture2D(uTexSampler, vTexSamplingCoord);
@@ -317,15 +331,6 @@ void main() {
             vcol = mix(uVideoBgAndMeta.rgb, sampled, vAlpha);
         }
         base = vec4(vcol, 1.0);
-    }
-    vec4 ov;
-    if (uUse2dOverlay > 0.5) {
-        vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
-        ov = texture2D(uOverlay2dSampler, clamp(ovUv2d, 0.0, 1.0));
-    } else {
-        vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
-        vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
-        ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
     }
     float a = clamp(ov.a * uOverlayAlpha, 0.0, 1.0);
     vec3 premulOv = ov.rgb * uOverlayAlpha;
@@ -544,6 +549,8 @@ void main() {
         private val totalFrames: Int = 0,
         private val bgColorArgb: Int = Color.BLACK,
         private val videoNaturalJson: String = "",
+        private val outputWidth: Int = 0,
+        private val outputHeight: Int = 0,
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -666,8 +673,8 @@ void main() {
                 }
 
                 override fun configure(inputWidth: Int, inputHeight: Int): Size {
-                    renderW = inputWidth.coerceIn(64, 4096)
-                    renderH = inputHeight.coerceIn(64, 4096)
+                    renderW = (if (outputWidth > 0) outputWidth else inputWidth).coerceIn(64, 4096)
+                    renderH = (if (outputHeight > 0) outputHeight else inputHeight).coerceIn(64, 4096)
                     if (!initialized) {
                         initialized = true
                         effectiveTotalFrames = if (totalFrames > 0) {
@@ -1965,6 +1972,8 @@ void main() {
                         val safeW = renderW.coerceAtLeast(1).toFloat()
                         val safeH = renderH.coerceAtLeast(1).toFloat()
                         val vidActive = vidState.hasTransformOrClip || vidState.hasColorFilter || vidState.blurPx >= 0.25f
+                        val skipBase = !transparentBackground && alpha >= 0.999f && !vidActive
+                        program.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
                         program.setFloatsUniform(
                             "uVideoTexelAndFlags",
                             floatArrayOf(

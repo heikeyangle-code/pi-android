@@ -769,7 +769,20 @@ internal object StudioMedia3Pipeline {
             if (globalPreEffects.isNotEmpty()) {
                 globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
             }
+            val isStaticTier1Html = ir.hasHtmlGraphics &&
+                ir.assembledHtml != null &&
+                ir.htmlIsStaticPromotable &&
+                !StudioVideoDomBridge.hasVideoDomVisualStyling(ir.assembledHtml)
+            // Pure live HTML (no real footage, no pre-effects, not Tier 1 static BitmapOverlay):
+            // WebViewOesCompositeEffect configures its own output size directly to (ir.width, ir.height),
+            // eliminating the redundant 16x16 -> 1080p/4K blank Presentation FBO pass on every frame.
+            val skipPresentationForLivePureHtml = ir.videoClips.isEmpty() &&
+                globalPreEffects.isEmpty() &&
+                ir.hasHtmlGraphics &&
+                ir.assembledHtml != null &&
+                !isStaticTier1Html
             val skipTrailingPresentation = downscaleEarly ||
+                skipPresentationForLivePureHtml ||
                 canSkipIdentityPresentation(
                     ir = ir,
                     plan = plan,
@@ -789,7 +802,7 @@ internal object StudioMedia3Pipeline {
             }
 
             if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
-                if (ir.htmlIsStaticPromotable && !StudioVideoDomBridge.hasVideoDomVisualStyling(ir.assembledHtml)) {
+                if (isStaticTier1Html) {
                     // Tier 1 static HTML: rasterize once and hand to official Media3 OverlayEffect + BitmapOverlay
                     // (zero live WebView during Transformer encoding, zero custom GLSL!)
                     val staticBmp = StudioStillAndPdfRenderer.captureHtmlStillBitmap(
@@ -877,6 +890,8 @@ internal object StudioMedia3Pipeline {
                                 totalFrames = estTotalFrames,
                                 bgColorArgb = ir.backgroundColorArgb,
                                 videoNaturalJson = buildVideoNaturalJson(ir, plan),
+                                outputWidth = if (skipPresentationForLivePureHtml) ir.width else 0,
+                                outputHeight = if (skipPresentationForLivePureHtml) ir.height else 0,
                             ),
                         )
                     }
