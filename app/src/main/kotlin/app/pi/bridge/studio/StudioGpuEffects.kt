@@ -554,6 +554,15 @@ void main() {
 
     private val renderCacheSessionSeq = AtomicLong(0L)
 
+    private class PrefetchJob(
+        val batchStart: Int,
+        val seq: Int,
+        val latch: CountDownLatch = CountDownLatch(1),
+        val error: AtomicReference<Throwable?> = AtomicReference(null),
+        val unchanged: AtomicBoolean = AtomicBoolean(false),
+        val videoFx: AtomicReference<List<String>> = AtomicReference(emptyList()),
+    )
+
     private fun createOesTextureId(): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
@@ -802,15 +811,6 @@ void main() {
                 private var preparedTileHtml: String = ""
                 private var loadedBatchStartFrame: Int = Int.MIN_VALUE
                 private var effectiveTotalFrames: Int = 0
-                private class PrefetchJob(
-                    val batchStart: Int,
-                    val seq: Int,
-                    val latch: CountDownLatch = CountDownLatch(1),
-                    val error: AtomicReference<Throwable?> = AtomicReference(null),
-                    val unchanged: AtomicBoolean = AtomicBoolean(false),
-                    val videoFx: AtomicReference<List<String>> = AtomicReference(emptyList()),
-                )
-
                 @Volatile
                 private var activePrefetch: PrefetchJob? = null
                 private var currentVideoFx: String = ""
