@@ -2289,24 +2289,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
   var __piDomRev = 0;
-  var __piLayoutRev = 1;
-  var __piStructureRev = 1;
-  var __piLayoutCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
-  var __piVideoOnlyCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
-  var __piVideoListCache = null;
-  function __piStyleHasLayoutProp(s){
-    if (!s) return false;
-    return /(?:^|[;\s])(?:width|height|min-width|min-height|max-width|max-height|left|top|right|bottom|inset|margin|padding|font|line-height|letter-spacing|border|display|position|flex|grid|white-space)\s*:/i.test(s);
-  }
-  function __piStyleAffectsStructure(s){
-    if (!s) return false;
-    return /(?:^|[;\s])(?:background|background-color|background-image|box-shadow|border|outline|content)\s*:/i.test(s);
-  }
-  try {
-    if (document.fonts && document.fonts.addEventListener) {
-      document.fonts.addEventListener('loadingdone', function(){ __piLayoutRev++; __piLastVisualSig = null; });
-    }
-  } catch(_){}
   var __piDomObserver = null;
   var __piSilencingMedia = false;
   window.__piStudioTimeMs = 0;
@@ -2542,15 +2524,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') return true;
     if (el === document.documentElement || el === document.body) return false;
     if ((depth || 0) > 6) return false;
-    if (__piVideoOnlyCache) {
-      var hit = __piVideoOnlyCache.get(el);
-      if (hit && hit.rev === __piStructureRev && hit.depth === (depth || 0)) return hit.value;
-    }
-    var res = __piIsVideoOnlyNodeUncached(el, depth);
-    if (__piVideoOnlyCache) __piVideoOnlyCache.set(el, { rev: __piStructureRev, depth: (depth || 0), value: res });
-    return res;
-  }
-  function __piIsVideoOnlyNodeUncached(el, depth){
     try {
       if (!el.querySelector || !el.querySelector('video,audio')) return false;
       var cs = window.getComputedStyle(el);
@@ -2592,34 +2565,17 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         if (rec.target && rec.target.id === '__pi_tile_stamp') continue;
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
-        var layoutAffect = rec.attributeName === 'style'
-          ? (__piStyleHasLayoutProp(rec.oldValue) || __piStyleHasLayoutProp(curVal))
-          : true;
-        var structAffect = rec.attributeName === 'style'
-          ? (__piStyleAffectsStructure(rec.oldValue) || __piStyleAffectsStructure(curVal))
-          : true;
-        if (rec.target && isVideoOnlyNode(rec.target, 0)) {
-          if (layoutAffect) __piLayoutRev++;
-          if (structAffect) __piStructureRev++;
-          continue;
-        }
+        if (rec.target && isVideoOnlyNode(rec.target, 0)) continue;
         effectiveChanges++;
-        if (layoutAffect) __piLayoutRev++;
-        if (structAffect) __piStructureRev++;
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
-        __piLayoutRev++;
-        __piStructureRev++;
       } else {
         var added = rec.addedNodes;
         var removed = rec.removedNodes;
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
         if (added && added.length === 1 && (!removed || removed.length === 0) && added[0] && added[0].id === '__pi_tile_stamp') continue;
         effectiveChanges++;
-        __piLayoutRev++;
-        __piStructureRev++;
-        __piVideoListCache = null;
         __piTimedNodesDirty = true;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
@@ -3088,8 +3044,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     return '';
   }
   function __piSelectActiveVideo(){
-    var vids = __piVideoListCache;
-    if (!vids) { vids = document.querySelectorAll('video'); __piVideoListCache = vids; }
+    var vids = document.querySelectorAll('video');
     if (!vids || vids.length === 0) return null;
     var sec = (window.__piStudioTimeMs || 0) / 1000.0;
     var best = null, bestScore = -1, fallback = null;
@@ -3127,28 +3082,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     return best || fallback;
   }
-  function __piGetLayoutMetrics(e, useCache){
-    if (!useCache || !__piLayoutCache) {
-      return {
-        offsetParent: e.offsetParent || null,
-        offsetLeft: e.offsetLeft || 0, offsetTop: e.offsetTop || 0,
-        offsetWidth: e.offsetWidth || 0, offsetHeight: e.offsetHeight || 0,
-        clientLeft: e.clientLeft || 0, clientTop: e.clientTop || 0
-      };
-    }
-    var rev = __piLayoutRev;
-    var ent = __piLayoutCache.get(e);
-    if (ent && ent.rev === rev) return ent;
-    ent = {
-      rev: rev,
-      offsetParent: e.offsetParent || null,
-      offsetLeft: e.offsetLeft || 0, offsetTop: e.offsetTop || 0,
-      offsetWidth: e.offsetWidth || 0, offsetHeight: e.offsetHeight || 0,
-      clientLeft: e.clientLeft || 0, clientTop: e.clientTop || 0
-    };
-    __piLayoutCache.set(e, ent);
-    return ent;
-  }
   function __piExtractVideoGpuState(){
     try {
       var sel = __piSelectActiveVideo();
@@ -3158,8 +3091,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
       var chain = sel.chain;
       var selStyles = sel.styles;
-      var __piAnims = document.getAnimations ? document.getAnimations() : null;
-      var useLayoutCache = __piLayoutCache != null && (!__piAnims || __piAnims.length === 0);
       var M = __piMat4Id();
       var opacity = 1.0;
       var backfaceHidden = false;
@@ -3170,20 +3101,17 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var clipRadii = [0, 0, 0, 0];
       var localShapeToken = '';
       var prevEl = null, prevOffsetParent = null, prevOffX = 0, prevOffY = 0;
-      var prevClientLeft = 0, prevClientTop = 0;
-      var activeMetrics = null;
       var pendingPersp = null;
       for (var k = 0; k < chain.length; k++) {
         var e = chain[k];
         var cs = selStyles[k] || window.getComputedStyle(e);
-        var lm = __piGetLayoutMetrics(e, useLayoutCache);
         var ox = 0, oy = 0;
-        var curOp = lm.offsetParent;
-        var curOx = lm.offsetLeft, curOy = lm.offsetTop;
+        var curOp = e.offsetParent || null;
+        var curOx = e.offsetLeft || 0, curOy = e.offsetTop || 0;
         if (e !== document.documentElement) {
           if (curOp === prevEl) {
-            ox = curOx + prevClientLeft;
-            oy = curOy + prevClientTop;
+            ox = curOx + (prevEl ? (prevEl.clientLeft || 0) : 0);
+            oy = curOy + (prevEl ? (prevEl.clientTop || 0) : 0);
           } else if (curOp === prevOffsetParent) {
             ox = curOx - prevOffX;
             oy = curOy - prevOffY;
@@ -3193,14 +3121,12 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           }
         }
         prevEl = e; prevOffsetParent = curOp; prevOffX = curOx; prevOffY = curOy;
-        prevClientLeft = lm.clientLeft; prevClientTop = lm.clientTop;
-        if (e === active) activeMetrics = lm;
         if (pendingPersp) {
           M = __piMat4Mul(M, pendingPersp);
           pendingPersp = null;
         }
-        var ew = lm.offsetWidth || canvasW;
-        var eh = lm.offsetHeight || canvasH;
+        var ew = e.offsetWidth || canvasW;
+        var eh = e.offsetHeight || canvasH;
         if (e === active && ew === 300 && eh === 150 && (!e.style.width && !e.style.height)) {
           ew = canvasW; eh = canvasH;
         }
@@ -3270,8 +3196,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           if (st) localShapeToken = st;
         }
       }
-      var boxW = (activeMetrics && activeMetrics.offsetWidth) || canvasW;
-      var boxH = (activeMetrics && activeMetrics.offsetHeight) || canvasH;
+      var boxW = active.offsetWidth || canvasW;
+      var boxH = active.offsetHeight || canvasH;
       if (boxW === 300 && boxH === 150 && (!active.style.width && !active.style.height)) {
         boxW = canvasW; boxH = canvasH;
       }
