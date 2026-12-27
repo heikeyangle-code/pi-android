@@ -201,7 +201,7 @@ class StudioRenderOptimizationTest {
         )
         assertFalse(l4k.isTiled)
 
-        // Transparent overlays are capped at 2x2 for now even at 720p.
+        // Transparent 720p landscape also fits 3x3 (3840x2172 = 8.34M px <= 8.45M budget).
         val lTrans = StudioTileAtlas.selectAtlasLayout(
             tileW = 1280,
             tileH = 720,
@@ -211,8 +211,9 @@ class StudioRenderOptimizationTest {
             transparentBackground = true,
             availableRamBytes = 2L * 1024L * 1024L * 1024L,
         )
-        assertEquals(2, lTrans.cols)
-        assertEquals(2, lTrans.rows)
+        assertEquals(3, lTrans.cols)
+        assertEquals(3, lTrans.rows)
+        assertEquals(9, lTrans.batchSize)
 
         // Heavy DOM (>=16 <img>) gets 2x2 at 1080p regardless of available RAM.
         val heavyHtml = "<html><body>" + "<img src=\"a.jpg\">".repeat(20) + "</body></html>"
