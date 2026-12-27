@@ -76,31 +76,57 @@ internal object StudioVideoDomBridge {
     }
 
     internal data class VideoGpuTransformState(
-        val invRow0: FloatArray,      // (h00, h01, h02, opacity)
-        val invRow1: FloatArray,      // (h10, h11, h12, blurPx)
-        val invRow2: FloatArray,      // (h20, h21, h22, blendMode)
-        val clipRect: FloatArray,     // (clipL, clipT, clipR, clipB) in DOM UV [0..1]
-        val clipRadii: FloatArray,    // (rTR, rBR, rTL, rBL) normalized by renderH (IQ sdRoundedBox order)
-        val clipLocal0: FloatArray,   // (La, Lb, Lc, Ld) 2x2 local inverse of nearest shaped/rotated clip node
-        val clipLocal1: FloatArray,   // (Le, Lf, shapeType, shapeAspect)
-        val clipShape: FloatArray,    // rect:(l,t,r,b) | ellipse:(cx,cy,rx,ry) | poly:(count,0,0,0)
-        val clipShapeRadii: FloatArray, // local rounded-rect 4 corners (rTR, rBR, rTL, rBL) normalized by clipBoxH
-        val polyPts: FloatArray,      // 16 floats = 8 (x,y) vertices packed into 4 vec4s
-        val mask0: FloatArray,        // (maskType, dx/cx, dy/cy, s0/r0)
-        val mask1: FloatArray,        // (s1/r1, a0, a1, 0)
-        val colorRow0: FloatArray,    // (m00, m01, m02, t0)
-        val colorRow1: FloatArray,    // (m10, m11, m12, t1)
-        val colorRow2: FloatArray,    // (m20, m21, m22, t2)
-        val hasTransformOrClip: Boolean,
-        val hasColorFilter: Boolean,
-        val opacity: Float,
-        val blurPx: Float,
-        val blendMode: Int,
-        val shapeType: Int,
-        val maskType: Int,
+        var invRow0: FloatArray,      // (h00, h01, h02, opacity)
+        var invRow1: FloatArray,      // (h10, h11, h12, blurPx)
+        var invRow2: FloatArray,      // (h20, h21, h22, blendMode)
+        var clipRect: FloatArray,     // (clipL, clipT, clipR, clipB) in DOM UV [0..1]
+        var clipRadii: FloatArray,    // (rTR, rBR, rTL, rBL) normalized by renderH (IQ sdRoundedBox order)
+        var clipLocal0: FloatArray,   // (La, Lb, Lc, Ld) 2x2 local inverse of nearest shaped/rotated clip node
+        var clipLocal1: FloatArray,   // (Le, Lf, shapeType, shapeAspect)
+        var clipShape: FloatArray,    // rect:(l,t,r,b) | ellipse:(cx,cy,rx,ry) | poly:(count,0,0,0)
+        var clipShapeRadii: FloatArray, // local rounded-rect 4 corners (rTR, rBR, rTL, rBL) normalized by clipBoxH
+        var polyPts: FloatArray,      // 16 floats = 8 (x,y) vertices packed into 4 vec4s
+        var mask0: FloatArray,        // (maskType, dx/cx, dy/cy, s0/r0)
+        var mask1: FloatArray,        // (s1/r1, a0, a1, 0)
+        var colorRow0: FloatArray,    // (m00, m01, m02, t0)
+        var colorRow1: FloatArray,    // (m10, m11, m12, t1)
+        var colorRow2: FloatArray,    // (m20, m21, m22, t2)
+        var hasTransformOrClip: Boolean,
+        var hasColorFilter: Boolean,
+        var opacity: Float,
+        var blurPx: Float,
+        var blendMode: Int,
+        var shapeType: Int,
+        var maskType: Int,
     ) {
         companion object {
             val IDENTITY = VideoGpuTransformState(
+                invRow0 = floatArrayOf(1f, 0f, 0f, 1f),
+                invRow1 = floatArrayOf(0f, 1f, 0f, 0f),
+                invRow2 = floatArrayOf(0f, 0f, 1f, 0f),
+                clipRect = floatArrayOf(0f, 0f, 1f, 1f),
+                clipRadii = floatArrayOf(0f, 0f, 0f, 0f),
+                clipLocal0 = floatArrayOf(1f, 0f, 0f, 1f),
+                clipLocal1 = floatArrayOf(0f, 0f, 0f, 1f),
+                clipShape = floatArrayOf(0f, 0f, 1f, 1f),
+                clipShapeRadii = floatArrayOf(0f, 0f, 0f, 0f),
+                polyPts = FloatArray(MAX_POLYGON_VERTICES * 2),
+                mask0 = floatArrayOf(0f, 0f, 0f, 0f),
+                mask1 = floatArrayOf(1f, 1f, 1f, 0f),
+                colorRow0 = floatArrayOf(1f, 0f, 0f, 0f),
+                colorRow1 = floatArrayOf(0f, 1f, 0f, 0f),
+                colorRow2 = floatArrayOf(0f, 0f, 1f, 0f),
+                hasTransformOrClip = false,
+                hasColorFilter = false,
+                opacity = 1f,
+                blurPx = 0f,
+                blendMode = 0,
+                shapeType = SHAPE_NONE,
+                maskType = MASK_NONE,
+            )
+
+            /** Allocates an independent mutable state instance for in-place [parseVideoTransformPayloadInto] reuse. */
+            internal fun mutableIdentity(): VideoGpuTransformState = VideoGpuTransformState(
                 invRow0 = floatArrayOf(1f, 0f, 0f, 1f),
                 invRow1 = floatArrayOf(0f, 1f, 0f, 0f),
                 invRow2 = floatArrayOf(0f, 0f, 1f, 0f),
@@ -352,34 +378,93 @@ internal object StudioVideoDomBridge {
      * `H~opacity[b]~clipRect~clipRadii~localShape~mask~blend~filterStr`
      * (or shorthand `I` for exact identity).
      */
-    internal fun parseVideoTransformPayload(payload: String?, renderH: Int): VideoGpuTransformState {
+    internal fun parseVideoTransformPayload(payload: String?, renderH: Int): VideoGpuTransformState =
+        parseVideoTransformPayloadInto(payload, renderH, VideoGpuTransformState.mutableIdentity())
+
+    /**
+     * Allocation-free (steady-state) variant of [parseVideoTransformPayload]: parses into the
+     * reusable [out] state so per-frame video-fx updates do not allocate FloatArrays.
+     */
+    internal fun parseVideoTransformPayloadInto(
+        payload: String?,
+        renderH: Int,
+        out: VideoGpuTransformState,
+    ): VideoGpuTransformState {
         val raw = payload?.trim().orEmpty()
-        if (raw.isEmpty() || raw == "I") return VideoGpuTransformState.IDENTITY
+        if (raw.isEmpty() || raw == "I") {
+            out.invRow0[0] = 1f; out.invRow0[1] = 0f; out.invRow0[2] = 0f; out.invRow0[3] = 1f
+            out.invRow1[0] = 0f; out.invRow1[1] = 1f; out.invRow1[2] = 0f; out.invRow1[3] = 0f
+            out.invRow2[0] = 0f; out.invRow2[1] = 0f; out.invRow2[2] = 1f; out.invRow2[3] = 0f
+            out.clipRect[0] = 0f; out.clipRect[1] = 0f; out.clipRect[2] = 1f; out.clipRect[3] = 1f
+            out.clipRadii[0] = 0f; out.clipRadii[1] = 0f; out.clipRadii[2] = 0f; out.clipRadii[3] = 0f
+            out.clipLocal0[0] = 1f; out.clipLocal0[1] = 0f; out.clipLocal0[2] = 0f; out.clipLocal0[3] = 1f
+            out.clipLocal1[0] = 0f; out.clipLocal1[1] = 0f; out.clipLocal1[2] = 0f; out.clipLocal1[3] = 1f
+            out.clipShape[0] = 0f; out.clipShape[1] = 0f; out.clipShape[2] = 1f; out.clipShape[3] = 1f
+            out.clipShapeRadii[0] = 0f; out.clipShapeRadii[1] = 0f; out.clipShapeRadii[2] = 0f; out.clipShapeRadii[3] = 0f
+            out.mask0[0] = 0f; out.mask0[1] = 0f; out.mask0[2] = 0f; out.mask0[3] = 0f
+            out.mask1[0] = 1f; out.mask1[1] = 1f; out.mask1[2] = 1f; out.mask1[3] = 0f
+            out.colorRow0[0] = 1f; out.colorRow0[1] = 0f; out.colorRow0[2] = 0f; out.colorRow0[3] = 0f
+            out.colorRow1[0] = 0f; out.colorRow1[1] = 1f; out.colorRow1[2] = 0f; out.colorRow1[3] = 0f
+            out.colorRow2[0] = 0f; out.colorRow2[1] = 0f; out.colorRow2[2] = 1f; out.colorRow2[3] = 0f
+            out.hasTransformOrClip = false
+            out.hasColorFilter = false
+            out.opacity = 1f
+            out.blurPx = 0f
+            out.blendMode = 0
+            out.shapeType = SHAPE_NONE
+            out.maskType = MASK_NONE
+            return out
+        }
 
         val parts = raw.split('~', limit = 8)
         val hToken = parts.getOrNull(0)?.trim().orEmpty()
         var forwardDet = 1.0
-        val inv: DoubleArray = if (hToken.isEmpty() || hToken == "I") {
-            doubleArrayOf(
-                1.0, 0.0, 0.0,
-                0.0, 1.0, 0.0,
-                0.0, 0.0, 1.0,
-            )
-        } else {
+        var inv0 = 1.0; var inv1 = 0.0; var inv2 = 0.0
+        var inv3 = 0.0; var inv4 = 1.0; var inv5 = 0.0
+        var inv6 = 0.0; var inv7 = 0.0; var inv8 = 1.0
+        if (hToken.isNotEmpty() && hToken != "I") {
             val hVals = hToken.split(',')
-            if (hVals.size != 9) return VideoGpuTransformState.IDENTITY
-            val forward = DoubleArray(9)
-            for (k in 0 until 9) {
-                val dv = hVals[k].trim().toDoubleOrNull() ?: return VideoGpuTransformState.IDENTITY
-                if (!dv.isFinite()) return VideoGpuTransformState.IDENTITY
-                forward[k] = dv
+            if (hVals.size != 9) return copyIdentityInto(out)
+            val a = hVals[0].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val b = hVals[1].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val c = hVals[2].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val d = hVals[3].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val e = hVals[4].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val f = hVals[5].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val g = hVals[6].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val h = hVals[7].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            val i = hVals[8].trim().toDoubleOrNull() ?: return copyIdentityInto(out)
+            if (!a.isFinite() || !b.isFinite() || !c.isFinite() || !d.isFinite() || !e.isFinite() ||
+                !f.isFinite() || !g.isFinite() || !h.isFinite() || !i.isFinite()
+            ) {
+                return copyIdentityInto(out)
             }
-            forwardDet = determinant3x3RowMajor(forward)
-            invert3x3RowMajor(forward) ?: doubleArrayOf(
-                1.0, 0.0, 0.0,
-                0.0, 1.0, 0.0,
-                0.0, 0.0, 1.0,
-            )
+            forwardDet = a * (e * i - f * h) + b * (-(d * i - f * g)) + c * (d * h - e * g)
+            val c00 = e * i - f * h
+            val c01 = -(d * i - f * g)
+            val c02 = d * h - e * g
+            val c10 = -(b * i - c * h)
+            val c11 = a * i - c * g
+            val c12 = -(a * h - b * g)
+            val c20 = b * f - c * e
+            val c21 = -(a * f - c * d)
+            val c22 = a * e - b * d
+            if (forwardDet.isFinite() && abs(forwardDet) >= 1e-10) {
+                val invDet = 1.0 / forwardDet
+                inv0 = c00 * invDet; inv1 = c10 * invDet; inv2 = c20 * invDet
+                inv3 = c01 * invDet; inv4 = c11 * invDet; inv5 = c21 * invDet
+                inv6 = c02 * invDet; inv7 = c12 * invDet; inv8 = c22 * invDet
+                if (inv8.isFinite() && abs(inv8) > 1e-6) {
+                    val nw = 1.0 / abs(inv8)
+                    inv0 *= nw; inv1 *= nw; inv2 *= nw
+                    inv3 *= nw; inv4 *= nw; inv5 *= nw
+                    inv6 *= nw; inv7 *= nw; inv8 *= nw
+                }
+            } else {
+                inv0 = 1.0; inv1 = 0.0; inv2 = 0.0
+                inv3 = 0.0; inv4 = 1.0; inv5 = 0.0
+                inv6 = 0.0; inv7 = 0.0; inv8 = 1.0
+            }
         }
 
         val opRaw = parts.getOrNull(1)?.trim().orEmpty()
@@ -421,73 +506,69 @@ internal object StudioVideoDomBridge {
                 rTL = u; rTR = u; rBR = u; rBL = u
             }
         }
-        val clipRadii = floatArrayOf(rTR, rBR, rTL, rBL)
 
         // Local-space clip shape (immune to rotation/3D bounding-box inflation)
         var shapeType = SHAPE_NONE
-        val clipLocal0 = floatArrayOf(1f, 0f, 0f, 1f)
-        val clipLocal1 = floatArrayOf(0f, 0f, 0f, 1f)
-        val clipShape = floatArrayOf(0f, 0f, 1f, 1f)
-        val clipShapeRadii = floatArrayOf(0f, 0f, 0f, 0f)
-        val polyPts = FloatArray(MAX_POLYGON_VERTICES * 2)
+        out.clipLocal0[0] = 1f; out.clipLocal0[1] = 0f; out.clipLocal0[2] = 0f; out.clipLocal0[3] = 1f
+        out.clipLocal1[0] = 0f; out.clipLocal1[1] = 0f; out.clipLocal1[2] = 0f; out.clipLocal1[3] = 1f
+        out.clipShape[0] = 0f; out.clipShape[1] = 0f; out.clipShape[2] = 1f; out.clipShape[3] = 1f
+        out.clipShapeRadii[0] = 0f; out.clipShapeRadii[1] = 0f; out.clipShapeRadii[2] = 0f; out.clipShapeRadii[3] = 0f
         val shapeToken = parts.getOrNull(4)?.trim().orEmpty()
         if (shapeToken.length >= 2 && shapeToken[1] == ':') {
             val kind = shapeToken[0]
             val sv = shapeToken.substring(2).split(',')
             if (sv.size >= 7) {
-                clipLocal0[0] = parseFloatSafe(sv[0], 1f)
-                clipLocal0[1] = parseFloatSafe(sv[1], 0f)
-                clipLocal0[2] = parseFloatSafe(sv[2], 0f)
-                clipLocal0[3] = parseFloatSafe(sv[3], 1f)
-                clipLocal1[0] = parseFloatSafe(sv[4], 0f)
-                clipLocal1[1] = parseFloatSafe(sv[5], 0f)
+                out.clipLocal0[0] = parseFloatSafe(sv[0], 1f)
+                out.clipLocal0[1] = parseFloatSafe(sv[1], 0f)
+                out.clipLocal0[2] = parseFloatSafe(sv[2], 0f)
+                out.clipLocal0[3] = parseFloatSafe(sv[3], 1f)
+                out.clipLocal1[0] = parseFloatSafe(sv[4], 0f)
+                out.clipLocal1[1] = parseFloatSafe(sv[5], 0f)
                 val shapeAspect = parseFloatSafe(sv[6], 1f).coerceIn(0.05f, 20f)
                 when (kind) {
                     'R' -> if (sv.size >= 15) {
                         shapeType = SHAPE_ROUNDED_RECT
-                        clipShape[0] = parseFloatSafe(sv[7], 0f)
-                        clipShape[1] = parseFloatSafe(sv[8], 0f)
-                        clipShape[2] = parseFloatSafe(sv[9], 1f)
-                        clipShape[3] = parseFloatSafe(sv[10], 1f)
-                        val lrTL = parseFloatSafe(sv[11], 0f).coerceIn(0f, 0.5f)
-                        val lrTR = parseFloatSafe(sv[12], 0f).coerceIn(0f, 0.5f)
-                        val lrBR = parseFloatSafe(sv[13], 0f).coerceIn(0f, 0.5f)
-                        val lrBL = parseFloatSafe(sv[14], 0f).coerceIn(0f, 0.5f)
-                        clipShapeRadii[0] = lrTR; clipShapeRadii[1] = lrBR
-                        clipShapeRadii[2] = lrTL; clipShapeRadii[3] = lrBL
+                        out.clipShape[0] = parseFloatSafe(sv[7], 0f)
+                        out.clipShape[1] = parseFloatSafe(sv[8], 0f)
+                        out.clipShape[2] = parseFloatSafe(sv[9], 1f)
+                        out.clipShape[3] = parseFloatSafe(sv[10], 1f)
+                        out.clipShapeRadii[0] = parseFloatSafe(sv[12], 0f).coerceIn(0f, 0.5f)
+                        out.clipShapeRadii[1] = parseFloatSafe(sv[13], 0f).coerceIn(0f, 0.5f)
+                        out.clipShapeRadii[2] = parseFloatSafe(sv[11], 0f).coerceIn(0f, 0.5f)
+                        out.clipShapeRadii[3] = parseFloatSafe(sv[14], 0f).coerceIn(0f, 0.5f)
                     }
                     'C' -> if (sv.size >= 11) {
                         shapeType = SHAPE_ELLIPSE
-                        clipShape[0] = parseFloatSafe(sv[7], 0.5f)
-                        clipShape[1] = parseFloatSafe(sv[8], 0.5f)
-                        clipShape[2] = parseFloatSafe(sv[9], 0.5f).coerceAtLeast(0.0001f)
-                        clipShape[3] = parseFloatSafe(sv[10], 0.5f).coerceAtLeast(0.0001f)
+                        out.clipShape[0] = parseFloatSafe(sv[7], 0.5f)
+                        out.clipShape[1] = parseFloatSafe(sv[8], 0.5f)
+                        out.clipShape[2] = parseFloatSafe(sv[9], 0.5f).coerceAtLeast(0.0001f)
+                        out.clipShape[3] = parseFloatSafe(sv[10], 0.5f).coerceAtLeast(0.0001f)
                     }
                     'P' -> {
                         val vCount = ((sv.size - 7) / 2).coerceIn(0, MAX_POLYGON_VERTICES)
                         if (vCount >= 3) {
                             shapeType = SHAPE_POLYGON
-                            clipShape[0] = vCount.toFloat()
+                            out.clipShape[0] = vCount.toFloat()
                             for (vi in 0 until vCount) {
-                                polyPts[vi * 2] = parseFloatSafe(sv[7 + vi * 2], 0f)
-                                polyPts[vi * 2 + 1] = parseFloatSafe(sv[8 + vi * 2], 0f)
+                                out.polyPts[vi * 2] = parseFloatSafe(sv[7 + vi * 2], 0f)
+                                out.polyPts[vi * 2 + 1] = parseFloatSafe(sv[8 + vi * 2], 0f)
                             }
                             for (vi in vCount until MAX_POLYGON_VERTICES) {
-                                polyPts[vi * 2] = polyPts[0]
-                                polyPts[vi * 2 + 1] = polyPts[1]
+                                out.polyPts[vi * 2] = out.polyPts[0]
+                                out.polyPts[vi * 2 + 1] = out.polyPts[1]
                             }
                         }
                     }
                 }
-                clipLocal1[2] = shapeType.toFloat()
-                clipLocal1[3] = shapeAspect
+                out.clipLocal1[2] = shapeType.toFloat()
+                out.clipLocal1[3] = shapeAspect
             }
         }
 
         // 2-stop gradient mask (linear or radial)
         var maskType = MASK_NONE
-        val mask0 = floatArrayOf(0f, 0f, 0f, 0f)
-        val mask1 = floatArrayOf(1f, 1f, 1f, 0f)
+        out.mask0[0] = 0f; out.mask0[1] = 0f; out.mask0[2] = 0f; out.mask0[3] = 0f
+        out.mask1[0] = 1f; out.mask1[1] = 1f; out.mask1[2] = 1f; out.mask1[3] = 0f
         val maskToken = parts.getOrNull(5)?.trim().orEmpty()
         if (maskToken.length >= 2 && maskToken[1] == ':') {
             val mk = maskToken[0]
@@ -499,13 +580,13 @@ internal object StudioVideoDomBridge {
                     else -> MASK_NONE
                 }
                 if (maskType != MASK_NONE) {
-                    mask0[0] = maskType.toFloat()
-                    mask0[1] = parseFloatSafe(mv[0], 0f)
-                    mask0[2] = parseFloatSafe(mv[1], 1f)
-                    mask0[3] = parseFloatSafe(mv[2], 0f)
-                    mask1[0] = parseFloatSafe(mv[3], 1f)
-                    mask1[1] = parseFloatSafe(mv[4], 1f).coerceIn(0f, 1f)
-                    mask1[2] = parseFloatSafe(mv[5], 0f).coerceIn(0f, 1f)
+                    out.mask0[0] = maskType.toFloat()
+                    out.mask0[1] = parseFloatSafe(mv[0], 0f)
+                    out.mask0[2] = parseFloatSafe(mv[1], 1f)
+                    out.mask0[3] = parseFloatSafe(mv[2], 0f)
+                    out.mask1[0] = parseFloatSafe(mv[3], 1f)
+                    out.mask1[1] = parseFloatSafe(mv[4], 1f).coerceIn(0f, 1f)
+                    out.mask1[2] = parseFloatSafe(mv[5], 0f).coerceIn(0f, 1f)
                 }
             }
         }
@@ -519,9 +600,9 @@ internal object StudioVideoDomBridge {
         val hasColorFilter = !isColorMatrixIdentity(compiledFilter)
 
         val matIdentity =
-            abs(inv[0] - 1.0) < EPS && abs(inv[1]) < EPS && abs(inv[2]) < EPS &&
-                abs(inv[3]) < EPS && abs(inv[4] - 1.0) < EPS && abs(inv[5]) < EPS &&
-                abs(inv[6]) < EPS && abs(inv[7]) < EPS && abs(inv[8] - 1.0) < EPS
+            abs(inv0 - 1.0) < EPS && abs(inv1) < EPS && abs(inv2) < EPS &&
+                abs(inv3) < EPS && abs(inv4 - 1.0) < EPS && abs(inv5) < EPS &&
+                abs(inv6) < EPS && abs(inv7) < EPS && abs(inv8 - 1.0) < EPS
         val clipIdentity =
             abs(clipL) < EPS.toFloat() && abs(clipT) < EPS.toFloat() &&
                 abs(clipR - 1f) < EPS.toFloat() && abs(clipB - 1f) < EPS.toFloat() &&
@@ -531,31 +612,29 @@ internal object StudioVideoDomBridge {
         val hasTransformOrClip =
             !matIdentity || !clipIdentity || opacity < 0.999f || maskType != MASK_NONE || blendMode != 0
 
-        return VideoGpuTransformState(
-            invRow0 = floatArrayOf(inv[0].toFloat(), inv[1].toFloat(), inv[2].toFloat(), opacity),
-            invRow1 = floatArrayOf(inv[3].toFloat(), inv[4].toFloat(), inv[5].toFloat(), compiledFilter.blurPx),
-            invRow2 = floatArrayOf(inv[6].toFloat(), inv[7].toFloat(), inv[8].toFloat(), blendMode.toFloat()),
-            clipRect = floatArrayOf(clipL, clipT, clipR, clipB),
-            clipRadii = clipRadii,
-            clipLocal0 = clipLocal0,
-            clipLocal1 = clipLocal1,
-            clipShape = clipShape,
-            clipShapeRadii = clipShapeRadii,
-            polyPts = polyPts,
-            mask0 = mask0,
-            mask1 = mask1,
-            colorRow0 = compiledFilter.row0,
-            colorRow1 = compiledFilter.row1,
-            colorRow2 = compiledFilter.row2,
-            hasTransformOrClip = hasTransformOrClip,
-            hasColorFilter = hasColorFilter,
-            opacity = opacity,
-            blurPx = compiledFilter.blurPx,
-            blendMode = blendMode,
-            shapeType = shapeType,
-            maskType = maskType,
-        )
+        out.invRow0[0] = inv0.toFloat(); out.invRow0[1] = inv1.toFloat()
+        out.invRow0[2] = inv2.toFloat(); out.invRow0[3] = opacity
+        out.invRow1[0] = inv3.toFloat(); out.invRow1[1] = inv4.toFloat()
+        out.invRow1[2] = inv5.toFloat(); out.invRow1[3] = compiledFilter.blurPx
+        out.invRow2[0] = inv6.toFloat(); out.invRow2[1] = inv7.toFloat()
+        out.invRow2[2] = inv8.toFloat(); out.invRow2[3] = blendMode.toFloat()
+        out.clipRect[0] = clipL; out.clipRect[1] = clipT; out.clipRect[2] = clipR; out.clipRect[3] = clipB
+        out.clipRadii[0] = rTR; out.clipRadii[1] = rBR; out.clipRadii[2] = rTL; out.clipRadii[3] = rBL
+        out.colorRow0 = compiledFilter.row0
+        out.colorRow1 = compiledFilter.row1
+        out.colorRow2 = compiledFilter.row2
+        out.hasTransformOrClip = hasTransformOrClip
+        out.hasColorFilter = hasColorFilter
+        out.opacity = opacity
+        out.blurPx = compiledFilter.blurPx
+        out.blendMode = blendMode
+        out.shapeType = shapeType
+        out.maskType = maskType
+        return out
     }
+
+    private fun copyIdentityInto(out: VideoGpuTransformState): VideoGpuTransformState =
+        parseVideoTransformPayloadInto("", 1, out)
 
     private fun hasInlineVideoVisualStyling(style: String): Boolean {
         if (style.isBlank()) return false

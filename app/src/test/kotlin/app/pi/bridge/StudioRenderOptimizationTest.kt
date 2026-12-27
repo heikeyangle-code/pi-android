@@ -390,7 +390,7 @@ class StudioRenderOptimizationTest {
         // Host HTML wires async seq guard and single-tile degrade helper.
         val hostHtml = StudioTileAtlas.buildAtlasHostHtml(layout, "/local/index.html", 0, transparentBackground = true)
         assertTrue(hostHtml.contains("height:1084px"))
-        assertTrue(hostHtml.contains("window.__piStudioDegradeToSingleTile"))
+        assertFalse(hostHtml.contains("__piStudioDegradeToSingleTile"))
         assertTrue(hostHtml.contains("if (mySeq !== __piActiveBatchSeq) return;"))
         assertTrue(hostHtml.contains("window.__piStudioSeekBatch = function(timesArr, forceRepaint, batchSeq)"))
     }

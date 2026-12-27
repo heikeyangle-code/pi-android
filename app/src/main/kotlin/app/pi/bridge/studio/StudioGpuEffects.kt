@@ -582,6 +582,8 @@ void main() {
         private val outputHeight: Int = 0,
     ) : GlEffect {
 
+        private val atlasBatchRetryTimeouts = longArrayOf(2500L, 5000L, 8000L)
+
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
             val appContext = context.applicationContext
             val capturedCwd = requestCwd ?: MediaPathResolver.currentRequestCwd()
@@ -637,7 +639,6 @@ void main() {
                 private var atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
                 private var preparedTileHtml: String = ""
                 private var loadedBatchStartFrame: Int = Int.MIN_VALUE
-                private var atlasBroken: Boolean = false
                 private var effectiveTotalFrames: Int = 0
                 private var prefetchedBatchStart: Int = Int.MIN_VALUE
                 private var prefetchLatch: CountDownLatch? = null
@@ -650,7 +651,6 @@ void main() {
                 private var prefetchedVideoFx: List<String> = emptyList()
                 private var atlasBatchSeq: Int = 0
                 private var prefetchedBatchSeq: Int = 0
-                private var consecutiveAtlasFailures: Int = 0
                 private var stampFboId: Int = 0
                 private var stampTexId: Int = 0
                 private var stampTexW: Int = 0
@@ -669,6 +669,8 @@ void main() {
                 private val poly2Buf = FloatArray(4)
                 private val poly3Buf = FloatArray(4)
                 private var firstDrawGlChecked = false
+                private val vidFxState = StudioVideoDomBridge.VideoGpuTransformState.mutableIdentity()
+                private var cachedFxPayload: String = ""
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
@@ -1497,24 +1499,6 @@ void main() {
                     }
                 }
 
-                private fun degradeAtlasToSingleTileOnMain() {
-                    val wv = webViewRef.get() ?: return
-                    if (released.get() || renderProcessDead.get()) return
-                    val latch = CountDownLatch(1)
-                    postMainDelayed(0L) {
-                        if (released.get() || renderProcessDead.get()) {
-                            latch.countDown()
-                            return@postMainDelayed
-                        }
-                        runCatching {
-                            wv.evaluateJavascript(
-                                "window.__piStudioDegradeToSingleTile?window.__piStudioDegradeToSingleTile():'0';",
-                            ) { latch.countDown() }
-                        }.onFailure { latch.countDown() }
-                    }
-                    runCatching { latch.await(300, TimeUnit.MILLISECONDS) }
-                }
-
                 private fun clearPrefetch() {
                     prefetchedBatchStart = Int.MIN_VALUE
                     prefetchLatch = null
@@ -1532,7 +1516,7 @@ void main() {
                  * so no stale or partially committed frame can ever be latched.
                  */
                 private fun kickBatchPrefetch(nextStart: Int) {
-                    if (!atlasLayout.isTiled || atlasBroken || useBitmapAlphaOverlay || staticSinglePaint) return
+                    if (!atlasLayout.isTiled || useBitmapAlphaOverlay || staticSinglePaint) return
                     if (released.get() || renderProcessDead.get()) return
                     if (effectiveTotalFrames > 0 && nextStart >= effectiveTotalFrames) return
                     if (prefetchLatch != null) return
@@ -1630,7 +1614,7 @@ void main() {
                     if (!completed || err != null) return false
                     batchVideoFx = vfx
                     if (!unchanged) {
-                        if (!awaitAtlasBatchSeq(expectedSeq, 1500L)) return false
+                        if (!awaitAtlasBatchSeq(expectedSeq, 5000L)) return false
                     }
                     return true
                 }
@@ -1695,7 +1679,12 @@ void main() {
                     return false
                 }
 
-                private fun waitJsBatch(batchStartFrame: Int, batchCount: Int) {
+                private fun waitJsBatch(
+                    batchStartFrame: Int,
+                    batchCount: Int,
+                    forceRepaint: Boolean = false,
+                    verifyTimeoutMs: Long = 1500L,
+                ) {
                     if (released.get()) return
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited during atlas batch seek")
@@ -1721,7 +1710,7 @@ void main() {
                             jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val forceRepaintLit = if (!hasRenderedOverlayFrame) "true" else "false"
+                        val forceRepaintLit = if (forceRepaint || !hasRenderedOverlayFrame) "true" else "false"
                         val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], $forceRepaintLit, $seq):'1';})()"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = parseSeekFrameDirective(rawRes, renderH)
@@ -1788,7 +1777,7 @@ void main() {
                         throw VideoFrameProcessingException("WebView render process exited after atlas batch seek")
                     }
                     if (!unchangedRef.get()) {
-                        if (!awaitAtlasBatchSeq(seq, 1500L)) {
+                        if (!awaitAtlasBatchSeq(seq, verifyTimeoutMs)) {
                             throw VideoFrameProcessingException("WebView atlas batch produced no verified frame for seq=$seq")
                         }
                     }
@@ -1949,41 +1938,49 @@ void main() {
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
-                    val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint && !atlasBroken
+                    val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
                     var frameFxPayload = ""
                     if (atlasActive) {
                         val frameIndex = kotlin.math.round(
                             (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
                         ).toInt().coerceAtLeast(0)
                         val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
-                        try {
-                            if (batchStart != loadedBatchStartFrame) {
-                                val usedPrefetch = awaitBatchPrefetchOrFallback(batchStart)
-                                if (!usedPrefetch) {
-                                    waitJsBatch(batchStart, atlasLayout.batchSize)
+                        if (batchStart != loadedBatchStartFrame) {
+                            // Never silently degrade the atlas permanently: retry the same batch with
+                            // a fresh seq + forced repaint and progressively longer verify timeouts.
+                            var loaded = false
+                            var lastErr: Throwable? = null
+                            for (attempt in atlasBatchRetryTimeouts.indices) {
+                                if (released.get() || renderProcessDead.get()) break
+                                try {
+                                    val usedPrefetch = attempt == 0 && awaitBatchPrefetchOrFallback(batchStart)
+                                    if (!usedPrefetch) {
+                                        waitJsBatch(
+                                            batchStartFrame = batchStart,
+                                            batchCount = atlasLayout.batchSize,
+                                            forceRepaint = attempt > 0,
+                                            verifyTimeoutMs = atlasBatchRetryTimeouts[attempt],
+                                        )
+                                    }
+                                    loaded = true
+                                    break
+                                } catch (t: Throwable) {
+                                    lastErr = t
+                                    clearPrefetch()
                                 }
-                                consecutiveAtlasFailures = 0
-                                loadedBatchStartFrame = batchStart
-                                kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                             }
-                            frameFxPayload = batchVideoFx.getOrNull(frameIndex - batchStart).orEmpty()
-                            val tileIdx = (frameIndex - batchStart).coerceIn(0, tileUvTable.lastIndex)
-                            currentTileBounds = tileUvTable[tileIdx]
-                        } catch (t: Throwable) {
-                            clearPrefetch()
-                            loadedBatchStartFrame = Int.MIN_VALUE
-                            consecutiveAtlasFailures++
-                            if (consecutiveAtlasFailures >= 2 || renderProcessDead.get()) {
-                                // Two consecutive batch failures: permanently degrade to true
-                                // single-tile mode (hiding tiles 1..N-1 so only tile 0 renders).
-                                atlasBroken = true
-                                degradeAtlasToSingleTileOnMain()
+                            if (!loaded) {
+                                throw VideoFrameProcessingException(
+                                    "WebView atlas batch $batchStart failed after ${atlasBatchRetryTimeouts.size} attempts",
+                                    lastErr,
+                                )
                             }
-                            waitJsFrame(globalMs)
-                            lastSeekMs = globalMs
-                            frameFxPayload = currentVideoFx
-                            currentTileBounds = tileUvTable[0]
+                            loadedBatchStartFrame = batchStart
+                            kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                         }
+                        frameFxPayload = batchVideoFx.getOrNull(frameIndex - batchStart).orEmpty()
+                        val tileIdx = (frameIndex - batchStart).coerceIn(0, tileUvTable.lastIndex)
+                        currentTileBounds = tileUvTable[tileIdx]
                     } else {
                         currentTileBounds = if (atlasLayout.isTiled) {
                             tileUvTable[0]
@@ -2024,7 +2021,11 @@ void main() {
                         val vidState = if (frameFxPayload.isEmpty()) {
                             StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
                         } else {
-                            StudioVideoDomBridge.parseVideoTransformPayload(frameFxPayload, renderH)
+                            if (frameFxPayload != cachedFxPayload) {
+                                StudioVideoDomBridge.parseVideoTransformPayloadInto(frameFxPayload, renderH, vidFxState)
+                                cachedFxPayload = frameFxPayload
+                            }
+                            vidFxState
                         }
                         val safeW = renderW.coerceAtLeast(1).toFloat()
                         val safeH = renderH.coerceAtLeast(1).toFloat()
@@ -2799,9 +2800,13 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     var ie = -(ia * e + ic * f), if2 = -(ib * e + id * f);
     return [ia * canvasW / cbW, ib * canvasW / cbH, ic * canvasH / cbW, id * canvasH / cbH, ie / cbW, if2 / cbH];
   }
+  var __piZeroRadii = [0, 0, 0, 0];
   function __piParseCornerRadiiPx(cs, boxW, boxH){
+    var br = cs.borderRadius;
+    if (!br || br === '0px' || br === '0%') return __piZeroRadii;
     function one(v){
       if (!v) return 0;
+      if (v === '0px') return 0;
       var tok = String(v).trim().split(/\s+/)[0];
       if (!tok) return 0;
       if (tok.indexOf('%') >= 0) return Math.min(boxW, boxH) * (parseFloat(tok) / 100);
@@ -3042,6 +3047,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (vv.classList && vv.classList.contains('pi-hf-clip-hidden')) continue;
       var hidden = false, op = 1, z = 0;
       var cur = vv;
+      var chain = [];
+      var styles = [];
       while (cur && cur !== document.documentElement) {
         if (cur.classList && cur.classList.contains('pi-hf-clip-hidden')) { hidden = true; break; }
         var cs = window.getComputedStyle(cur);
@@ -3051,10 +3058,11 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         if (isFinite(o)) op *= Math.max(0, Math.min(1, o));
         var zv = parseInt(cs.zIndex, 10);
         if (isFinite(zv) && zv > z) z = zv;
+        chain.unshift(cur);
+        styles.unshift(cs);
         cur = cur.parentElement;
       }
       if (hidden) continue;
-      fallback = vv;
       var inWin = 1;
       var st = parseSec(vv.getAttribute('data-start'));
       var dur = parseSec(vv.getAttribute('data-duration'));
@@ -3063,19 +3071,20 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (st !== null && sec < st - 0.001) inWin = 0;
       if (en !== null && sec > en + 0.001) inWin = 0;
       var score = inWin * 1000 + (op > 0.001 ? 100 : 0) + op * 10 + z * 0.01 + i * 0.0001;
-      if (score > bestScore) { bestScore = score; best = vv; }
+      if (score > bestScore) { bestScore = score; best = { el: vv, chain: chain, styles: styles }; }
+      fallback = { el: vv, chain: chain, styles: styles };
     }
     return best || fallback;
   }
   function __piExtractVideoGpuState(){
     try {
-      var active = __piSelectActiveVideo();
-      if (!active) return '';
+      var sel = __piSelectActiveVideo();
+      if (!sel) return '';
+      var active = sel.el;
       var canvasW = (typeof __piRenderW === 'number' && __piRenderW > 0) ? __piRenderW : (window.innerWidth || 720);
       var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
-      var chain = [];
-      var el = active;
-      while (el) { chain.unshift(el); el = el.parentElement; }
+      var chain = sel.chain;
+      var selStyles = sel.styles;
       var M = __piMat4Id();
       var opacity = 1.0;
       var backfaceHidden = false;
@@ -3089,7 +3098,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var pendingPersp = null;
       for (var k = 0; k < chain.length; k++) {
         var e = chain[k];
-        var cs = window.getComputedStyle(e);
+        var cs = selStyles[k] || window.getComputedStyle(e);
         var ox = 0, oy = 0;
         var curOp = e.offsetParent || null;
         var curOx = e.offsetLeft || 0, curOy = e.offsetTop || 0;
@@ -3192,7 +3201,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       }
       var nw = (nat && nat[0] > 0) ? nat[0] : canvasW;
       var nh = (nat && nat[1] > 0) ? nat[1] : canvasH;
-      var acs = window.getComputedStyle(active);
+      var acs = selStyles.length ? selStyles[selStyles.length - 1] : window.getComputedStyle(active);
       var fit = ((acs.objectFit || 'fill') + '').toLowerCase();
       var pos = ((acs.objectPosition || '50% 50%') + '').split(/\s+/);
       function posFrac(p){ if (!p) return 0.5; if (p.indexOf('%') >= 0) return parseFloat(p)/100; var pv = parseFloat(p); return isFinite(pv) ? pv : 0.5; }
@@ -3376,7 +3385,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     try { if (typeof window.seekTo === 'function') window.seekTo(sec); } catch(e){}
     try {
       if (document.fonts && document.fonts.status === 'loading' && document.fonts.ready) {
-        pendingPromises.push(document.fonts.ready);
+        pendingPromises.push(__piBounded(document.fonts.ready, 4000));
       }
     } catch(e){}
     if (pendingPromises.length > 0) {

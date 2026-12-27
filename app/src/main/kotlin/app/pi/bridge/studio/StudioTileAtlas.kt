@@ -253,7 +253,6 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
   var __piTileCount = ${layout.batchSize};
   var __piPendingTimer = null;
   var __piActiveBatchSeq = 0;
-  var __piDegradedSingle = false;
   window.__piStudioAssetsReady = false;
   window.__piStudioSeekPending = 0;
   window.__hfStartupError = '';
@@ -303,17 +302,6 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
         }
       }
     } catch(_){}
-  };
-
-  window.__piStudioDegradeToSingleTile = function(){
-    __piDegradedSingle = true;
-    try {
-      var frames = getFrames();
-      for (var i = 1; i < frames.length; i++) {
-        frames[i].style.display = 'none';
-      }
-    } catch(_){}
-    return '1';
   };
 
   window.__piStudioWaitReady = function(){
@@ -470,18 +458,6 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
   };
 
   window.__piStudioSeek = function(ms, forceRepaint){
-    var frames = getFrames();
-    if (__piDegradedSingle && frames.length > 0) {
-      try {
-        var cw = frames[0].contentWindow;
-        if (cw && typeof cw.__piStudioSeek === 'function') {
-          return String(cw.__piStudioSeek(Number(ms), Boolean(forceRepaint)));
-        }
-      } catch(e) {
-        window.__piBatchError = 'Single-tile seek error: ' + String(e && e.message || e);
-        return '0';
-      }
-    }
     var arr = [];
     for (var i = 0; i < __piTileCount; i++) arr.push(ms);
     return window.__piStudioSeekBatch(arr, forceRepaint, 0);

@@ -180,4 +180,37 @@ class StudioVideoDomBridgeTest {
         assertEquals(4f, s1.blurPx, 1e-5f)
         assertFalse(s2.hasTransformOrClip)
     }
+
+    @Test
+    fun `parseVideoTransformPayloadInto reuses arrays and resets identity without allocations`() {
+        val payload = "0.8,0,0.1,0,0.8,0.1,0,0,1~0.9~0.1,0.2,0.9,0.8~10,20,30,40~~~0~"
+        val out = StudioVideoDomBridge.VideoGpuTransformState.mutableIdentity()
+        val arr0 = out.invRow0
+        val arr1 = out.clipRect
+        val arr2 = out.clipRadii
+        val arr3 = out.colorRow0
+        val st = StudioVideoDomBridge.parseVideoTransformPayloadInto(payload, 1000, out)
+        assertSame(out, st)
+        assertSame(arr0, st.invRow0)
+        assertSame(arr1, st.clipRect)
+        assertSame(arr2, st.clipRadii)
+        assertEquals(0.9f, st.opacity, 1e-5f)
+        assertEquals(0.1f, st.clipRect[0], 1e-5f)
+        assertEquals(0.02f, st.clipRadii[0], 1e-5f)
+        assertTrue(st.hasTransformOrClip)
+
+        // Parsing empty/I into the same reused state must fully reset to identity in place.
+        StudioVideoDomBridge.parseVideoTransformPayloadInto("", 1000, out)
+        assertSame(arr0, out.invRow0)
+        assertSame(arr3, out.colorRow0)
+        assertFalse(out.hasTransformOrClip)
+        assertFalse(out.hasColorFilter)
+        assertEquals(1f, out.opacity, 1e-5f)
+        assertEquals(0f, out.clipRect[0], 1e-5f)
+        assertEquals(1f, out.clipRect[2], 1e-5f)
+        assertEquals(0f, out.clipRadii[0], 1e-5f)
+        assertEquals(1f, out.invRow0[0], 1e-5f)
+        assertEquals(1f, out.invRow1[1], 1e-5f)
+        assertEquals(1f, out.invRow2[2], 1e-5f)
+    }
 }
