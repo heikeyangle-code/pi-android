@@ -362,9 +362,38 @@ precision mediump float;
 #endif
 uniform samplerExternalOES uOverlaySampler;
 uniform mat4 uOverlayMatrix;
-uniform vec2 uSampleUv;
+uniform vec2 uStampUv0;
+uniform vec2 uStampUv1;
+uniform vec2 uStampUv2;
+uniform vec2 uStampUv3;
+uniform vec2 uStampUv4;
+uniform vec2 uStampUv5;
+uniform vec2 uStampUv6;
+uniform vec2 uStampUv7;
+uniform vec2 uStampUv8;
 void main() {
-    vec2 ovUv = (uOverlayMatrix * vec4(uSampleUv, 0.0, 1.0)).xy;
+    float fx = gl_FragCoord.x;
+    vec2 sampleUv = uStampUv0;
+    if (fx < 1.0) {
+        sampleUv = uStampUv0;
+    } else if (fx < 2.0) {
+        sampleUv = uStampUv1;
+    } else if (fx < 3.0) {
+        sampleUv = uStampUv2;
+    } else if (fx < 4.0) {
+        sampleUv = uStampUv3;
+    } else if (fx < 5.0) {
+        sampleUv = uStampUv4;
+    } else if (fx < 6.0) {
+        sampleUv = uStampUv5;
+    } else if (fx < 7.0) {
+        sampleUv = uStampUv6;
+    } else if (fx < 8.0) {
+        sampleUv = uStampUv7;
+    } else {
+        sampleUv = uStampUv8;
+    }
+    vec2 ovUv = (uOverlayMatrix * vec4(sampleUv, 0.0, 1.0)).xy;
     gl_FragColor = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
 }
 """
@@ -628,6 +657,8 @@ void main() {
                 private var stampProgram: GlProgram? = null
                 private var stampReadBuf: ByteBuffer? = null
                 private var stampReadBytes: ByteArray = ByteArray(0)
+                private val stampPrevFbo = IntArray(1)
+                private val stampPrevViewport = IntArray(4)
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
                 private var tileUvTable: Array<FloatArray> = arrayOf(fullTileBounds)
@@ -1324,7 +1355,7 @@ void main() {
                 }
 
                 private fun ensureStampVerifier(batchSize: Int): Boolean {
-                    val safeCount = batchSize.coerceIn(1, 16)
+                    val safeCount = batchSize.coerceIn(1, 9)
                     if (stampFboId != 0 && stampTexId != 0 && stampProgram != null && stampTexW == safeCount) {
                         return true
                     }
@@ -1379,6 +1410,15 @@ void main() {
                                 GlUtil.getNormalizedCoordinateBounds(),
                                 GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
                             )
+                            val fallbackUv = StudioTileAtlas.computeTileStampUv(atlasLayout, 0)
+                            for (i in 0 until 9) {
+                                val uv = if (i < safeCount) {
+                                    StudioTileAtlas.computeTileStampUv(atlasLayout, i)
+                                } else {
+                                    fallbackUv
+                                }
+                                setFloatsUniform("uStampUv$i", uv)
+                            }
                         }
                     }.getOrNull()
                     if (prog == null) {
@@ -1424,23 +1464,18 @@ void main() {
                     if (!ensureStampVerifier(count)) return false
                     val prog = stampProgram ?: return false
                     val buf = stampReadBuf ?: return false
-                    val prevFbo = IntArray(1)
-                    val prevViewport = IntArray(4)
                     val prevBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
-                    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
-                    GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, prevViewport, 0)
+                    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, stampPrevFbo, 0)
+                    GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, stampPrevViewport, 0)
                     return try {
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, stampFboId)
                         GLES20.glDisable(GLES20.GL_BLEND)
+                        GLES20.glViewport(0, 0, count, 1)
                         prog.use()
                         prog.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 0)
                         prog.setFloatsUniform("uOverlayMatrix", stMatrix)
-                        for (i in 0 until count) {
-                            GLES20.glViewport(i, 0, 1, 1)
-                            prog.setFloatsUniform("uSampleUv", StudioTileAtlas.computeTileStampUv(atlasLayout, i))
-                            prog.bindAttributesAndUniforms()
-                            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        }
+                        prog.bindAttributesAndUniforms()
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                         buf.rewind()
                         GLES20.glReadPixels(0, 0, count, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
                         buf.rewind()
@@ -1456,8 +1491,8 @@ void main() {
                     } catch (_: Throwable) {
                         false
                     } finally {
-                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
-                        GLES20.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, stampPrevFbo[0])
+                        GLES20.glViewport(stampPrevViewport[0], stampPrevViewport[1], stampPrevViewport[2], stampPrevViewport[3])
                         if (prevBlend) GLES20.glEnable(GLES20.GL_BLEND) else GLES20.glDisable(GLES20.GL_BLEND)
                     }
                 }
