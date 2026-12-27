@@ -630,6 +630,14 @@ void main() {
                 private var stampReadBytes: ByteArray = ByteArray(0)
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
+                private var tileUvTable: Array<FloatArray> = arrayOf(fullTileBounds)
+                private val texelFlagsBuf = FloatArray(4)
+                private val bgMetaBuf = FloatArray(4)
+                private val poly0Buf = FloatArray(4)
+                private val poly1Buf = FloatArray(4)
+                private val poly2Buf = FloatArray(4)
+                private val poly3Buf = FloatArray(4)
+                private var firstDrawGlChecked = false
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
@@ -662,11 +670,22 @@ void main() {
                     info.availMem
                 }.getOrDefault(-1L)
 
+                private fun rebuildTileUvTable() {
+                    tileUvTable = if (atlasLayout.isTiled) {
+                        Array(atlasLayout.batchSize) { idx ->
+                            StudioTileAtlas.computeTileUvBounds(atlasLayout, idx)
+                        }
+                    } else {
+                        arrayOf(fullTileBounds)
+                    }
+                }
+
                 private fun disableAtlasLayout() {
                     if (atlasLayout.isTiled) {
                         atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH, stampH = 0)
                         surfaceTexture.setDefaultBufferSize(renderW, renderH)
                         loadedBatchStartFrame = Int.MIN_VALUE
+                        rebuildTileUvTable()
                         currentTileBounds = fullTileBounds
                         clearPrefetch()
                     }
@@ -691,6 +710,7 @@ void main() {
                             transparentBackground = transparentBackground,
                             availableRamBytes = queryAvailableRamBytes(),
                         )
+                        rebuildTileUvTable()
                         if (atlasLayout.isTiled) {
                             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
                             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
@@ -1912,10 +1932,8 @@ void main() {
                                 kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                             }
                             frameFxPayload = batchVideoFx.getOrNull(frameIndex - batchStart).orEmpty()
-                            currentTileBounds = StudioTileAtlas.computeTileUvBounds(
-                                atlasLayout,
-                                frameIndex - batchStart,
-                            )
+                            val tileIdx = (frameIndex - batchStart).coerceIn(0, tileUvTable.lastIndex)
+                            currentTileBounds = tileUvTable[tileIdx]
                         } catch (t: Throwable) {
                             clearPrefetch()
                             loadedBatchStartFrame = Int.MIN_VALUE
@@ -1929,11 +1947,11 @@ void main() {
                             waitJsFrame(globalMs)
                             lastSeekMs = globalMs
                             frameFxPayload = currentVideoFx
-                            currentTileBounds = StudioTileAtlas.computeTileUvBounds(atlasLayout, 0)
+                            currentTileBounds = tileUvTable[0]
                         }
                     } else {
                         currentTileBounds = if (atlasLayout.isTiled) {
-                            StudioTileAtlas.computeTileUvBounds(atlasLayout, 0)
+                            tileUvTable[0]
                         } else {
                             fullTileBounds
                         }
@@ -1968,22 +1986,24 @@ void main() {
                         program.setFloatsUniform("uTileBounds", currentTileBounds)
                         program.setFloatUniform("uOverlayAlpha", alpha)
                         program.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
-                        val vidState = StudioVideoDomBridge.parseVideoTransformPayload(frameFxPayload, renderH)
+                        val vidState = if (frameFxPayload.isEmpty()) {
+                            StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
+                        } else {
+                            StudioVideoDomBridge.parseVideoTransformPayload(frameFxPayload, renderH)
+                        }
                         val safeW = renderW.coerceAtLeast(1).toFloat()
                         val safeH = renderH.coerceAtLeast(1).toFloat()
                         val vidActive = vidState.hasTransformOrClip || vidState.hasColorFilter || vidState.blurPx >= 0.25f
                         val skipBase = !transparentBackground && alpha >= 0.999f && !vidActive
                         program.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
-                        program.setFloatsUniform(
-                            "uVideoTexelAndFlags",
-                            floatArrayOf(
-                                1f / safeW,
-                                1f / safeH,
-                                if (vidState.hasTransformOrClip) 1f else 0f,
-                                if (vidState.hasColorFilter) 1f else 0f,
-                            ),
-                        )
-                        program.setFloatsUniform("uVideoInvRow1", vidState.invRow1)
+                        if (!skipBase) {
+                            texelFlagsBuf[0] = 1f / safeW
+                            texelFlagsBuf[1] = 1f / safeH
+                            texelFlagsBuf[2] = if (vidState.hasTransformOrClip) 1f else 0f
+                            texelFlagsBuf[3] = if (vidState.hasColorFilter) 1f else 0f
+                            program.setFloatsUniform("uVideoTexelAndFlags", texelFlagsBuf)
+                            program.setFloatsUniform("uVideoInvRow1", vidState.invRow1)
+                        }
                         if (vidActive) {
                             program.setFloatsUniform("uVideoInvRow0", vidState.invRow0)
                             program.setFloatsUniform("uVideoInvRow2", vidState.invRow2)
@@ -1995,29 +2015,32 @@ void main() {
                             program.setFloatsUniform("uVideoClipShapeRadii", vidState.clipShapeRadii)
                             if (vidState.shapeType == StudioVideoDomBridge.SHAPE_POLYGON) {
                                 val pp = vidState.polyPts
-                                program.setFloatsUniform("uVideoPoly0", floatArrayOf(pp[0], pp[1], pp[2], pp[3]))
-                                program.setFloatsUniform("uVideoPoly1", floatArrayOf(pp[4], pp[5], pp[6], pp[7]))
-                                program.setFloatsUniform("uVideoPoly2", floatArrayOf(pp[8], pp[9], pp[10], pp[11]))
-                                program.setFloatsUniform("uVideoPoly3", floatArrayOf(pp[12], pp[13], pp[14], pp[15]))
+                                System.arraycopy(pp, 0, poly0Buf, 0, 4)
+                                System.arraycopy(pp, 4, poly1Buf, 0, 4)
+                                System.arraycopy(pp, 8, poly2Buf, 0, 4)
+                                System.arraycopy(pp, 12, poly3Buf, 0, 4)
+                                program.setFloatsUniform("uVideoPoly0", poly0Buf)
+                                program.setFloatsUniform("uVideoPoly1", poly1Buf)
+                                program.setFloatsUniform("uVideoPoly2", poly2Buf)
+                                program.setFloatsUniform("uVideoPoly3", poly3Buf)
                             }
                             program.setFloatsUniform("uVideoMask0", vidState.mask0)
                             program.setFloatsUniform("uVideoMask1", vidState.mask1)
                             program.setFloatsUniform("uVideoColorRow0", vidState.colorRow0)
                             program.setFloatsUniform("uVideoColorRow1", vidState.colorRow1)
                             program.setFloatsUniform("uVideoColorRow2", vidState.colorRow2)
-                            program.setFloatsUniform(
-                                "uVideoBgAndMeta",
-                                floatArrayOf(
-                                    Color.red(bgColorArgb) / 255f,
-                                    Color.green(bgColorArgb) / 255f,
-                                    Color.blue(bgColorArgb) / 255f,
-                                    safeW / safeH,
-                                ),
-                            )
+                            bgMetaBuf[0] = Color.red(bgColorArgb) / 255f
+                            bgMetaBuf[1] = Color.green(bgColorArgb) / 255f
+                            bgMetaBuf[2] = Color.blue(bgColorArgb) / 255f
+                            bgMetaBuf[3] = safeW / safeH
+                            program.setFloatsUniform("uVideoBgAndMeta", bgMetaBuf)
                         }
                         program.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        GlUtil.checkGlError()
+                        if (!firstDrawGlChecked) {
+                            GlUtil.checkGlError()
+                            firstDrawGlChecked = true
+                        }
                     } catch (err: Exception) {
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
                     }
