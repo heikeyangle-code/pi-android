@@ -1518,6 +1518,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
+                                runCatching { wv.invalidate() }
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1536,13 +1537,14 @@ void main() {
                                 tries++
                                 wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
                                     if (doneStr?.contains("1") == true) {
+                                        runCatching { wv.invalidate() }
                                         latch.countDown()
                                     } else {
-                                        postMainDelayed(8L) { pollAsync() }
+                                        postMainDelayed(4L) { pollAsync() }
                                     }
                                 }
                             }
-                            postMainDelayed(6L) { pollAsync() }
+                            postMainDelayed(2L) { pollAsync() }
                         }
                     }
                 }
@@ -1678,6 +1680,7 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
+                                runCatching { wv.invalidate() }
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1701,13 +1704,14 @@ void main() {
                                 tries++
                                 wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
                                     if (doneStr?.contains("1") == true) {
+                                        runCatching { wv.invalidate() }
                                         jsLatch.countDown()
                                     } else {
-                                        postMainDelayed(8L) { pollAsync() }
+                                        postMainDelayed(4L) { pollAsync() }
                                     }
                                 }
                             }
-                            postMainDelayed(6L) { pollAsync() }
+                            postMainDelayed(2L) { pollAsync() }
                         }
                     }
                     val jsCompleted = jsLatch.await(6000, TimeUnit.MILLISECONDS)

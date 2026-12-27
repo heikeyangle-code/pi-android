@@ -413,7 +413,7 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
         window.__piStudioSeekPending = 0;
       }
     }
-    __piPendingTimer = setTimeout(check, 2);
+    check();
   }
 
   window.__piStudioSeekBatch = function(timesArr, forceRepaint, batchSeq){
