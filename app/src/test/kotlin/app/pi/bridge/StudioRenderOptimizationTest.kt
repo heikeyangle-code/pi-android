@@ -175,6 +175,20 @@ class StudioRenderOptimizationTest {
         assertEquals(2, lPortrait.cols)
         assertEquals(2, lPortrait.rows)
 
+        // Transparent 720x1280 portrait (real-footage overlay): 3x3 = 2160x3852 = 8.32M px fits.
+        val lPortrait720 = StudioTileAtlas.selectAtlasLayout(
+            tileW = 720,
+            tileH = 1280,
+            html = simpleHtml,
+            totalFrames = 504,
+            staticSinglePaint = false,
+            transparentBackground = true,
+            availableRamBytes = 1L * 1024L * 1024L * 1024L,
+        )
+        assertEquals(3, lPortrait720.cols)
+        assertEquals(3, lPortrait720.rows)
+        assertEquals(9, lPortrait720.batchSize)
+
         // 4K: no multi-tile layout fits.
         val l4k = StudioTileAtlas.selectAtlasLayout(
             tileW = 3840,

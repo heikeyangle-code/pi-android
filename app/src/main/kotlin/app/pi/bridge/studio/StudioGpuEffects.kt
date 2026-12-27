@@ -273,13 +273,19 @@ void main() {
 
         float clipMask = 1.0;
         if (uVideoTexelAndFlags.z > 0.5) {
-            float aspect = max(uVideoBgAndMeta.w, 0.05);
-            vec2 cCenter = 0.5 * (uVideoClipRect.xy + uVideoClipRect.zw);
-            vec2 cHalf = 0.5 * (uVideoClipRect.zw - uVideoClipRect.xy);
-            vec2 pScr = vec2((domUv.x - cCenter.x) * aspect, domUv.y - cCenter.y);
-            vec2 bScr = vec2(cHalf.x * aspect, cHalf.y);
-            float dScr = sdRoundedBox4(pScr, bScr, uVideoClipRadii);
-            clipMask *= (1.0 - smoothstep(-aa * 0.5, aa * 0.5, dScr));
+            bool hasClipBox = uVideoClipRect.x > 1e-4 || uVideoClipRect.y > 1e-4 ||
+                uVideoClipRect.z < 0.9999 || uVideoClipRect.w < 0.9999 ||
+                uVideoClipRadii.x > 1e-4 || uVideoClipRadii.y > 1e-4 ||
+                uVideoClipRadii.z > 1e-4 || uVideoClipRadii.w > 1e-4;
+            if (hasClipBox) {
+                float aspect = max(uVideoBgAndMeta.w, 0.05);
+                vec2 cCenter = 0.5 * (uVideoClipRect.xy + uVideoClipRect.zw);
+                vec2 cHalf = 0.5 * (uVideoClipRect.zw - uVideoClipRect.xy);
+                vec2 pScr = vec2((domUv.x - cCenter.x) * aspect, domUv.y - cCenter.y);
+                vec2 bScr = vec2(cHalf.x * aspect, cHalf.y);
+                float dScr = sdRoundedBox4(pScr, bScr, uVideoClipRadii);
+                clipMask *= (1.0 - smoothstep(-aa * 0.5, aa * 0.5, dScr));
+            }
 
             float shapeType = uVideoClipLocal1.z;
             if (shapeType > 0.5) {
@@ -1564,7 +1570,6 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                runCatching { wv.invalidate() }
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1583,7 +1588,6 @@ void main() {
                                 tries++
                                 wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
                                     if (doneStr?.contains("1") == true) {
-                                        runCatching { wv.invalidate() }
                                         latch.countDown()
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
@@ -1731,7 +1735,6 @@ void main() {
                                 return@evaluateJavascript
                             }
                             if (status != 2) {
-                                runCatching { wv.invalidate() }
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1755,7 +1758,6 @@ void main() {
                                 tries++
                                 wv.evaluateJavascript("window.__piStudioSeekPending === 0 ? '1' : '0'") { doneStr ->
                                     if (doneStr?.contains("1") == true) {
-                                        runCatching { wv.invalidate() }
                                         jsLatch.countDown()
                                     } else {
                                         postMainDelayed(4L) { pollAsync() }
@@ -2287,6 +2289,24 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
   var __piDomRev = 0;
+  var __piLayoutRev = 1;
+  var __piStructureRev = 1;
+  var __piLayoutCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
+  var __piVideoOnlyCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
+  var __piVideoListCache = null;
+  function __piStyleHasLayoutProp(s){
+    if (!s) return false;
+    return /(?:^|[;\s])(?:width|height|min-width|min-height|max-width|max-height|left|top|right|bottom|inset|margin|padding|font|line-height|letter-spacing|border|display|position|flex|grid|white-space)\s*:/i.test(s);
+  }
+  function __piStyleAffectsStructure(s){
+    if (!s) return false;
+    return /(?:^|[;\s])(?:background|background-color|background-image|box-shadow|border|outline|content)\s*:/i.test(s);
+  }
+  try {
+    if (document.fonts && document.fonts.addEventListener) {
+      document.fonts.addEventListener('loadingdone', function(){ __piLayoutRev++; __piLastVisualSig = null; });
+    }
+  } catch(_){}
   var __piDomObserver = null;
   var __piSilencingMedia = false;
   window.__piStudioTimeMs = 0;
@@ -2522,6 +2542,15 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') return true;
     if (el === document.documentElement || el === document.body) return false;
     if ((depth || 0) > 6) return false;
+    if (__piVideoOnlyCache) {
+      var hit = __piVideoOnlyCache.get(el);
+      if (hit && hit.rev === __piStructureRev && hit.depth === (depth || 0)) return hit.value;
+    }
+    var res = __piIsVideoOnlyNodeUncached(el, depth);
+    if (__piVideoOnlyCache) __piVideoOnlyCache.set(el, { rev: __piStructureRev, depth: (depth || 0), value: res });
+    return res;
+  }
+  function __piIsVideoOnlyNodeUncached(el, depth){
     try {
       if (!el.querySelector || !el.querySelector('video,audio')) return false;
       var cs = window.getComputedStyle(el);
@@ -2563,17 +2592,34 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         if (rec.target && rec.target.id === '__pi_tile_stamp') continue;
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
-        if (rec.target && isVideoOnlyNode(rec.target, 0)) continue;
+        var layoutAffect = rec.attributeName === 'style'
+          ? (__piStyleHasLayoutProp(rec.oldValue) || __piStyleHasLayoutProp(curVal))
+          : true;
+        var structAffect = rec.attributeName === 'style'
+          ? (__piStyleAffectsStructure(rec.oldValue) || __piStyleAffectsStructure(curVal))
+          : true;
+        if (rec.target && isVideoOnlyNode(rec.target, 0)) {
+          if (layoutAffect) __piLayoutRev++;
+          if (structAffect) __piStructureRev++;
+          continue;
+        }
         effectiveChanges++;
+        if (layoutAffect) __piLayoutRev++;
+        if (structAffect) __piStructureRev++;
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         effectiveChanges++;
+        __piLayoutRev++;
+        __piStructureRev++;
       } else {
         var added = rec.addedNodes;
         var removed = rec.removedNodes;
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
         if (added && added.length === 1 && (!removed || removed.length === 0) && added[0] && added[0].id === '__pi_tile_stamp') continue;
         effectiveChanges++;
+        __piLayoutRev++;
+        __piStructureRev++;
+        __piVideoListCache = null;
         __piTimedNodesDirty = true;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
@@ -2734,6 +2780,10 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     return __piMat4Id();
   }
   function __piBuildElementTransformMatrix(cs, boxW, boxH){
+    if ((!cs.translate || cs.translate === 'none') &&
+        (!cs.rotate || cs.rotate === 'none') &&
+        (!cs.scale || cs.scale === 'none') &&
+        (!cs.transform || cs.transform === 'none')) return null;
     var m = __piMat4Id();
     // W3C CSS Transforms Level 2 composition order: translate * rotate * scale * transform
     var tr = cs.translate;
@@ -3038,7 +3088,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     return '';
   }
   function __piSelectActiveVideo(){
-    var vids = document.querySelectorAll('video');
+    var vids = __piVideoListCache;
+    if (!vids) { vids = document.querySelectorAll('video'); __piVideoListCache = vids; }
     if (!vids || vids.length === 0) return null;
     var sec = (window.__piStudioTimeMs || 0) / 1000.0;
     var best = null, bestScore = -1, fallback = null;
@@ -3076,6 +3127,28 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     }
     return best || fallback;
   }
+  function __piGetLayoutMetrics(e, useCache){
+    if (!useCache || !__piLayoutCache) {
+      return {
+        offsetParent: e.offsetParent || null,
+        offsetLeft: e.offsetLeft || 0, offsetTop: e.offsetTop || 0,
+        offsetWidth: e.offsetWidth || 0, offsetHeight: e.offsetHeight || 0,
+        clientLeft: e.clientLeft || 0, clientTop: e.clientTop || 0
+      };
+    }
+    var rev = __piLayoutRev;
+    var ent = __piLayoutCache.get(e);
+    if (ent && ent.rev === rev) return ent;
+    ent = {
+      rev: rev,
+      offsetParent: e.offsetParent || null,
+      offsetLeft: e.offsetLeft || 0, offsetTop: e.offsetTop || 0,
+      offsetWidth: e.offsetWidth || 0, offsetHeight: e.offsetHeight || 0,
+      clientLeft: e.clientLeft || 0, clientTop: e.clientTop || 0
+    };
+    __piLayoutCache.set(e, ent);
+    return ent;
+  }
   function __piExtractVideoGpuState(){
     try {
       var sel = __piSelectActiveVideo();
@@ -3085,6 +3158,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
       var chain = sel.chain;
       var selStyles = sel.styles;
+      var __piAnims = document.getAnimations ? document.getAnimations() : null;
+      var useLayoutCache = __piLayoutCache != null && (!__piAnims || __piAnims.length === 0);
       var M = __piMat4Id();
       var opacity = 1.0;
       var backfaceHidden = false;
@@ -3095,17 +3170,20 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var clipRadii = [0, 0, 0, 0];
       var localShapeToken = '';
       var prevEl = null, prevOffsetParent = null, prevOffX = 0, prevOffY = 0;
+      var prevClientLeft = 0, prevClientTop = 0;
+      var activeMetrics = null;
       var pendingPersp = null;
       for (var k = 0; k < chain.length; k++) {
         var e = chain[k];
         var cs = selStyles[k] || window.getComputedStyle(e);
+        var lm = __piGetLayoutMetrics(e, useLayoutCache);
         var ox = 0, oy = 0;
-        var curOp = e.offsetParent || null;
-        var curOx = e.offsetLeft || 0, curOy = e.offsetTop || 0;
+        var curOp = lm.offsetParent;
+        var curOx = lm.offsetLeft, curOy = lm.offsetTop;
         if (e !== document.documentElement) {
           if (curOp === prevEl) {
-            ox = curOx + (prevEl ? (prevEl.clientLeft || 0) : 0);
-            oy = curOy + (prevEl ? (prevEl.clientTop || 0) : 0);
+            ox = curOx + prevClientLeft;
+            oy = curOy + prevClientTop;
           } else if (curOp === prevOffsetParent) {
             ox = curOx - prevOffX;
             oy = curOy - prevOffY;
@@ -3115,18 +3193,20 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           }
         }
         prevEl = e; prevOffsetParent = curOp; prevOffX = curOx; prevOffY = curOy;
+        prevClientLeft = lm.clientLeft; prevClientTop = lm.clientTop;
+        if (e === active) activeMetrics = lm;
         if (pendingPersp) {
           M = __piMat4Mul(M, pendingPersp);
           pendingPersp = null;
         }
-        var ew = e.offsetWidth || canvasW;
-        var eh = e.offsetHeight || canvasH;
+        var ew = lm.offsetWidth || canvasW;
+        var eh = lm.offsetHeight || canvasH;
         if (e === active && ew === 300 && eh === 150 && (!e.style.width && !e.style.height)) {
           ew = canvasW; eh = canvasH;
         }
         var local = __piMat4Trans(ox, oy, 0);
         var eTf = __piBuildElementTransformMatrix(cs, ew, eh);
-        if (!__piIsMat4Id(eTf)) {
+        if (eTf && !__piIsMat4Id(eTf)) {
           var to = (cs.transformOrigin || '50% 50%').split(/\s+/);
           var tox = to[0] ? (to[0].indexOf('%') >= 0 ? parseFloat(to[0]) * ew / 100 : __piVidNum(to[0])) : ew * 0.5;
           var toy = to[1] ? (to[1].indexOf('%') >= 0 ? parseFloat(to[1]) * eh / 100 : __piVidNum(to[1])) : eh * 0.5;
@@ -3190,8 +3270,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           if (st) localShapeToken = st;
         }
       }
-      var boxW = active.offsetWidth || canvasW;
-      var boxH = active.offsetHeight || canvasH;
+      var boxW = (activeMetrics && activeMetrics.offsetWidth) || canvasW;
+      var boxH = (activeMetrics && activeMetrics.offsetHeight) || canvasH;
       if (boxW === 300 && boxH === 150 && (!active.style.width && !active.style.height)) {
         boxW = canvasW; boxH = canvasH;
       }
@@ -3406,7 +3486,6 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     __piPaintedOnce = true;
     __piLastClipSig = clipSig;
     __piLastVisualSig = visualSig;
-    try { if (document.body) void document.body.offsetHeight; } catch(e){}
     if (__piReportDirtyBand) {
       return __piAppendVideoFx('1:' + computeVisibleVerticalBand());
     }

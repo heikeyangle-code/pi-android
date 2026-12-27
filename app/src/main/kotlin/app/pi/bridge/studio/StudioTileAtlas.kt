@@ -94,10 +94,9 @@ internal object StudioTileAtlas {
             return single
         }
         val heavyDom = htmlIsHeavyDom(html)
-        // 3x3 is enabled only for opaque pure-HTML (720p and below). Transparent overlays over
-        // real footage stay at 2x2 max until device validation proves alpha/bandwidth headroom.
-        val canUse3x3 = !transparentBackground &&
-            totalFrames >= 9 &&
+        // 3x3 fits 720p (3840x2172) and 720x1280 portrait (2160x3852 = 8.32M px) inside the
+        // 4096 max dimension and 3840x2200 pixel budget; 1080p/4K still cap at 2x2 via bounds.
+        val canUse3x3 = totalFrames >= 9 &&
             !heavyDom &&
             maxTiles >= 9
         // Static MemAvailable gating is intentionally disabled: Android keeps RAM filled with
@@ -106,7 +105,6 @@ internal object StudioTileAtlas {
         val heavyMax = if (totalFrames >= 12) 4 else 2
         val effectiveMax = when {
             heavyDom -> min(maxTiles, heavyMax)
-            transparentBackground -> min(maxTiles, 4)
             else -> min(maxTiles, if (canUse3x3) 9 else 4)
         }
         val candidates = ArrayList<Pair<Int, Int>>(6)
