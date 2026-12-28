@@ -263,9 +263,10 @@ internal object StudioTileAtlas {
         val bgCss = if (transparentBackground) "transparent" else rgbHex
         val safeUrl = escapeHtmlAttr(tileUrl)
         val tileOuterH = layout.tileStrideH
-        val iframes = buildString(layout.batchSize * 160) {
+        val iframes = buildString(layout.batchSize * 176) {
             for (i in 0 until layout.batchSize) {
-                append("""<iframe id="pi_tile_$i" src="$safeUrl" scrolling="no" style="width:${layout.tileW}px;height:${tileOuterH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;"></iframe>""")
+                val srcAttr = if (i == 0) """src="$safeUrl"""" else """data-src="$safeUrl""""
+                append("""<iframe id="pi_tile_$i" $srcAttr scrolling="no" style="width:${layout.tileW}px;height:${tileOuterH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;"></iframe>""")
             }
         }
         return """<!doctype html>
@@ -285,6 +286,7 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
   var __piTileCount = ${layout.batchSize};
   var __piPendingTimer = null;
   var __piActiveBatchSeq = 0;
+  var __piWaitStarted = false;
   window.__piStudioAssetsReady = false;
   window.__piStudioSeekPending = 0;
   window.__hfStartupError = '';
@@ -337,16 +339,17 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
   };
 
   window.__piStudioWaitReady = function(){
-    if (window.__piStudioAssetsReady) return;
-    var frames = getFrames();
-    if (frames.length < __piTileCount) {
-      window.__hfStartupError = 'Atlas iframe count mismatch: ' + frames.length + '/' + __piTileCount;
+    if (window.__piStudioAssetsReady || __piWaitStarted) return;
+    __piWaitStarted = true;
+    var initialFrames = getFrames();
+    if (initialFrames.length < __piTileCount) {
+      window.__hfStartupError = 'Atlas iframe count mismatch: ' + initialFrames.length + '/' + __piTileCount;
       return;
     }
-    var loaded = 0;
     var kicked = false;
-    function pollTiles(){
+    function pollAllTiles(){
       if (window.__piStudioAssetsReady || window.__hfStartupError) return;
+      var frames = getFrames();
       var allReady = true;
       for (var i = 0; i < frames.length; i++) {
         var cw = null;
@@ -363,12 +366,13 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
       if (allReady) {
         window.__piStudioAssetsReady = true;
       } else {
-        setTimeout(pollTiles, 10);
+        setTimeout(pollAllTiles, 10);
       }
     }
     function startTilesWhenLoaded(){
       if (kicked) return;
       kicked = true;
+      var frames = getFrames();
       for (var i = 0; i < frames.length; i++) {
         try {
           var cw = frames[i].contentWindow;
@@ -380,24 +384,85 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
           return;
         }
       }
-      pollTiles();
+      pollAllTiles();
     }
-    function onOneLoaded(){
-      loaded++;
-      if (loaded >= frames.length) startTilesWhenLoaded();
-    }
-    for (var j = 0; j < frames.length; j++) {
-      var fr = frames[j];
-      var isDone = false;
-      try {
-        var doc = fr.contentDocument || (fr.contentWindow && fr.contentWindow.document);
-        isDone = !!(doc && doc.readyState === 'complete' && fr.contentWindow && typeof fr.contentWindow.__piStudioWaitReady === 'function');
-      } catch(_){}
-      if (isDone) {
-        onOneLoaded();
-      } else {
-        fr.addEventListener('load', onOneLoaded, { once: true });
+    function mountRemainingTiles(reloadTile0){
+      var frames = getFrames();
+      var tile0Src = (frames[0] && frames[0].getAttribute('src')) || '';
+      var pending = 0;
+      function onTileLoaded(){
+        pending--;
+        if (pending <= 0) startTilesWhenLoaded();
       }
+      // Mount sibling tiles first while tile 0 still holds strong MemoryCache refs to decoded images.
+      for (var j = 1; j < frames.length; j++) {
+        var fr = frames[j];
+        var nextSrc = fr.getAttribute('data-src') || tile0Src;
+        if (!nextSrc) continue;
+        pending++;
+        fr.addEventListener('load', onTileLoaded, { once: true });
+        fr.src = nextSrc;
+      }
+      if (reloadTile0 && frames[0] && frames[0].parentNode && tile0Src) {
+        // Clone+replace triggers a normal navigation (NOT reload() revalidation) so tile 0 also
+        // initializes against the exact same warm Blink MemoryCache as tiles 1..N-1.
+        var fr0 = frames[0];
+        var fresh0 = fr0.cloneNode(false);
+        pending++;
+        fresh0.addEventListener('load', onTileLoaded, { once: true });
+        fresh0.setAttribute('src', tile0Src);
+        fr0.parentNode.replaceChild(fresh0, fr0);
+      }
+      if (pending === 0) startTilesWhenLoaded();
+    }
+    function onTile0Loaded(){
+      var fr0 = document.getElementById('pi_tile_0');
+      var cw0 = null;
+      var doc0 = null;
+      try {
+        cw0 = fr0 && fr0.contentWindow;
+        doc0 = fr0 && (fr0.contentDocument || (cw0 && cw0.document));
+      } catch(e) {
+        window.__hfStartupError = 'Atlas tile 0 access error: ' + e;
+        return;
+      }
+      if (cw0 && cw0.__hfStartupError) {
+        window.__hfStartupError = String(cw0.__hfStartupError);
+        return;
+      }
+      var hasImgs = !!(doc0 && doc0.images && doc0.images.length > 0);
+      if (__piTileCount > 1 && hasImgs && cw0 && typeof cw0.__piStudioWaitReady === 'function') {
+        try { cw0.__piStudioWaitReady(); } catch(e) {
+          window.__hfStartupError = 'Atlas tile 0 warmup failed: ' + e;
+          return;
+        }
+        function pollWarmup(){
+          if (window.__piStudioAssetsReady || window.__hfStartupError) return;
+          if (cw0.__hfStartupError) {
+            window.__hfStartupError = String(cw0.__hfStartupError);
+            return;
+          }
+          if (cw0.__piStudioAssetsReady === true) {
+            mountRemainingTiles(true);
+          } else {
+            setTimeout(pollWarmup, 10);
+          }
+        }
+        pollWarmup();
+      } else {
+        mountRemainingTiles(false);
+      }
+    }
+    var tile0 = initialFrames[0];
+    var tile0Done = false;
+    try {
+      var d0 = tile0.contentDocument || (tile0.contentWindow && tile0.contentWindow.document);
+      tile0Done = !!(d0 && d0.readyState === 'complete' && tile0.contentWindow && typeof tile0.contentWindow.__piStudioWaitReady === 'function');
+    } catch(_){}
+    if (tile0Done) {
+      onTile0Loaded();
+    } else {
+      tile0.addEventListener('load', onTile0Loaded, { once: true });
     }
   };
 

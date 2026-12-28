@@ -409,6 +409,11 @@ class StudioRenderOptimizationTest {
         assertFalse(hostHtml.contains("__piStudioDegradeToSingleTile"))
         assertTrue(hostHtml.contains("if (mySeq !== __piActiveBatchSeq) return;"))
         assertTrue(hostHtml.contains("window.__piStudioSeekBatch = function(timesArr, forceRepaint, batchSeq)"))
+        // Tile 0 mounts eagerly to warm Blink MemoryCache; sibling tiles defer via data-src and
+        // tile 0 clones/replaces when <img> assets exist so all tiles see identical warm image dims.
+        assertTrue(hostHtml.contains("""id="pi_tile_0" src="/local/index.html""""))
+        assertTrue(hostHtml.contains("""id="pi_tile_1" data-src="/local/index.html""""))
+        assertTrue(hostHtml.contains("fr0.cloneNode(false)"))
     }
 
     @Test
@@ -427,6 +432,7 @@ class StudioRenderOptimizationTest {
         assertTrue(tiled1to1.contains("contain:layout!important;"))
         assertFalse(tiled1to1.contains("transform:translateZ(0)!important;"))
         assertTrue(tiled1to1.contains("window.__piSetTileStamp"))
+        assertTrue(tiled1to1.contains("im.decoding = 'sync'"))
         assertTrue(tiled1to1.contains("window.__piExtractVideoGpuState = __piExtractVideoGpuState;"))
         assertTrue(tiled1to1.contains("cur = cur.parentElement;"))
         assertTrue(tiled1to1.contains("function isVideoOnlyNode("))

@@ -51,7 +51,6 @@ import com.google.common.collect.ImmutableList
 import app.pi.PiActivityTracker
 import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
-import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -1039,7 +1038,10 @@ void main() {
                 }
 
                 private fun initOffscreenWebView(ctx: Context, w: Int, h: Int) {
-                    PiWebViewBootstrap.ensureWholeDocumentDraw()
+                    // Intentionally do NOT call WebView.enableSlowWholeDocumentDraw(): video overlays
+                    // always render a fixed overflow:hidden viewport (atlasW x atlasH). Enabling whole-
+                    // document draw disables Chromium viewport tile culling on large world-space DOMs
+                    // and triggers cc::TileManager 'tile memory limits exceeded' missing-tile cuts.
                     val readyLatch = CountDownLatch(1)
                     val loadError = AtomicReference<Throwable?>(null)
                     val readySignaled = AtomicBoolean(false)
@@ -1735,7 +1737,10 @@ void main() {
                         }
                     }
                     val timeoutMs = StudioTileAtlas.computeVisualStateTimeoutMs(batchDurationEmaMs)
-                    val gentleNudgeMs = (timeoutMs / 6L).coerceIn(60L, 180L)
+                    // Wait past typical heavy photo-batch raster (100-250ms) before nudging
+                    // Choreographer so we never yank a half-rastered frame mid-commit, while still
+                    // waking genuinely stalled idle VirtualDisplay draws well before timeoutMs.
+                    val gentleNudgeMs = (timeoutMs / 2L).coerceIn(250L, 600L)
                     postMainDelayed(gentleNudgeMs) {
                         if (!completed.get() && !released.get() && !renderProcessDead.get()) {
                             runCatching { wv.postInvalidateOnAnimation() }
@@ -2727,6 +2732,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     var srcKey = '';
     try { srcKey = im.currentSrc || im.src || ''; } catch(_){}
     if (!srcKey) return null;
+    // Force PaintImage::DecodingMode::kSync so Chromium CheckerImageTracker never skips
+    // large images with blank/black checkerboard tiles while decoding asynchronously.
+    try { if (im.decoding !== 'sync') im.decoding = 'sync'; } catch(_){}
     var alreadyDecoded = __piDecodedImgs && __piDecodedImgs.has(im);
     if (alreadyDecoded) {
       var prevSrc = __piDecodedSrc ? __piDecodedSrc.get(im) : srcKey;
