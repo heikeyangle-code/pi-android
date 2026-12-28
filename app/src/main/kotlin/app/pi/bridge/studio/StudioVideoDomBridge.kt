@@ -1,5 +1,6 @@
 package app.pi.bridge.studio
 
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.util.Locale
@@ -708,5 +709,96 @@ internal object StudioVideoDomBridge {
             }
         }
         return false
+    }
+
+    /**
+     * Immutable, thread-safe per-video DOM CSS FX lookup table produced by a fast pure-JS
+     * pre-sample pass when 2+ `<video>` clips overlap in Media3's multi-track compositor.
+     * Each clip's per-clip GL effect reads from this table lock-free on its Media3 GL thread,
+     * completely decoupling per-video CSS compositing from the single live WebView.
+     */
+    internal class MultiVideoDomFxTable(
+        val fps: Int,
+        val startOffsetMs: Long,
+        val frameCount: Int,
+        private val byId: Map<String, Array<VideoGpuTransformState>>,
+        private val byIndex: List<Array<VideoGpuTransformState>>,
+        val hasAnyFx: Boolean,
+    ) {
+        fun lookup(clipId: String?, clipIndex: Int, timelineMs: Long): VideoGpuTransformState {
+            if (frameCount <= 0) return VideoGpuTransformState.IDENTITY
+            val frames = (clipId?.takeIf { it.isNotEmpty() }?.let { byId[it] })
+                ?: byIndex.getOrNull(clipIndex)
+                ?: return VideoGpuTransformState.IDENTITY
+            if (frames.isEmpty()) return VideoGpuTransformState.IDENTITY
+            val relMs = (timelineMs - startOffsetMs).coerceAtLeast(0L)
+            val idx = ((relMs * fps.coerceIn(1, 120) + 500L) / 1000L).toInt().coerceIn(0, frames.size - 1)
+            return frames[idx]
+        }
+
+        fun clipHasAnyFx(clipId: String?, clipIndex: Int): Boolean {
+            val frames = (clipId?.takeIf { it.isNotEmpty() }?.let { byId[it] })
+                ?: byIndex.getOrNull(clipIndex)
+                ?: return false
+            return frames.any { it.hasTransformOrClip || it.hasColorFilter || it.blurPx >= 0.25f }
+        }
+    }
+
+    /**
+     * Parses the compact JSON table emitted by `window.__piPresampleAllVideoStates`:
+     * `{"ids":["v1","v2"],"frames":[["payload0","payload1"], ...]}`
+     * Identical payload strings are interned to share one immutable [VideoGpuTransformState]
+     * instance so static `<video>` FX allocate O(1) objects regardless of timeline length.
+     */
+    internal fun parsePresampledMultiVideoTable(
+        rawJson: String?,
+        renderHeight: Int,
+        fps: Int,
+        startOffsetMs: Long = 0L,
+    ): MultiVideoDomFxTable? {
+        if (rawJson.isNullOrBlank()) return null
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val idsArr = root.optJSONArray("ids") ?: return null
+        val framesArr = root.optJSONArray("frames") ?: return null
+        val videoCount = idsArr.length()
+        val frameCount = framesArr.length()
+        if (videoCount <= 0 || frameCount <= 0) return null
+
+        val safeH = renderHeight.coerceAtLeast(1)
+        val internCache = HashMap<String, VideoGpuTransformState>(32)
+        internCache[""] = VideoGpuTransformState.IDENTITY
+        internCache["I"] = VideoGpuTransformState.IDENTITY
+
+        val perVideo = List(videoCount) { Array(frameCount) { VideoGpuTransformState.IDENTITY } }
+        var anyFx = false
+        for (fi in 0 until frameCount) {
+            val row = framesArr.optJSONArray(fi) ?: continue
+            val cols = minOf(videoCount, row.length())
+            for (vi in 0 until cols) {
+                val payload = row.optString(vi, "").trim()
+                val st = internCache.getOrPut(payload) {
+                    parseVideoTransformPayload(payload, safeH)
+                }
+                perVideo[vi][fi] = st
+                if (!anyFx && (st.hasTransformOrClip || st.hasColorFilter || st.blurPx >= 0.25f)) {
+                    anyFx = true
+                }
+            }
+        }
+        val byId = LinkedHashMap<String, Array<VideoGpuTransformState>>(videoCount)
+        for (vi in 0 until videoCount) {
+            val id = idsArr.optString(vi, "").trim()
+            if (id.isNotEmpty() && id !in byId) {
+                byId[id] = perVideo[vi]
+            }
+        }
+        return MultiVideoDomFxTable(
+            fps = fps.coerceIn(1, 120),
+            startOffsetMs = startOffsetMs,
+            frameCount = frameCount,
+            byId = byId,
+            byIndex = perVideo,
+            hasAnyFx = anyFx,
+        )
     }
 }

@@ -142,7 +142,7 @@ pimedia add caption-highlight         # install a specific one
 | Lava texture              | `caption-texture`            | Bold, dramatic               |
 | Weight shift              | `caption-weight-shift`       | Elegant, typographic         |
 
-Related: `caption-blend-difference` (tagged `text` / `blend-mode`, not `caption-style`, so it won't appear under the filter above) auto-inverts text against any background via `mix-blend-mode: difference` — useful when the background is busy or unpredictable.
+Related: `caption-blend-difference` (tagged `text` / `blend-mode`, not `caption-style`, so it won't appear under the filter above) uses `mix-blend-mode: difference` to invert text against HTML/Canvas backgrounds (note: on Pi Android Tier 2, HTML `mix-blend-mode` does not sample underlying hardware `<video>` frames — over busy `<video>` footage, prefer a subtle translucent scrim or text shadow/outline instead).
 
 Browse all with previews: [hyperframes.heygen.com/catalog](https://hyperframes.heygen.com/catalog)
 

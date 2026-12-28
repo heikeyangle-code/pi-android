@@ -4,7 +4,7 @@ Pi Android's Studio engine deliberately does **not** use proprietary GL grading 
 
 - **CSS `filter`** on `<video>`, `<img>`, or a scene wrapper (`brightness()`, `contrast()`, `saturate()`, `sepia()`, `hue-rotate()`, `grayscale()`, `blur()`).
 - **SVG `<filter>` + `<feColorMatrix>` / `<feComponentTransfer>` / `<feTurbulence>`** for filmic color curves, duotone splits, directional motion blur, and fixed-seed organic grain.
-- **Layered CSS overlays (`mix-blend-mode`)** for soft vignettes (`radial-gradient`), warm/cool color casts (`multiply` / `soft-light` / `overlay`), halation glow (`screen`), and scanlines/halftone.
+- **Translucent RGBA CSS overlays** for soft vignettes (`radial-gradient`), subtle warm/cool color washes (`rgba(...)`), soft glow, and scanlines/halftone. (Note: `mix-blend-mode` works between HTML/SVG/Canvas layers, but does **not** blend HTML overlays with underlying hardware `<video>` frames — for color grading `<video>`, use CSS `filter` directly on `<video>` plus translucent RGBA overlays.)
 - **Registry overlay blocks**: install ready-made treatments offline via `pimedia catalog --query "grain|vignette|light-leak|glitch|crt" --json` and `pimedia add <name>`.
 
 ## Clean Look Recipes (Standard CSS & SVG)

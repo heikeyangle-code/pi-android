@@ -230,4 +230,76 @@ class StudioVideoDomBridgeTest {
         assertEquals(1f, out.invRow1[1], 1e-5f)
         assertEquals(1f, out.invRow2[2], 1e-5f)
     }
+
+    @Test
+    fun `parsePresampledMultiVideoTable supports id and index lookup, interns static payloads, and detects active FX`() {
+        val circlePayload = "I~1~I~I~C:1,0,0,1,0,0,1.0,0.5,0.5,0.38,0.38~~0~"
+        val hiddenPayload = "I~0~I~I~~~0~"
+        val rawJson = """
+            {
+              "ids": ["bg", "pip"],
+              "frames": [
+                ["", "$circlePayload"],
+                ["", "$circlePayload"],
+                ["", "$hiddenPayload"]
+              ]
+            }
+        """.trimIndent()
+        val table = StudioVideoDomBridge.parsePresampledMultiVideoTable(
+            rawJson = rawJson,
+            renderHeight = 1080,
+            fps = 30,
+            startOffsetMs = 0L,
+        )
+        assertTrue(table != null)
+        assertTrue(table!!.hasAnyFx)
+        assertFalse(table.clipHasAnyFx("bg", 0))
+        assertTrue(table.clipHasAnyFx("pip", 1))
+
+        // Background clip stays identity across frames
+        assertSame(StudioVideoDomBridge.VideoGpuTransformState.IDENTITY, table.lookup("bg", 0, 0L))
+        assertSame(StudioVideoDomBridge.VideoGpuTransformState.IDENTITY, table.lookup("bg", 0, 33L))
+
+        // Repeated static payload across frames 0 and 1 must be interned to the same state instance
+        val pipF0 = table.lookup("pip", 1, 0L)
+        val pipF1 = table.lookup("pip", 1, 33L)
+        assertSame(pipF0, pipF1)
+        assertEquals(StudioVideoDomBridge.SHAPE_ELLIPSE, pipF0.shapeType)
+        assertEquals(0.38f, pipF0.clipShape[2], 1e-5f)
+
+        // Fallback lookup by DOM index when clipId is unknown
+        assertSame(pipF0, table.lookup("unknown_id", 1, 0L))
+
+        // Frame 2 hidden payload sets opacity=0
+        val pipF2 = table.lookup("pip", 1, 67L)
+        assertEquals(0f, pipF2.opacity, 1e-5f)
+        assertTrue(pipF2.hasTransformOrClip)
+
+        // Identity-only table must report hasAnyFx=false so pipeline avoids unnecessary per-clip effects
+        val plainTable = StudioVideoDomBridge.parsePresampledMultiVideoTable(
+            rawJson = """{"ids":["v1","v2"],"frames":[["",""],["",""]]}""",
+            renderHeight = 1080,
+            fps = 30,
+        )
+        assertTrue(plainTable != null)
+        assertFalse(plainTable!!.hasAnyFx)
+        assertFalse(plainTable.clipHasAnyFx("v1", 0))
+        assertFalse(plainTable.clipHasAnyFx("v2", 1))
+    }
+
+    @Test
+    fun `injectDeterministicClockShim exposes multi-video pre-sample helpers`() {
+        val html = "<!doctype html><html><head></head><body><video id='v1' src='a.mp4'></video></body></html>"
+        val injected = StudioGpuEffects.injectDeterministicClockShim(
+            html = html,
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 1080,
+            renderH = 1920,
+            transparentBg = true,
+        )
+        assertTrue(injected.contains("window.__piExtractAllVideoGpuStates"))
+        assertTrue(injected.contains("window.__piPresampleAllVideoStates"))
+        assertTrue(injected.contains("__piExtractVideoStateFor"))
+    }
 }

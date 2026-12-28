@@ -32,7 +32,7 @@ Use `media_library` `action: "analyze_audio"` (or `pimedia media analyze-audio <
 
 ## 3. Visual Looks & Treatments (Standard Web in HyperFrames)
 
-- Do **not** rely on proprietary video-editor grading shaders — compose visual looks (warm/cool tones, duotone, film grain, halftone, CRT, vignettes, soft glow, masks, reveals, captions) directly inside HyperFrames HTML using standard CSS (`filter`, `mix-blend-mode`, `backdrop-filter`, radial gradients), SVG `<filter>` / `<feColorMatrix>`, Canvas, or WebGL shaders.
+- Do **not** rely on proprietary video-editor grading shaders — compose visual looks (warm/cool tones, duotone, film grain, halftone, CRT, vignettes, soft glow, masks, reveals, captions) directly inside HyperFrames HTML using standard CSS `filter` / `clip-path` / `mask-image` (supported directly on `<video>` as well as HTML elements), translucent radial-gradient overlays, SVG `<filter>` / `<feColorMatrix>`, Canvas, or WebGL shaders. (Note: `mix-blend-mode` and `backdrop-filter` only blend HTML/Canvas layers with each other, not against hardware `<video>` layers — for grading `<video>`, apply CSS `filter` directly on `<video>` and translucent RGBA overlays on top.)
 - Consult the bundled craft references below for design ratios, contrast balance, and pacing.
 
 ## Bundled Craft References

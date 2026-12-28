@@ -1033,7 +1033,8 @@ class StudioV4EngineTest {
             </head>
             <body>
               <div id="root" data-composition-id="demo" data-width="1080" data-height="1920" data-duration="5s">
-                <video id="v1" src="/w/a.mp4" data-start="0s" data-media-start="1.5s" data-duration="4s" data-volume="80" style="transform:scale(1.1);clip-path:circle(40%);"></video>
+                <video id="v1" src="/w/a.mp4" data-start="0s" data-media-start="1.5s" data-duration="4s" data-volume="80" style="transform:scale(1.1);clip-path:circle(40%);z-index:3;"></video>
+                <video id="v2" src="/w/b.mp4" data-start="0s" data-duration="4s" style="mix-blend-mode:overlay;"></video>
                 <audio id="bgm" src="/w/bgm.mp3" data-start="0s" data-media-start="2s" data-volume="loud"></audio>
                 <div class="title">Hello</div>
               </div>
@@ -1042,13 +1043,27 @@ class StudioV4EngineTest {
         """.trimIndent()
         val ir = StudioTimelineIr.compileHyperFramesHtml(htmlWithIssues, baseDir = null, overrides = null)
         assertEquals(1500L, ir.videoClips[0].inMs)
+        assertEquals(3, ir.videoClips[0].zIndex)
         assertEquals(2000L, ir.audioTracks[0].inMs)
         assertEquals(3.98f, ir.videoClips[0].volume, 1e-3f)
         val rules = ir.issues.map { it.rule }.toSet()
         assertTrue("Expected video-with-opaque-root-bg warning, got $rules", "video-with-opaque-root-bg" in rules)
-        assertTrue("Expected video-css-transform-note warning, got $rules", "video-css-transform-note" in rules)
+        assertFalse("Stale video-css-transform-note must not be emitted, got $rules", "video-css-transform-note" in rules)
+        assertTrue("Expected video-mix-blend-mode-unsupported warning, got $rules", "video-mix-blend-mode-unsupported" in rules)
         assertTrue("Expected media-invalid-data-volume warning, got $rules", "media-invalid-data-volume" in rules)
         assertTrue("Expected network-external-script warning, got $rules", "network-external-script" in rules)
+
+        // Styled bare <video> without extra overlay elements must still route to Tier 2 (hasHtmlGraphics=true)
+        val styledBareVideoHtml = """
+            <!doctype html>
+            <html><body>
+              <div data-composition-id="fx" data-width="1080" data-height="1920" data-duration="3s">
+                <video id="v1" src="/w/a.mp4" data-start="0s" data-duration="3s" style="filter:grayscale(1);clip-path:circle(38%);"></video>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val styledBareIr = StudioTimelineIr.compileHyperFramesHtml(styledBareVideoHtml, baseDir = null, overrides = null)
+        assertTrue("Styled bare <video> must set hasHtmlGraphics=true so Tier 2 applies CSS FX", styledBareIr.hasHtmlGraphics)
     }
 
     @Test

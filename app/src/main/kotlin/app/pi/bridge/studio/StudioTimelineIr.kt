@@ -419,15 +419,23 @@ object StudioTimelineIr {
             val vol = rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f
             val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
-            val zIdx = el.attr("data-z").toIntOrNull() ?: 0
             val inlineStyle = el.attr("style")
-            if (Regex("""(?:transform|filter|clip-path)\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(inlineStyle)) {
+            val parentStyle = el.parent()?.takeIf { it != compRoot && it.tagName() != "body" }?.attr("style").orEmpty()
+            val cssZRegex = Regex("""\bz-index\s*:\s*(-?\d+)""", RegexOption.IGNORE_CASE)
+            val zIdx = el.attr("data-z").toIntOrNull()
+                ?: cssZRegex.find(inlineStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: cssZRegex.find(parentStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: 0
+            val blendModeRegex = Regex("""\bmix-blend-mode\s*:\s*(?!normal\b|inherit\b|initial\b|unset\b)([a-z-]+)""", RegexOption.IGNORE_CASE)
+            val vidBlendMatch = blendModeRegex.find(inlineStyle) ?: blendModeRegex.find(parentStyle)
+            if (vidBlendMatch != null) {
+                val modeName = vidBlendMatch.groupValues[1]
                 issues.add(
                     LintIssue(
                         severity = "warning",
-                        rule = "video-css-transform-note",
-                        message = "<video id=\"${el.id().ifBlank { "video_$idx" }}\"> 上直接写了 CSS transform/filter/clip-path，Tier 2 中视频由 Media3 硬件全画面解码，CSS 样式仅作用于 HTML 叠加层元素。",
-                        fix = "请把字幕、遮罩、滤镜、卡片和动效放在独立 HTML 叠加层元素上，保持 <video> 为全画幅底层素材。",
+                        rule = "video-mix-blend-mode-unsupported",
+                        message = "<video id=\"${el.id().ifBlank { "video_$idx" }}\"> 使用了 mix-blend-mode: $modeName；Tier 2 支持直接对 <video> 应用 2D/3D transform、filter、clip-path、border-radius、opacity 与双停点 mask-image（含多路视频透明叠加），但不支持视频层之间或与默认纯黑画布的 mix-blend-mode 混合。",
+                        fix = "请改用 opacity、clip-path、gradient mask-image 实现叠层透明过渡，或移除 <video> 上的 mix-blend-mode（纯 HTML/Canvas 元素之间仍可正常使用 mix-blend-mode）。",
                     ),
                 )
             }
@@ -514,7 +522,7 @@ object StudioTimelineIr {
                 LintIssue(
                     severity = "warning",
                     rule = "use-hyperframes-for-visual-effects",
-                    message = "已移除手搓 GL 调色预设（data-grade / data-color-grading）；纯 HTML 工程可直接使用 CSS filter，带 <video> 的 Tier 2 工程请通过独立半透明色彩/暗角/光晕叠加层元素实现画面氛围。",
+                    message = "已移除手搓 GL 调色预设（data-grade / data-color-grading）；纯 HTML 与带 <video> 的 Tier 2 工程均可直接在元素或 <video> 上使用 CSS filter / clip-path / transform / mask-image，并结合独立半透明 HTML 叠加层实现暗角、光晕与胶片颗粒。",
                 ),
             )
         }
@@ -547,7 +555,9 @@ object StudioTimelineIr {
                         (el.attr("style").isNotBlank() || (hasStylesheet && !el.hasAttr("data-composition-id")))
                 }
             )
-        val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty()
+        val assembled = doc.outerHtml()
+        val hasVideoStyling = videoClips.isNotEmpty() && StudioVideoDomBridge.hasVideoDomVisualStyling(assembled, doc)
+        val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty() || hasVideoStyling
 
         // Warn when <video> coexists with an explicit opaque root/body background so authors understand Tier 2 transparency
         if (videoClips.isNotEmpty() && hasHtmlGraphics) {
@@ -574,7 +584,6 @@ object StudioTimelineIr {
             }
         }
 
-        val assembled = doc.outerHtml()
         val staticPromotable = hasHtmlGraphics && isHtmlStaticPromotable(authoredHtmlForStaticCheck)
 
         val outObj = overrides?.optJSONObject("output")

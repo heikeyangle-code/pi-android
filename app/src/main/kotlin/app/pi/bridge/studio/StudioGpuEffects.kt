@@ -51,6 +51,7 @@ import com.google.common.collect.ImmutableList
 import app.pi.PiActivityTracker
 import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
+import org.json.JSONTokener
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -473,7 +474,7 @@ void main() {
                     dot(uVideoColorRow2.xyz, sampled) + uVideoColorRow2.w
                 ), 0.0, 1.0);
             }
-            if (uVideoInvRow2.w > 0.5) {
+            if (uVideoInvRow2.w > 0.5 && dot(uVideoBgAndMeta.rgb, vec3(1.0)) > 0.001) {
                 sampled = clamp(applyBlendMode(uVideoBgAndMeta.rgb, sampled, uVideoInvRow2.w), 0.0, 1.0);
             }
             vcol = mix(uVideoBgAndMeta.rgb, sampled, vAlpha);
@@ -484,6 +485,196 @@ void main() {
     vec3 premulOv = ov.rgb * uOverlayAlpha;
     vec3 outRgb = premulOv + base.rgb * (1.0 - a);
     gl_FragColor = vec4(outRgb, max(base.a, a));
+}
+"""
+
+
+    /**
+     * Standalone per-video DOM CSS FX shader used in Media3 multi-track compositing (2+ overlapping
+     * `<video>` clips). Applies the exact same projective homography, screen/local SDF clip-path,
+     * 2-stop gradient mask, 9-tap blur, and 3x4 color filter as [OES_COMPOSITE_FRAG_SHADER], but
+     * outputs straight RGBA alpha (`vec4(sampled, vAlpha)` / `vec4(0.0)`) so Media3's native
+     * `DefaultVideoCompositor` (`GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA`) composites upper videos
+     * cleanly over lower video tracks with zero dark halo and zero shared WebView contention.
+     */
+    private const val PER_VIDEO_DOM_FX_FRAG_SHADER = """
+#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexSampler;
+
+uniform vec4 uVideoInvRow0;        // (h00, h01, h02, opacity)
+uniform vec4 uVideoInvRow1;        // (h10, h11, h12, blurPx)
+uniform vec4 uVideoInvRow2;        // (h20, h21, h22, unused)
+uniform vec4 uVideoClipRect;       // (clipL, clipT, clipR, clipB) in DOM UV [0..1]
+uniform vec4 uVideoClipRadii;      // (rTR, rBR, rTL, rBL) normalized by renderH
+uniform vec4 uVideoClipLocal0;     // (La, Lb, Lc, Ld) 2x2 local clip inverse
+uniform vec4 uVideoClipLocal1;     // (Le, Lf, shapeType, shapeAspect)
+uniform vec4 uVideoClipShape;      // rect:(l,t,r,b) | ellipse:(cx,cy,rx,ry) | poly:(count,0,0,0)
+uniform vec4 uVideoClipShapeRadii; // local rounded-rect 4 corners (rTR, rBR, rTL, rBL)
+uniform vec4 uVideoPoly0;          // (x0, y0, x1, y1)
+uniform vec4 uVideoPoly1;          // (x2, y2, x3, y3)
+uniform vec4 uVideoPoly2;          // (x4, y4, x5, y5)
+uniform vec4 uVideoPoly3;          // (x6, y6, x7, y7)
+uniform vec4 uVideoMask0;          // (maskType, dx/cx, dy/cy, s0/r0)
+uniform vec4 uVideoMask1;          // (s1/r1, a0, a1, 0)
+uniform vec4 uVideoColorRow0;      // (m00, m01, m02, t0)
+uniform vec4 uVideoColorRow1;      // (m10, m11, m12, t1)
+uniform vec4 uVideoColorRow2;      // (m20, m21, m22, t2)
+uniform vec4 uVideoTexelAndFlags;  // (1/W, 1/H, hasTransformOrClip, hasColorFilter)
+uniform vec4 uVideoBgAndMeta;      // (0, 0, 0, W/H)
+varying vec2 vTexSamplingCoord;
+
+float sdRoundedBox4(vec2 p, vec2 b, vec4 r) {
+    vec2 rr = (p.x > 0.0) ? r.xy : r.zw;
+    float rad = (p.y > 0.0) ? rr.y : rr.x;
+    rad = min(rad, min(b.x, b.y));
+    vec2 q = abs(p) - b + vec2(rad);
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;
+}
+
+void polyEdge(vec2 p, vec2 a, vec2 b, inout float inside, inout float minD2) {
+    vec2 e = b - a;
+    vec2 w = p - a;
+    float e2 = dot(e, e);
+    if (e2 > 1e-8) {
+        vec2 c = w - e * clamp(dot(w, e) / e2, 0.0, 1.0);
+        minD2 = min(minD2, dot(c, c));
+        bool cond = ((a.y > p.y) != (b.y > p.y)) &&
+            (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x);
+        if (cond) inside = 1.0 - inside;
+    }
+}
+
+float evalPolygonMask(vec2 p, float aa) {
+    float inside = 0.0;
+    float minD2 = 1e6;
+    polyEdge(p, uVideoPoly0.xy, uVideoPoly0.zw, inside, minD2);
+    polyEdge(p, uVideoPoly0.zw, uVideoPoly1.xy, inside, minD2);
+    polyEdge(p, uVideoPoly1.xy, uVideoPoly1.zw, inside, minD2);
+    polyEdge(p, uVideoPoly1.zw, uVideoPoly2.xy, inside, minD2);
+    polyEdge(p, uVideoPoly2.xy, uVideoPoly2.zw, inside, minD2);
+    polyEdge(p, uVideoPoly2.zw, uVideoPoly3.xy, inside, minD2);
+    polyEdge(p, uVideoPoly3.xy, uVideoPoly3.zw, inside, minD2);
+    polyEdge(p, uVideoPoly3.zw, uVideoPoly0.xy, inside, minD2);
+    float sd = sqrt(minD2) * (inside > 0.5 ? -1.0 : 1.0);
+    return 1.0 - smoothstep(-aa * 0.5, aa * 0.5, sd);
+}
+
+vec3 sampleVideoWithBlur(vec2 uv, float blurPx) {
+    if (blurPx <= 0.25) {
+        return texture2D(uTexSampler, uv).rgb;
+    }
+    vec2 r = vec2(min(blurPx, 24.0)) * uVideoTexelAndFlags.xy;
+    if (blurPx <= 4.0) {
+        vec2 rA = r * 0.7;
+        vec3 sum = texture2D(uTexSampler, uv).rgb * 0.25;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv - vec2(rA.x, 0.0), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rA.y), 0.0, 1.0)).rgb * 0.125;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, r.y), 0.0, 1.0)).rgb * 0.0625;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+        sum += texture2D(uTexSampler, clamp(uv + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 0.0625;
+        return sum;
+    }
+    vec2 rIn = r * 0.50;
+    vec2 rOut = r * 0.90;
+    vec3 sum = texture2D(uTexSampler, uv).rgb * 0.20;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(rIn.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, rIn.y), 0.0, 1.0)).rgb * 0.12;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rOut.x, rOut.y), 0.0, 1.0)).rgb * 0.08;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-rOut.x, rOut.y), 0.0, 1.0)).rgb * 0.08;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(rOut.x, -rOut.y), 0.0, 1.0)).rgb * 0.08;
+    sum += texture2D(uTexSampler, clamp(uv + vec2(-rOut.x, -rOut.y), 0.0, 1.0)).rgb * 0.08;
+    return sum;
+}
+
+void main() {
+    vec2 domUv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+    float aa = max(uVideoTexelAndFlags.y, 0.0005);
+    vec3 srcH = vec3(
+        dot(uVideoInvRow0.xyz, vec3(domUv, 1.0)),
+        dot(uVideoInvRow1.xyz, vec3(domUv, 1.0)),
+        dot(uVideoInvRow2.xyz, vec3(domUv, 1.0))
+    );
+    float validW = step(0.0001, srcH.z);
+    vec2 srcDom = srcH.xy / max(srcH.z, 0.0001);
+    float inBounds = validW * step(0.0, srcDom.x) * step(srcDom.x, 1.0)
+                            * step(0.0, srcDom.y) * step(srcDom.y, 1.0);
+
+    float clipMask = 1.0;
+    if (uVideoTexelAndFlags.z > 0.5) {
+        bool hasClipBox = uVideoClipRect.x > 1e-4 || uVideoClipRect.y > 1e-4 ||
+            uVideoClipRect.z < 0.9999 || uVideoClipRect.w < 0.9999 ||
+            uVideoClipRadii.x > 1e-4 || uVideoClipRadii.y > 1e-4 ||
+            uVideoClipRadii.z > 1e-4 || uVideoClipRadii.w > 1e-4;
+        if (hasClipBox) {
+            float aspect = max(uVideoBgAndMeta.w, 0.05);
+            vec2 cCenter = 0.5 * (uVideoClipRect.xy + uVideoClipRect.zw);
+            vec2 cHalf = 0.5 * (uVideoClipRect.zw - uVideoClipRect.xy);
+            vec2 pScr = vec2((domUv.x - cCenter.x) * aspect, domUv.y - cCenter.y);
+            vec2 bScr = vec2(cHalf.x * aspect, cHalf.y);
+            float dScr = sdRoundedBox4(pScr, bScr, uVideoClipRadii);
+            clipMask *= (1.0 - smoothstep(-aa * 0.5, aa * 0.5, dScr));
+        }
+
+        float shapeType = uVideoClipLocal1.z;
+        if (shapeType > 0.5) {
+            vec2 ql = vec2(
+                uVideoClipLocal0.x * domUv.x + uVideoClipLocal0.z * domUv.y + uVideoClipLocal1.x,
+                uVideoClipLocal0.y * domUv.x + uVideoClipLocal0.w * domUv.y + uVideoClipLocal1.y
+            );
+            if (shapeType < 1.5) {
+                float sAsp = max(uVideoClipLocal1.w, 0.05);
+                vec2 lc = 0.5 * (uVideoClipShape.xy + uVideoClipShape.zw);
+                vec2 lb = 0.5 * (uVideoClipShape.zw - uVideoClipShape.xy);
+                float dLoc = sdRoundedBox4(vec2((ql.x - lc.x) * sAsp, ql.y - lc.y), vec2(lb.x * sAsp, lb.y), uVideoClipShapeRadii);
+                clipMask *= (1.0 - smoothstep(-aa * 0.5, aa * 0.5, dLoc));
+            } else if (shapeType < 2.5) {
+                vec2 dd = (ql - uVideoClipShape.xy) / max(uVideoClipShape.zw, vec2(0.0001));
+                float lenD = length(dd);
+                float aaE = max(aa / max(min(uVideoClipShape.z, uVideoClipShape.w), 0.01), 0.002);
+                clipMask *= (1.0 - smoothstep(1.0 - aaE, 1.0 + aaE, lenD));
+            } else {
+                clipMask *= evalPolygonMask(ql, max(aa * 1.2, 0.001));
+            }
+        }
+    }
+
+    float gradMask = 1.0;
+    if (uVideoMask0.x > 0.5) {
+        float mAsp = max(uVideoBgAndMeta.w, 0.05);
+        vec2 rd = domUv - uVideoMask0.yz;
+        float rNorm = sqrt((mAsp * mAsp + 1.0) * 0.5);
+        float tVal = (uVideoMask0.x < 1.5)
+            ? (dot(domUv - vec2(0.5), uVideoMask0.yz) + 0.5)
+            : (length(vec2(rd.x * mAsp, rd.y)) / rNorm);
+        float u = clamp((tVal - uVideoMask0.w) / max(uVideoMask1.x - uVideoMask0.w, 0.0001), 0.0, 1.0);
+        gradMask = mix(uVideoMask1.y, uVideoMask1.z, u);
+    }
+
+    float vAlpha = clamp(inBounds * clipMask * gradMask * uVideoInvRow0.w, 0.0, 1.0);
+    if (vAlpha <= 0.001) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+    vec2 sampleUv = vec2(srcDom.x, 1.0 - srcDom.y);
+    vec3 sampled = sampleVideoWithBlur(sampleUv, uVideoInvRow1.w);
+    if (uVideoTexelAndFlags.w > 0.5) {
+        sampled = clamp(vec3(
+            dot(uVideoColorRow0.xyz, sampled) + uVideoColorRow0.w,
+            dot(uVideoColorRow1.xyz, sampled) + uVideoColorRow1.w,
+            dot(uVideoColorRow2.xyz, sampled) + uVideoColorRow2.w
+        ), 0.0, 1.0);
+    }
+    gl_FragColor = vec4(sampled, vAlpha);
 }
 """
 
@@ -722,6 +913,14 @@ void main() {
         setOf(RegexOption.IGNORE_CASE),
     )
 
+    internal fun layoutSoftwareWebView(wv: WebView, w: Int, h: Int) {
+        val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+        val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+        wv.measure(wSpec, hSpec)
+        wv.layout(0, 0, w, h)
+        applyDeterministicScale(wv)
+    }
+
     internal fun stripViewportMetaTags(html: String): String =
         VIEWPORT_META_REGEX.replace(html, "")
 
@@ -743,6 +942,7 @@ void main() {
         private val videoNaturalJson: String = "",
         private val outputWidth: Int = 0,
         private val outputHeight: Int = 0,
+        private val applyVideoDomFx: Boolean = true,
     ) : GlEffect {
 
         private val atlasBatchRetryTimeouts = longArrayOf(2500L, 5000L, 8000L)
@@ -1517,14 +1717,6 @@ void main() {
                     releaseLatch.await(1500, TimeUnit.MILLISECONDS)
                 }
 
-                private fun layoutSoftwareWebView(wv: WebView, w: Int, h: Int) {
-                    val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
-                    val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
-                    wv.measure(wSpec, hSpec)
-                    wv.layout(0, 0, w, h)
-                    applyDeterministicScale(wv)
-                }
-
                 private fun paintWebViewToBitmap(wv: WebView, bandTop: Int, bandBottom: Int) {
                     val safeTop = bandTop.coerceIn(0, (renderH - 1).coerceAtLeast(0))
                     val safeBottom = bandBottom.coerceIn(safeTop + 1, renderH)
@@ -2296,7 +2488,7 @@ void main() {
                     }
 
                     try {
-                        val vidState = if (frameFxPayload.isEmpty()) {
+                        val vidState = if (!applyVideoDomFx || frameFxPayload.isEmpty()) {
                             StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
                         } else {
                             if (frameFxPayload != cachedFxPayload) {
@@ -3479,8 +3671,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       if (st !== null && sec < st - 0.001) inWin = 0;
       if (en !== null && sec > en + 0.001) inWin = 0;
       var score = inWin * 1000 + (op > 0.001 ? 100 : 0) + op * 10 + z * 0.01 + i * 0.0001;
-      if (score > bestScore) { bestScore = score; best = { el: vv, chain: chain, styles: styles }; }
-      fallback = { el: vv, chain: chain, styles: styles };
+      if (score > bestScore) { bestScore = score; best = { el: vv, chain: chain, styles: styles, domIdx: i }; }
+      fallback = { el: vv, chain: chain, styles: styles, domIdx: i };
     }
     return best || fallback;
   }
@@ -3527,6 +3719,15 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         }
       }
       __piVideoInFlow = !outOfFlow;
+      var outPayload = __piExtractVideoStateFor(sel, sel.domIdx);
+      __piVideoFxCacheValid = true;
+      __piVideoFxCacheKey = vCacheKey;
+      __piVideoFxCachePayload = outPayload;
+      return outPayload;
+    } catch(e) { return ''; }
+  }
+  function __piExtractVideoStateFor(sel, domIdx){
+    try {
       var active = sel.el;
       var canvasW = (typeof __piRenderW === 'number' && __piRenderW > 0) ? __piRenderW : (window.innerWidth || 720);
       var canvasH = (typeof __piRenderH === 'number' && __piRenderH > 0) ? __piRenderH : (window.innerHeight || 1280);
@@ -3643,8 +3844,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         boxW = canvasW; boxH = canvasH;
       }
       var nat = null;
-      if (typeof __piVideoNatural === 'object' && __piVideoNatural && active.id && __piVideoNatural[active.id]) {
-        nat = __piVideoNatural[active.id];
+      var natKey = active.id || (typeof domIdx === 'number' ? ('video_' + domIdx) : '');
+      if (typeof __piVideoNatural === 'object' && __piVideoNatural && natKey && __piVideoNatural[natKey]) {
+        nat = __piVideoNatural[natKey];
       }
       var nw = (nat && nat[0] > 0) ? nat[0] : canvasW;
       var nh = (nat && nat[1] > 0) ? nat[1] : canvasH;
@@ -3709,13 +3911,98 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var radTok = rId ? 'I' : clipRadii.map(__piFmt5).join(',');
         outPayload = [hTok, opTok, clipTok, radTok, localShapeToken, maskToken, String(blendMode), filterStr].join('~');
       }
-      __piVideoFxCacheValid = true;
-      __piVideoFxCacheKey = vCacheKey;
-      __piVideoFxCachePayload = outPayload;
       return outPayload;
     } catch(e) { return ''; }
   }
+  function __piExtractAllVideoGpuStates(){
+    try {
+      var vids = document.getElementsByTagName('video');
+      if (!vids || vids.length === 0) return { ids: [], states: [] };
+      if (__piDomObserver) { try { drainDomMutations(__piDomObserver.takeRecords()); } catch(_){} }
+      var ids = [];
+      var states = [];
+      for (var i = 0; i < vids.length; i++) {
+        var vv = vids[i];
+        ids.push(vv.id || ('video_' + i));
+        var cur = vv, hidden = false, chain = [], styles = [];
+        while (cur && cur !== document.documentElement) {
+          if (cur.classList && cur.classList.contains('pi-hf-clip-hidden')) { hidden = true; break; }
+          var cs = window.getComputedStyle(cur);
+          if (!cs || cs.display === 'none') { hidden = true; break; }
+          if (cur !== vv && cs.visibility === 'hidden') { hidden = true; break; }
+          chain.unshift(cur);
+          styles.unshift(cs);
+          cur = cur.parentElement;
+        }
+        if (hidden) {
+          states.push('I~0~I~I~~~0~');
+        } else {
+          states.push(__piExtractVideoStateFor({ el: vv, chain: chain, styles: styles }, i));
+        }
+      }
+      return { ids: ids, states: states };
+    } catch(e) {
+      return { ids: [], states: [] };
+    }
+  }
+  function __piPresampleAllVideoStates(timesMs){
+    window.__piMultiVideoPresampleDone = 0;
+    window.__piMultiVideoPresampleResult = '';
+    if (!Array.isArray(timesMs) || timesMs.length === 0) {
+      window.__piMultiVideoPresampleResult = JSON.stringify({ ids: [], frames: [] });
+      window.__piMultiVideoPresampleDone = 1;
+      return;
+    }
+    var allIds = null;
+    var allFrames = [];
+    var idx = 0;
+    var chunkSize = 20;
+    function finish(){
+      try {
+        window.__piMultiVideoPresampleResult = JSON.stringify({ ids: allIds || [], frames: allFrames });
+      } catch(e) {
+        window.__piMultiVideoPresampleResult = '{"ids":[],"frames":[]}';
+      }
+      window.__piMultiVideoPresampleDone = 1;
+    }
+    function recordAndAdvance(){
+      var snap = __piExtractAllVideoGpuStates();
+      if (allIds === null) allIds = snap.ids;
+      allFrames.push(snap.states);
+      idx++;
+    }
+    function waitPendingThenContinue(startedAt){
+      if ((window.__piStudioSeekPending || 0) <= 0 || (Date.now() - startedAt) >= 400) {
+        recordAndAdvance();
+        setTimeout(stepChunk, 0);
+      } else {
+        setTimeout(function(){ waitPendingThenContinue(startedAt); }, 10);
+      }
+    }
+    function stepChunk(){
+      var count = 0;
+      while (idx < timesMs.length && count < chunkSize) {
+        try {
+          window.__piStudioSeek(timesMs[idx], false);
+        } catch(e) {}
+        if ((window.__piStudioSeekPending || 0) > 0) {
+          waitPendingThenContinue(Date.now());
+          return;
+        }
+        recordAndAdvance();
+        count++;
+      }
+      if (idx < timesMs.length) {
+        setTimeout(stepChunk, 0);
+      } else {
+        finish();
+      }
+    }
+    stepChunk();
+  }
   window.__piExtractVideoGpuState = __piExtractVideoGpuState;
+  window.__piExtractAllVideoGpuStates = __piExtractAllVideoGpuStates;
+  window.__piPresampleAllVideoStates = __piPresampleAllVideoStates;
   function __piAppendVideoFx(sig){
     try { var p = __piExtractVideoGpuState(); return p ? (sig + '|V:' + p) : sig; } catch(e) { return sig; }
   }
@@ -3987,6 +4274,375 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
             sanitizedHtml.substring(0, headClose) + shim + sanitizedHtml.substring(headClose)
         } else {
             "<!doctype html><html><head>$shim</head><body>$sanitizedHtml</body></html>"
+        }
+    }
+
+
+    // ----------------------------------------- Multi-Video Per-Clip DOM FX (B1) ----
+
+    /**
+     * Runs a fast pure-JS pre-sample pass on a lightweight detached software WebView (zero pixel
+     * rasterization / zero `draw(Canvas)` / zero VirtualDisplay) to collect every `<video>` tag's
+     * CSS transform, clip-path, border-radius, filter, blur, opacity, and gradient mask across
+     * the segment timeline. Returns null on failure or when no `<video>` elements are present.
+     */
+    internal fun presampleMultiVideoDomStates(
+        context: Context,
+        html: String,
+        baseDir: File?,
+        authoredWidth: Int,
+        authoredHeight: Int,
+        renderWidth: Int,
+        renderHeight: Int,
+        durationMs: Long,
+        fps: Int,
+        startOffsetMs: Long = 0L,
+        videoNaturalJson: String = "",
+        requestCwd: String? = MediaPathResolver.currentRequestCwd(),
+    ): StudioVideoDomBridge.MultiVideoDomFxTable? {
+        val safeDurMs = durationMs.coerceAtLeast(100L)
+        val safeFps = fps.coerceIn(1, 120)
+        val rawFrames = max(1, ((safeDurMs * safeFps + 500L) / 1000L).toInt())
+        val maxSamples = 3600
+        val sampleFps = if (rawFrames <= maxSamples) {
+            safeFps
+        } else {
+            ((maxSamples.toLong() * 1000L) / safeDurMs).toInt().coerceIn(1, safeFps)
+        }
+        val sampleCount = max(1, ((safeDurMs * sampleFps + 500L) / 1000L).toInt().coerceAtMost(maxSamples))
+        val timesJson = buildString(sampleCount * 6 + 2) {
+            append('[')
+            for (i in 0 until sampleCount) {
+                if (i > 0) append(',')
+                val tMs = startOffsetMs + (i.toLong() * 1000L) / sampleFps
+                append(tMs)
+            }
+            append(']')
+        }
+
+        val appContext = context.applicationContext
+        val capturedCwd = requestCwd ?: MediaPathResolver.currentRequestCwd()
+        val mainHandler = Handler(Looper.getMainLooper())
+        val callbackToken = Any()
+        val doneLatch = CountDownLatch(1)
+        val resultRef = AtomicReference<String?>(null)
+        val webViewRef = AtomicReference<WebView?>(null)
+        val finished = AtomicBoolean(false)
+
+        fun finishWith(json: String?) {
+            if (finished.compareAndSet(false, true)) {
+                resultRef.set(json)
+                doneLatch.countDown()
+            }
+        }
+
+        fun postMain(delayMs: Long = 0L, action: () -> Unit) {
+            val msg = Message.obtain(mainHandler) {
+                if (!finished.get()) action()
+            }
+            msg.obj = callbackToken
+            if (delayMs > 0L) mainHandler.sendMessageDelayed(msg, delayMs) else mainHandler.sendMessage(msg)
+        }
+
+        val strippedHtml = stripViewportMetaTags(html)
+        val preparedHtml = injectDeterministicClockShim(
+            html = strippedHtml,
+            authoredW = authoredWidth.coerceAtLeast(2),
+            authoredH = authoredHeight.coerceAtLeast(2),
+            renderW = renderWidth.coerceAtLeast(2),
+            renderH = renderHeight.coerceAtLeast(2),
+            transparentBg = true,
+            disableWillChange = true,
+            reportDirtyBand = false,
+            videoNaturalJson = videoNaturalJson,
+        )
+        val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}__pi_presample.html"
+
+        try {
+            val w = renderWidth.coerceAtLeast(2)
+            val h = renderHeight.coerceAtLeast(2)
+            val samplingStarted = AtomicBoolean(false)
+
+            fun startPresample(wv: WebView) {
+                if (!samplingStarted.compareAndSet(false, true) || finished.get()) return
+                val readyDeadline = android.os.SystemClock.uptimeMillis() + 3_000L
+
+                fun pollPresampleDone(sampleDeadline: Long) {
+                    if (finished.get()) return
+                    if (android.os.SystemClock.uptimeMillis() >= sampleDeadline) {
+                        finishWith(null)
+                        return
+                    }
+                    wv.evaluateJavascript("window.__piMultiVideoPresampleDone ? window.__piMultiVideoPresampleResult : ''") { raw ->
+                        if (finished.get()) return@evaluateJavascript
+                        val unescaped = runCatching {
+                            if (raw.isNullOrBlank() || raw == "null") null
+                            else JSONTokener(raw).nextValue() as? String
+                        }.getOrNull()
+                        if (!unescaped.isNullOrEmpty()) {
+                            finishWith(unescaped)
+                        } else {
+                            postMain(20L) { pollPresampleDone(sampleDeadline) }
+                        }
+                    }
+                }
+
+                fun kickPresample() {
+                    if (finished.get()) return
+                    val sampleDeadline = android.os.SystemClock.uptimeMillis() + 12_000L
+                    wv.evaluateJavascript(
+                        "(function(){ if (typeof window.__piPresampleAllVideoStates === 'function') { window.__piPresampleAllVideoStates($timesJson); return 1; } return 0; })()",
+                    ) { kicked ->
+                        if (finished.get()) return@evaluateJavascript
+                        if (kicked?.trim() == "1") {
+                            postMain(16L) { pollPresampleDone(sampleDeadline) }
+                        } else {
+                            finishWith(null)
+                        }
+                    }
+                }
+
+                fun waitFontsAndBuildReady() {
+                    if (finished.get()) return
+                    if (android.os.SystemClock.uptimeMillis() >= readyDeadline) {
+                        kickPresample()
+                        return
+                    }
+                    wv.evaluateJavascript(
+                        "(function(){ var ok = true; try { if (document.fonts && document.fonts.status === 'loading') ok = false; } catch(e){} try { if (window.__hf && window.__hf.buildReady && typeof window.__hf.buildReady.then === 'function' && !window.__piPresampleBuildReady) { window.__piPresampleBuildReady = -1; window.__hf.buildReady.then(function(){ window.__piPresampleBuildReady = 1; }, function(){ window.__piPresampleBuildReady = 1; }); ok = false; } else if (window.__piPresampleBuildReady === -1) { ok = false; } } catch(e){} return ok ? 1 : 0; })()",
+                    ) { rdy ->
+                        if (finished.get()) return@evaluateJavascript
+                        if (rdy?.trim() == "1") {
+                            kickPresample()
+                        } else {
+                            postMain(25L) { waitFontsAndBuildReady() }
+                        }
+                    }
+                }
+
+                waitFontsAndBuildReady()
+            }
+
+            postMain(0L) {
+                try {
+                    val wv = WebView(create160DpiContext(appContext)).apply {
+                        setBackgroundColor(Color.TRANSPARENT)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.useWideViewPort = false
+                        settings.loadWithOverviewMode = false
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        settings.textZoom = 100
+                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): WebResourceResponse? {
+                                val req = request ?: return null
+                                return WebViewLocalMediaResponder.intercept(
+                                    appContext,
+                                    req,
+                                    baseDir,
+                                    allowLocalMedia = true,
+                                    requestCwd = capturedCwd,
+                                )
+                            }
+
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                val tv = view ?: return
+                                postMain(3_000L) { startPresample(tv) }
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                val tv = view ?: return
+                                startPresample(tv)
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?,
+                            ): Boolean {
+                                if (view != null && webViewRef.compareAndSet(view, null)) {
+                                    runCatching { view.destroy() }
+                                }
+                                finishWith(null)
+                                return true
+                            }
+                        }
+                    }
+                    layoutSoftwareWebView(wv, w, h)
+                    webViewRef.set(wv)
+                    wv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
+                } catch (_: Throwable) {
+                    finishWith(null)
+                }
+            }
+
+            doneLatch.await(15, TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+            // Best-effort pre-sample: never crash rendering on pre-sample failure
+        } finally {
+            finished.set(true)
+            mainHandler.removeCallbacksAndMessages(callbackToken)
+            val cleanupLatch = CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    webViewRef.getAndSet(null)?.let { wv ->
+                        runCatching { wv.stopLoading() }
+                        runCatching { wv.onPause() }
+                        runCatching { wv.destroy() }
+                    }
+                } finally {
+                    cleanupLatch.countDown()
+                }
+            }
+            runCatching { cleanupLatch.await(1_500L, TimeUnit.MILLISECONDS) }
+        }
+
+        return StudioVideoDomBridge.parsePresampledMultiVideoTable(
+            rawJson = resultRef.get(),
+            renderHeight = renderHeight,
+            fps = sampleFps,
+            startOffsetMs = startOffsetMs,
+        )
+    }
+
+    /**
+     * Per-clip hardware OpenGL ES effect driven by a pre-sampled [StudioVideoDomBridge.MultiVideoDomFxTable].
+     * Executes inside each video clip's Media3 lane BEFORE `DefaultVideoCompositor` blends lanes
+     * together, enabling true multi-`<video>` alpha compositing (PiP, split-screen, circle-clip
+     * reveals, 3D cards over background video) with zero shared WebView locking.
+     */
+    internal class StudioPerVideoDomFxEffect(
+        private val clipId: String?,
+        private val clipIndex: Int,
+        private val clipStartMs: Long,
+        private val segmentOffsetMs: Long,
+        private val fxTable: StudioVideoDomBridge.MultiVideoDomFxTable,
+    ) : GlEffect {
+
+        override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
+            return object : BaseGlShaderProgram(useHdr, 1) {
+                private fun compileProgram(fragShader: String): GlProgram =
+                    GlProgram(VERTEX_SHADER, fragShader).apply {
+                        setBufferAttribute(
+                            "aFramePosition",
+                            GlUtil.getNormalizedCoordinateBounds(),
+                            GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                        )
+                    }
+
+                private val passthroughProgram = compileProgram(PASSTHROUGH_FRAG_SHADER)
+                private var fxProgram: GlProgram? = null
+                private var outW = 1
+                private var outH = 1
+                private var ptsCalibrated = false
+                private var ptsOffsetUs = 0L
+                private var passthroughGlChecked = false
+                private var fxGlChecked = false
+
+                private val texelFlagsBuf = FloatArray(4)
+                private val bgMetaBuf = FloatArray(4)
+                private val poly0Buf = FloatArray(4)
+                private val poly1Buf = FloatArray(4)
+                private val poly2Buf = FloatArray(4)
+                private val poly3Buf = FloatArray(4)
+
+                override fun configure(inputWidth: Int, inputHeight: Int): Size {
+                    outW = inputWidth.coerceAtLeast(1)
+                    outH = inputHeight.coerceAtLeast(1)
+                    return Size(outW, outH)
+                }
+
+                override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                    if (!ptsCalibrated) {
+                        ptsCalibrated = true
+                        if (clipStartMs > 100L && presentationTimeUs < (clipStartMs - 100L) * 1000L) {
+                            ptsOffsetUs = clipStartMs * 1000L - presentationTimeUs
+                        } else {
+                            ptsOffsetUs = 0L
+                        }
+                    }
+                    val timelineMs = segmentOffsetMs + ((presentationTimeUs + ptsOffsetUs) / 1000L).coerceAtLeast(0L)
+                    val vidState = fxTable.lookup(clipId, clipIndex, timelineMs)
+                    val vidActive = vidState.hasTransformOrClip || vidState.hasColorFilter || vidState.blurPx >= 0.25f
+
+                    try {
+                        if (!vidActive) {
+                            passthroughProgram.use()
+                            passthroughProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                            passthroughProgram.bindAttributesAndUniforms()
+                            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                            if (!passthroughGlChecked) {
+                                GlUtil.checkGlError()
+                                passthroughGlChecked = true
+                            }
+                            return
+                        }
+
+                        val prog = fxProgram ?: compileProgram(PER_VIDEO_DOM_FX_FRAG_SHADER).also { fxProgram = it }
+                        val safeW = outW.toFloat()
+                        val safeH = outH.toFloat()
+                        texelFlagsBuf[0] = 1f / safeW
+                        texelFlagsBuf[1] = 1f / safeH
+                        texelFlagsBuf[2] = if (vidState.hasTransformOrClip) 1f else 0f
+                        texelFlagsBuf[3] = if (vidState.hasColorFilter) 1f else 0f
+                        bgMetaBuf[0] = 0f
+                        bgMetaBuf[1] = 0f
+                        bgMetaBuf[2] = 0f
+                        bgMetaBuf[3] = safeW / safeH
+
+                        prog.use()
+                        prog.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                        prog.setFloatsUniform("uVideoTexelAndFlags", texelFlagsBuf)
+                        prog.setFloatsUniform("uVideoBgAndMeta", bgMetaBuf)
+                        prog.setFloatsUniform("uVideoInvRow0", vidState.invRow0)
+                        prog.setFloatsUniform("uVideoInvRow1", vidState.invRow1)
+                        prog.setFloatsUniform("uVideoInvRow2", vidState.invRow2)
+                        prog.setFloatsUniform("uVideoClipRect", vidState.clipRect)
+                        prog.setFloatsUniform("uVideoClipRadii", vidState.clipRadii)
+                        prog.setFloatsUniform("uVideoClipLocal0", vidState.clipLocal0)
+                        prog.setFloatsUniform("uVideoClipLocal1", vidState.clipLocal1)
+                        prog.setFloatsUniform("uVideoClipShape", vidState.clipShape)
+                        prog.setFloatsUniform("uVideoClipShapeRadii", vidState.clipShapeRadii)
+                        if (vidState.shapeType == StudioVideoDomBridge.SHAPE_POLYGON) {
+                            val pp = vidState.polyPts
+                            System.arraycopy(pp, 0, poly0Buf, 0, 4)
+                            System.arraycopy(pp, 4, poly1Buf, 0, 4)
+                            System.arraycopy(pp, 8, poly2Buf, 0, 4)
+                            System.arraycopy(pp, 12, poly3Buf, 0, 4)
+                            prog.setFloatsUniform("uVideoPoly0", poly0Buf)
+                            prog.setFloatsUniform("uVideoPoly1", poly1Buf)
+                            prog.setFloatsUniform("uVideoPoly2", poly2Buf)
+                            prog.setFloatsUniform("uVideoPoly3", poly3Buf)
+                        }
+                        prog.setFloatsUniform("uVideoMask0", vidState.mask0)
+                        prog.setFloatsUniform("uVideoMask1", vidState.mask1)
+                        prog.setFloatsUniform("uVideoColorRow0", vidState.colorRow0)
+                        prog.setFloatsUniform("uVideoColorRow1", vidState.colorRow1)
+                        prog.setFloatsUniform("uVideoColorRow2", vidState.colorRow2)
+                        prog.bindAttributesAndUniforms()
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                        if (!fxGlChecked) {
+                            GlUtil.checkGlError()
+                            fxGlChecked = true
+                        }
+                    } catch (err: Exception) {
+                        throw VideoFrameProcessingException("StudioPerVideoDomFxEffect draw failed: ${err.message}", err)
+                    }
+                }
+
+                override fun release() {
+                    super.release()
+                    runCatching { passthroughProgram.delete() }
+                    runCatching { fxProgram?.delete() }
+                    fxProgram = null
+                }
+            }
         }
     }
 

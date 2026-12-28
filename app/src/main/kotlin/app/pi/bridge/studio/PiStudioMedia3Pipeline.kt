@@ -502,6 +502,31 @@ internal object StudioMedia3Pipeline {
         val useMultiTrackCompositor = !container.isAudioOnly &&
             !isPassthrough &&
             (videoLanes.size > 1 || hasCustomRect)
+        val clipOriginalIndex = java.util.IdentityHashMap<StudioTimelineIr.VideoClipIr, Int>(ir.videoClips.size)
+        ir.videoClips.forEachIndexed { idx, clip -> clipOriginalIndex[clip] = idx }
+        val videoNaturalJson = buildVideoNaturalJson(ir, plan)
+        val multiVideoFxTable = if (
+            useMultiTrackCompositor &&
+            ir.assembledHtml != null &&
+            ir.videoClips.size >= 2
+        ) {
+            StudioGpuEffects.presampleMultiVideoDomStates(
+                context = context,
+                html = ir.assembledHtml,
+                baseDir = baseDir,
+                authoredWidth = ir.authoredWidth,
+                authoredHeight = ir.authoredHeight,
+                renderWidth = ir.width,
+                renderHeight = ir.height,
+                durationMs = segmentDurationMs,
+                fps = ir.fps,
+                startOffsetMs = segmentOffsetMs,
+                videoNaturalJson = videoNaturalJson,
+            )
+        } else {
+            null
+        }
+        val usePerClipDomVideoFx = multiVideoFxTable?.hasAnyFx == true
 
         // Tracks video sequence descriptors by inputId for VideoCompositorSettings (null = backmost solid canvas).
         // Media3 DefaultCompositorGlProgram draws inputIds in REVERSE order (N-1 backmost -> 0 frontmost),
@@ -515,7 +540,10 @@ internal object StudioMedia3Pipeline {
                 appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
             }
         } else if (useMultiTrackCompositor) {
-            val baseLaneNeedsCanvas = videoLanes.firstOrNull().orEmpty().any { !isFullFrameRect(it.clip.rect) }
+            val baseLaneNeedsCanvas = videoLanes.firstOrNull().orEmpty().any { entry ->
+                !isFullFrameRect(entry.clip.rect) ||
+                    (usePerClipDomVideoFx && multiVideoFxTable!!.clipHasAnyFx(entry.clip.id, clipOriginalIndex[entry.clip] ?: -1))
+            }
             multiTrackBackmostIsOpaqueLane = !baseLaneNeedsCanvas
             val fullCanvasEffect = Effects(
                 emptyList(),
@@ -551,9 +579,25 @@ internal object StudioMedia3Pipeline {
                     val effRect = entry.clip.rect ?: StudioTimelineIr.NormalizedRect()
                     val boxW = StudioStillAndPdfRenderer.roundToEvenDim((effRect.w * ir.width).roundToInt().coerceIn(16, ir.width))
                     val boxH = StudioStillAndPdfRenderer.roundToEvenDim((effRect.h * ir.height).roundToInt().coerceIn(16, ir.height))
-                    val clipEffects = listOf<Effect>(
+                    val clipEffects = ArrayList<Effect>(2)
+                    clipEffects.add(
                         Presentation.createForWidthAndHeight(boxW, boxH, Presentation.LAYOUT_SCALE_TO_FIT),
                     )
+                    val origIdx = clipOriginalIndex[entry.clip] ?: -1
+                    if (usePerClipDomVideoFx &&
+                        isFullFrameRect(entry.clip.rect) &&
+                        multiVideoFxTable!!.clipHasAnyFx(entry.clip.id, origIdx)
+                    ) {
+                        clipEffects.add(
+                            StudioGpuEffects.StudioPerVideoDomFxEffect(
+                                clipId = entry.clip.id,
+                                clipIndex = origIdx,
+                                clipStartMs = entry.startMs,
+                                segmentOffsetMs = segmentOffsetMs,
+                                fxTable = multiVideoFxTable,
+                            ),
+                        )
+                    }
                     seqBuilder.addItem(
                         buildEditedVideoClip(
                             clip = entry.clip,
@@ -772,7 +816,7 @@ internal object StudioMedia3Pipeline {
             val isStaticTier1Html = ir.hasHtmlGraphics &&
                 ir.assembledHtml != null &&
                 ir.htmlIsStaticPromotable &&
-                !StudioVideoDomBridge.hasVideoDomVisualStyling(ir.assembledHtml)
+                (!StudioVideoDomBridge.hasVideoDomVisualStyling(ir.assembledHtml) || usePerClipDomVideoFx)
             // Pure live HTML (no real footage, no pre-effects, not Tier 1 static BitmapOverlay):
             // WebViewOesCompositeEffect configures its own output size directly to (ir.width, ir.height),
             // eliminating the redundant 16x16 -> 1080p/4K blank Presentation FBO pass on every frame.
@@ -889,9 +933,10 @@ internal object StudioMedia3Pipeline {
                                 fps = ir.fps,
                                 totalFrames = estTotalFrames,
                                 bgColorArgb = ir.backgroundColorArgb,
-                                videoNaturalJson = buildVideoNaturalJson(ir, plan),
+                                videoNaturalJson = videoNaturalJson,
                                 outputWidth = if (skipPresentationForLivePureHtml) ir.width else 0,
                                 outputHeight = if (skipPresentationForLivePureHtml) ir.height else 0,
+                                applyVideoDomFx = !usePerClipDomVideoFx,
                             ),
                         )
                     }
