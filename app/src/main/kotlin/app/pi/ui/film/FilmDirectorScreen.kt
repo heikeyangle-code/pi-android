@@ -90,7 +90,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -415,7 +418,7 @@ internal fun FilmDirectorScreen(
 
         // --- Compact Real Filmstrip & Waveform Timeline ---
         val trackCount = max(state.doc?.tracks?.size ?: 1, 1)
-        val timelineHeight = (trackCount * 38 + 26).coerceIn(72, 148).dp
+        val timelineHeight = (trackCount * 38 + 30).coerceIn(80, 190).dp
         SemanticTimelineRuler(
             state = state,
             modifier = Modifier
@@ -584,6 +587,7 @@ private fun ScreeningCanvas(
     }
 
     // Build preview composition off the main thread whenever the film document changes.
+    // Keeps the old composition on screen while rebuilding (no flicker) and coalesces rapid edits.
     LaunchedEffect(state.rev, state.mediaDurationsSec, projectDir) {
         val p = plan
         val dir = projectDir
@@ -591,7 +595,7 @@ private fun ScreeningCanvas(
             compositionReady = false
             return@LaunchedEffect
         }
-        compositionReady = false
+        delay(70L)
         val comp = withContext(Dispatchers.IO) {
             runCatching {
                 app.pi.bridge.studio.StudioMedia3Pipeline.buildMultiLayerComposition(
@@ -607,11 +611,18 @@ private fun ScreeningCanvas(
         }
         if (comp != null) {
             val startMs = (currentState.playheadSec * 1000.0).toLong().coerceAtLeast(0L)
-            runCatching {
+            val ok = runCatching {
                 compositionPlayer.setComposition(comp, startMs)
                 compositionPlayer.prepare()
-                compositionReady = true
-            }
+                compositionPlayer.seekTo((currentState.playheadSec * 1000.0).toLong().coerceAtLeast(0L))
+                if (currentState.isPlaying) {
+                    runCatching { compositionPlayer.setScrubbingModeEnabled(false) }
+                    compositionPlayer.play()
+                } else {
+                    compositionPlayer.pause()
+                }
+            }.isSuccess
+            compositionReady = ok
         }
     }
 
@@ -1112,13 +1123,43 @@ private fun SemanticTimelineRuler(
 ) {
     val tracks = state.doc?.tracks.orEmpty()
     val dur = state.durationSec.coerceAtLeast(1.0)
-    val latestPlayhead by rememberUpdatedState(state.playheadSec)
-    val rulerHeight = 18.dp
+    val rulerHeight = 20.dp
     val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     var lanesSize by remember { mutableStateOf(IntSize.Zero) }
     var dragClipId by remember { mutableStateOf<String?>(null) }
     var dragMode by remember { mutableStateOf(0) } // 0 move, -1 trim start, 1 trim end, 2 scrub
     var dragAccumSec by remember { mutableStateOf(0f) }
+    var zoom by remember { mutableStateOf(1f) }
+    var viewStart by remember { mutableStateOf(0.0) }
+
+    val viewSpan = (dur / zoom).coerceAtLeast(0.5)
+    val maxStart = (dur - viewSpan).coerceAtLeast(0.0)
+    val viewStartEff = viewStart.coerceIn(0.0, maxStart)
+    if (viewStartEff != viewStart) viewStart = viewStartEff
+
+    fun centerOn(t: Double) {
+        viewStart = (t - viewSpan * 0.5).coerceIn(0.0, maxStart)
+    }
+    LaunchedEffect(zoom, dur) { centerOn(state.playheadSec) }
+    LaunchedEffect(state.playheadSec, state.isPlaying, state.isScrubbing, zoom) {
+        if (state.isScrubbing) return@LaunchedEffect
+        val t = state.playheadSec
+        if (state.isPlaying || !state.isScrubbing) {
+            if (t < viewStart || t > viewStart + viewSpan) centerOn(t)
+        }
+    }
+    fun xOf(t: Double, w: Float): Float = (((t - viewStartEff) / viewSpan) * w).toFloat()
+    fun tOf(x: Float, w: Float): Double = viewStartEff + (x / w) * viewSpan
+    val zoomSteps = listOf(1f, 1.5f, 2f, 3f, 4f, 6f, 8f)
+    fun stepZoom(inward: Boolean) {
+        val next = if (inward) {
+            zoomSteps.firstOrNull { it > zoom + 0.01f } ?: zoomSteps.last()
+        } else {
+            zoomSteps.lastOrNull { it < zoom - 0.01f } ?: zoomSteps.first()
+        }
+        zoom = next
+    }
 
     Column(
         modifier = modifier
@@ -1127,49 +1168,68 @@ private fun SemanticTimelineRuler(
             .border(0.5.dp, StudioColors.Hairline, RoundedCornerShape(12.dp))
             .padding(horizontal = 8.dp, vertical = 5.dp),
     ) {
-        // Time ruler ticks row.
+        // Time ruler with ticks + zoom controls.
         Box(modifier = Modifier.fillMaxWidth().height(rulerHeight)) {
-            val ticks = remember(dur) {
-                val step = when {
-                    dur <= 8.0 -> 1.0
-                    dur <= 20.0 -> 2.0
-                    dur <= 60.0 -> 5.0
-                    else -> 10.0
-                }
-                val out = ArrayList<Double>()
-                var t = 0.0
-                while (t <= dur + 0.01) {
-                    out.add(t)
-                    t += step
-                }
-                out
-            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
-                for (t in ticks) {
-                    val x = ((t / dur) * w).toFloat().coerceIn(0f, w)
-                    drawLine(
-                        color = StudioColors.HairlineStrong,
-                        start = Offset(x, size.height - 6f),
-                        end = Offset(x, size.height),
-                        strokeWidth = 1f,
-                    )
+                val rawStep = viewSpan / 6.0
+                val step = listOf(0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0)
+                    .firstOrNull { it >= rawStep } ?: 300.0
+                var t = kotlin.math.floor(viewStartEff / step) * step
+                while (t <= viewStartEff + viewSpan + 1e-6) {
+                    val x = xOf(t, w)
+                    if (x >= -1f && x <= w + 1f) {
+                        drawLine(
+                            color = StudioColors.HairlineStrong,
+                            start = Offset(x, size.height - 5f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 1f,
+                        )
+                        if (x >= 0f && x <= w - 30f) {
+                            drawText(
+                                textMeasurer = textMeasurer,
+                                text = FilmCaptions.formatTimecode(t),
+                                topLeft = Offset(x + 2f, 0f),
+                                style = TextStyle(color = StudioColors.Muted, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace),
+                            )
+                        }
+                    }
+                    t += step
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("0:00", color = StudioColors.Muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                Text(FilmCaptions.formatTimecode(dur * 0.5), color = StudioColors.Muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                Text(FilmCaptions.formatTimecode(dur), color = StudioColors.Muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                for ((label, inward) in listOf("−" to false, "${if (zoom == zoom.toInt().toFloat()) zoom.toInt() else "%.1f".format(zoom)}x" to true, "+" to true)) {
+                    if (label.endsWith("x")) {
+                        Text(label, color = StudioColors.Muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(StudioColors.CardElevated)
+                                .clickable {
+                                    if (inward) stepZoom(true) else stepZoom(false)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, color = StudioColors.Text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
 
-        // Lanes with real filmstrip thumbnails, waveforms & playhead overlay.
+        // Lanes with filmstrip thumbnails, waveforms, drag ghost & playhead overlay.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .onSizeChanged { lanesSize = it }
-                .pointerInput(tracks, dur, lanesSize) {
+                .pointerInput(tracks, dur, lanesSize, state.mediaDurationsSec) {
                     val w = lanesSize.width.toFloat().coerceAtLeast(1f)
                     val h = lanesSize.height.toFloat().coerceAtLeast(1f)
                     val count = max(tracks.size, 1)
@@ -1178,15 +1238,16 @@ private fun SemanticTimelineRuler(
                     detectTapGestures { pos ->
                         val ti = (pos.y / (laneH + gapPx)).toInt().coerceIn(0, max(tracks.size - 1, 0))
                         val track = tracks.getOrNull(ti)
+                        val tSec = tOf(pos.x, w)
                         if (track == null) {
-                            FilmEditorSessionHolder.seekTo((pos.x / w) * dur, dragging = false)
+                            FilmEditorSessionHolder.seekTo(tSec.coerceAtLeast(0.0), dragging = false)
                             return@detectTapGestures
                         }
-                        val tSec = (pos.x / w) * dur
                         val hit = track.clips.firstOrNull { c ->
                             val s = c.atSec
                             val e = s + state.clipDurationSec(c)
-                            tSec >= s - 0.05 && tSec <= e + 0.05
+                            tSec >= s - 0.05 * (dur / viewSpan).coerceAtLeast(1.0) &&
+                                tSec <= e + 0.05 * (dur / viewSpan).coerceAtLeast(1.0)
                         }
                         if (hit != null) {
                             FilmEditorSessionHolder.selectClip(hit.id, track.index)
@@ -1195,27 +1256,27 @@ private fun SemanticTimelineRuler(
                         }
                     }
                 }
-                .pointerInput(tracks, dur, lanesSize) {
+                .pointerInput(tracks, dur, lanesSize, zoom, viewStartEff, state.mediaDurationsSec) {
                     val w = lanesSize.width.toFloat().coerceAtLeast(1f)
                     val h = lanesSize.height.toFloat().coerceAtLeast(1f)
                     val count = max(tracks.size, 1)
                     val gapPx = with(density) { 4.dp.toPx() }
                     val laneH = ((h - gapPx * (count - 1)) / count).coerceAtLeast(18f)
-                    val edgePx = with(density) { 14.dp.toPx() }
+                    val edgePx = with(density) { 16.dp.toPx() }
                     detectDragGestures(
                         onDragStart = { pos ->
                             dragAccumSec = 0f
                             val ti = (pos.y / (laneH + gapPx)).toInt().coerceIn(0, max(tracks.size - 1, 0))
                             val track = tracks.getOrNull(ti)
-                            val tSec = (pos.x / w) * dur
+                            val tSec = tOf(pos.x, w)
                             val hit = track?.clips?.firstOrNull { c ->
                                 val s = c.atSec
                                 val e = s + state.clipDurationSec(c)
-                                tSec >= s - 0.05 && tSec <= e + 0.05
+                                tSec >= s && tSec <= e
                             }
                             if (hit != null && track != null) {
-                                val sPx = (hit.atSec / dur * w).toFloat()
-                                val ePx = ((hit.atSec + state.clipDurationSec(hit)) / dur * w).toFloat()
+                                val sPx = xOf(hit.atSec, w)
+                                val ePx = xOf(hit.atSec + state.clipDurationSec(hit), w)
                                 dragClipId = hit.id
                                 dragMode = when {
                                     pos.x - sPx <= edgePx -> -1
@@ -1232,10 +1293,10 @@ private fun SemanticTimelineRuler(
                         onDrag = { change, dragAmount ->
                             change.consume()
                             if (dragMode == 2) {
-                                val tSec = (change.position.x / w) * dur
+                                val tSec = tOf(change.position.x, w)
                                 FilmEditorSessionHolder.seekTo(tSec.coerceAtLeast(0.0), dragging = true)
                             } else if (dragClipId != null) {
-                                dragAccumSec += ((dragAmount.x / w) * dur).toFloat()
+                                dragAccumSec += ((dragAmount.x / w) * viewSpan).toFloat()
                             }
                         },
                         onDragEnd = {
@@ -1308,9 +1369,12 @@ private fun SemanticTimelineRuler(
                     )
                     for (clip in track.clips) {
                         val filmDur = state.clipDurationSec(clip)
-                        val x0 = ((clip.atSec / dur) * w).toFloat().coerceIn(0f, w)
-                        val x1 = (((clip.atSec + filmDur) / dur) * w).toFloat().coerceIn(x0 + 10f, w)
-                        val clipW = (x1 - x0).coerceAtLeast(10f)
+                        val x0 = xOf(clip.atSec, w)
+                        val x1 = xOf(clip.atSec + filmDur, w)
+                        if (x1 < -4f || x0 > w + 4f) continue
+                        val drawX0 = x0.coerceAtLeast(-40f)
+                        val drawX1 = x1.coerceAtMost(w + 40f)
+                        val clipW = (drawX1 - drawX0).coerceAtLeast(10f)
                         val baseColor = when (clip.kind) {
                             FilmClipKind.VIDEO -> StudioColors.VideoTrack
                             FilmClipKind.PAGE -> StudioColors.PageTrack
@@ -1320,18 +1384,18 @@ private fun SemanticTimelineRuler(
                         val alpha = if (clip.disabled || track.hidden) 0.25f else if (clip.id == state.selectedClipId) 0.90f else 0.62f
                         drawRoundRect(
                             color = baseColor.copy(alpha = alpha),
-                            topLeft = Offset(x0, top + 1f),
+                            topLeft = Offset(drawX0, top + 1f),
                             size = Size(clipW, laneH - 2f),
                             cornerRadius = CornerRadius(6f, 6f),
                         )
 
-                        // Filmstrip thumbnails inside VIDEO clips!
+                        // Filmstrip thumbnails inside VIDEO clips.
                         val thumbs = state.clipThumbnails[clip.id]
                         if (thumbs != null && thumbs.isNotEmpty() && clipW > 28f) {
                             val tileW = (clipW / thumbs.size).roundToInt().coerceAtLeast(4)
                             val dstH = (laneH - 2f).roundToInt().coerceAtLeast(4)
                             thumbs.forEachIndexed { idx, bmp ->
-                                val dx = (x0 + idx * (clipW / thumbs.size)).roundToInt()
+                                val dx = (drawX0 + idx * (clipW / thumbs.size)).roundToInt()
                                 drawImage(
                                     image = bmp.asImageBitmap(),
                                     dstOffset = IntOffset(dx, (top + 1f).roundToInt()),
@@ -1350,7 +1414,7 @@ private fun SemanticTimelineRuler(
                             for (bi in 0 until barCount) {
                                 val srcIdx = ((bi.toFloat() / barCount) * peaks.size).toInt().coerceIn(0, peaks.lastIndex)
                                 val amp = peaks[srcIdx] * (laneH * 0.34f)
-                                val bx = x0 + bi * barStep + barStep * 0.5f
+                                val bx = drawX0 + bi * barStep + barStep * 0.5f
                                 drawLine(
                                     color = Color.White.copy(alpha = 0.52f),
                                     start = Offset(bx, midY - amp),
@@ -1363,12 +1427,88 @@ private fun SemanticTimelineRuler(
                         if (clip.id == state.selectedClipId) {
                             drawRoundRect(
                                 color = Color.White,
-                                topLeft = Offset(x0, top + 1f),
+                                topLeft = Offset(drawX0, top + 1f),
                                 size = Size(clipW, laneH - 2f),
                                 cornerRadius = CornerRadius(6f, 6f),
                                 style = Stroke(width = 2.5f),
                             )
+                            // Visible trim handles on both edges.
+                            if (clipW > 18f) {
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    topLeft = Offset(drawX0 + 2f, top + laneH * 0.28f),
+                                    size = Size(3f, laneH * 0.44f),
+                                    cornerRadius = CornerRadius(1.5f, 1.5f),
+                                )
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    topLeft = Offset(drawX0 + clipW - 5f, top + laneH * 0.28f),
+                                    size = Size(3f, laneH * 0.44f),
+                                    cornerRadius = CornerRadius(1.5f, 1.5f),
+                                )
+                            }
                         }
+                    }
+                }
+
+                // Live drag ghost + time tooltip while dragging a clip.
+                val dragId = dragClipId
+                val deltaSec = dragAccumSec.toDouble()
+                if (dragId != null && dragMode != 2 && abs(dragAccumSec) > 0.001f) {
+                    var gTrackIdx = -1
+                    var gClip: FilmClip? = null
+                    for ((ti, tr) in tracks.withIndex()) {
+                        val c = tr.clips.firstOrNull { it.id == dragId }
+                        if (c != null) { gTrackIdx = ti; gClip = c; break }
+                    }
+                    if (gClip != null && gTrackIdx >= 0) {
+                        val baseDur = state.clipDurationSec(gClip)
+                        val ghostAt: Double
+                        val ghostDur: Double
+                        when (dragMode) {
+                            -1 -> {
+                                ghostAt = (gClip.atSec + deltaSec).coerceAtLeast(0.0)
+                                ghostDur = (baseDur - deltaSec).coerceAtLeast(0.05)
+                            }
+                            1 -> {
+                                ghostAt = gClip.atSec
+                                ghostDur = (baseDur + deltaSec).coerceAtLeast(0.05)
+                            }
+                            else -> {
+                                ghostAt = (gClip.atSec + deltaSec).coerceAtLeast(0.0)
+                                ghostDur = baseDur
+                            }
+                        }
+                        val gx0 = xOf(ghostAt, w)
+                        val gx1 = xOf(ghostAt + ghostDur, w)
+                        val gTop = gTrackIdx * (laneH + gapPx)
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.18f),
+                            topLeft = Offset(gx0, gTop + 1f),
+                            size = Size((gx1 - gx0).coerceAtLeast(6f), laneH - 2f),
+                            cornerRadius = CornerRadius(6f, 6f),
+                        )
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(gx0, gTop + 1f),
+                            size = Size((gx1 - gx0).coerceAtLeast(6f), laneH - 2f),
+                            cornerRadius = CornerRadius(6f, 6f),
+                            style = Stroke(width = 2f),
+                        )
+                        val label = FilmCaptions.formatTimecode(ghostAt)
+                        val labelX = gx0.coerceIn(2f, (w - 64f).coerceAtLeast(2f))
+                        drawRoundRect(
+                            color = Color(0xE6000000),
+                            topLeft = Offset(labelX - 2f, 0f),
+                            size = Size(52f, 13f),
+                            cornerRadius = CornerRadius(3f, 3f),
+                        )
+                        drawText(
+                            textMeasurer = textMeasurer,
+                            text = label,
+                            topLeft = Offset(labelX + 1f, 0.5f),
+                            style = TextStyle(color = Color.White, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace),
+                        )
                     }
                 }
 
@@ -1376,24 +1516,31 @@ private fun SemanticTimelineRuler(
                 val rStart = state.rangeStartSec
                 val rEnd = state.rangeEndSec
                 if (rStart != null && rEnd != null && rEnd > rStart) {
-                    val rx0 = ((rStart / dur) * w).toFloat().coerceIn(0f, w)
-                    val rx1 = ((rEnd / dur) * w).toFloat().coerceIn(rx0 + 2f, w)
-                    drawRect(
-                        color = StudioColors.Highlight.copy(alpha = if (state.abLoopEnabled) 0.22f else 0.12f),
-                        topLeft = Offset(rx0, 0f),
-                        size = Size(rx1 - rx0, h),
-                    )
+                    val rx0 = xOf(rStart, w).coerceIn(0f, w)
+                    val rx1 = xOf(rEnd, w).coerceIn(rx0 + 2f, w)
+                    if (rx1 > 0f && rx0 < w) {
+                        drawRect(
+                            color = StudioColors.Highlight.copy(alpha = if (state.abLoopEnabled) 0.22f else 0.12f),
+                            topLeft = Offset(rx0, 0f),
+                            size = Size(rx1 - rx0, h),
+                        )
+                    }
                 }
 
                 for (m in state.markers) {
-                    val mx = ((m.t / dur) * w).toFloat().coerceIn(2f, w - 2f)
-                    drawCircle(color = StudioColors.Warn, radius = 4f, center = Offset(mx, 4f))
-                    drawLine(color = StudioColors.Warn.copy(alpha = 0.6f), start = Offset(mx, 4f), end = Offset(mx, h), strokeWidth = 1.5f)
+                    val mx = xOf(m.t, w)
+                    if (mx < -6f || mx > w + 6f) continue
+                    val mxClamped = mx.coerceIn(2f, w - 2f)
+                    drawCircle(color = StudioColors.Warn, radius = 4f, center = Offset(mxClamped, 4f))
+                    drawLine(color = StudioColors.Warn.copy(alpha = 0.6f), start = Offset(mxClamped, 4f), end = Offset(mxClamped, h), strokeWidth = 1.5f)
                 }
 
-                val px = ((state.playheadSec / dur) * w).toFloat().coerceIn(0f, w)
-                drawLine(color = Color.White, start = Offset(px, 0f), end = Offset(px, h), strokeWidth = 2.5f)
-                drawCircle(color = Color.White, radius = 4.5f, center = Offset(px, 0f))
+                val px = xOf(state.playheadSec, w)
+                if (px >= -2f && px <= w + 2f) {
+                    val pc = px.coerceIn(0f, w)
+                    drawLine(color = Color.White, start = Offset(pc, 0f), end = Offset(pc, h), strokeWidth = 2.5f)
+                    drawCircle(color = Color.White, radius = 4.5f, center = Offset(pc, 0f))
+                }
             }
         }
     }
@@ -1696,6 +1843,10 @@ private fun TrackCard(
                         ChipToggle(if (clip.disabled) tr("启用", "Enable") else tr("禁用", "Disable"), clip.disabled) {
                             onToggleClipDisabled(clip)
                         }
+                        val clipLocked = clip.overrides.firstOrNull { it.isClipLevel }?.lock == true
+                        ChipToggle(if (clipLocked) tr("已锁", "Locked") else tr("锁片段", "Lock"), clipLocked) {
+                            FilmEditorSessionHolder.toggleSelectedClipLock()
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
@@ -1819,12 +1970,16 @@ private fun ColorPanel(state: FilmEditorUiState) {
 
     fun preview() = FilmEditorSessionHolder.setLiveGradeOverride(currentGrade())
     fun commit() {
-        FilmEditorSessionHolder.setLiveGradeOverride(null)
         FilmEditorSessionHolder.applyColorGradeToSelected(currentGrade())
     }
 
     DisposableEffect(clip.id) {
         onDispose { FilmEditorSessionHolder.setLiveGradeOverride(null) }
+    }
+
+    // Once the edit lands (rev changes) or fails (override cleared by holder), drop the live preview override.
+    LaunchedEffect(state.rev) {
+        if (state.liveGradeOverride != null) FilmEditorSessionHolder.setLiveGradeOverride(null)
     }
 
     LazyColumn(
@@ -2052,7 +2207,7 @@ private fun CaptionsPanel(state: FilmEditorUiState) {
 
 @Composable
 private fun HistoryPanel(state: FilmEditorUiState) {
-    if (state.history.isEmpty()) {
+    if (state.history.isEmpty() && state.markers.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(tr("尚无版本快照", "No snapshots yet"), color = StudioColors.Muted, fontSize = 12.sp)
         }
@@ -2063,6 +2218,60 @@ private fun HistoryPanel(state: FilmEditorUiState) {
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (state.markers.isNotEmpty()) {
+            item {
+                Text(
+                    text = tr("图钉标记", "Markers"),
+                    color = StudioColors.Muted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            items(state.markers.sortedBy { it.t }, key = { "marker_${it.id}" }) { m ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(StudioColors.Card)
+                        .clickable { FilmEditorSessionHolder.seekTo(m.t, dragging = false) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = FilmCaptions.formatTimecode(m.t),
+                        color = StudioColors.Warn,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        text = m.name ?: m.id,
+                        color = StudioColors.Text,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(
+                        onClick = { FilmEditorSessionHolder.removeMarker(m.id) },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        PiIcon(PiIcons.Delete, size = PiIconSize.Inline, tint = StudioColors.Danger, contentDescription = tr("删除标记", "Delete marker"))
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(4.dp)) }
+        }
+        if (state.history.isNotEmpty()) {
+            item {
+                Text(
+                    text = tr("版本快照（恢复即回到当时）", "Snapshots (restore returns to that state)"),
+                    color = StudioColors.Muted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
         items(state.history, key = { it.id }) { entry ->
             Row(
                 modifier = Modifier

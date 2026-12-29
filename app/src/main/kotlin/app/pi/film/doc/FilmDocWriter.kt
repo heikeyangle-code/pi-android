@@ -200,7 +200,7 @@ object FilmDocWriter {
                             for ((k, v) in ov.style) put(k, v)
                         })
                     }
-                    ov.lock?.let { put("lock", it) }
+                    if (ov.lock == true) put("lock", true)
                     ov.text?.let { put("text", it) }
                     ov.runsJson?.let { raw -> runCatching { put("runs", json.parseToJsonElement(raw)) } }
                     ov.splitJson?.let { raw -> runCatching { put("split", json.parseToJsonElement(raw)) } }

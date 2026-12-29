@@ -231,22 +231,28 @@ object FilmOpEngine {
         fun checkClipMutable(clipId: String, property: String?, opName: String): FilmOpError? {
             val trackIdx = workingTracks.indexOfFirst { t -> t.clips.any { it.id == clipId } }
             if (trackIdx >= 0 && workingTracks[trackIdx].locked) {
+                // SPEC §1: a locked track is the person's — an editor keeps it from being changed
+                // until the person unlocks it (SetTrackFlags by USER).
                 return FilmOpError("TRACK_LOCKED", "Track $trackIdx is locked by the user.", opName, clipId)
             }
-            val clip = workingTracks.getOrNull(trackIdx)?.clips?.firstOrNull { it.id == clipId }
-            if (clip != null && clip.overrides.any { it.isClipLevel && it.lock == true }) {
-                return FilmOpError("CLIP_LOCKED", "Clip '$clipId' is locked by override.lock.", opName, clipId)
-            }
-            val lockedMatch = workingAi.humanLocks.firstOrNull { lock ->
-                lock.clipId == clipId && (lock.property == "*" || property == null || lock.property == property)
-            }
-            if (lockedMatch != null) {
-                return FilmOpError(
-                    "HUMAN_LOCKED",
-                    "Clip '$clipId' property '${lockedMatch.property}' is locked (${lockedMatch.reason ?: "user edit"}).",
-                    opName,
-                    clipId,
-                )
+            // Clip-level override.lock and ai.json humanLocks protect against agents; the person
+            // themselves can always edit or clear their own locks (no deadlock).
+            if (actor != FilmOpActor.USER) {
+                val clip = workingTracks.getOrNull(trackIdx)?.clips?.firstOrNull { it.id == clipId }
+                if (clip != null && clip.overrides.any { it.isClipLevel && it.lock == true }) {
+                    return FilmOpError("CLIP_LOCKED", "Clip '$clipId' is locked by override.lock.", opName, clipId)
+                }
+                val lockedMatch = workingAi.humanLocks.firstOrNull { lock ->
+                    lock.clipId == clipId && (lock.property == "*" || property == null || lock.property == property)
+                }
+                if (lockedMatch != null) {
+                    return FilmOpError(
+                        "HUMAN_LOCKED",
+                        "Clip '$clipId' property '${lockedMatch.property}' is locked (${lockedMatch.reason ?: "user edit"}).",
+                        opName,
+                        clipId,
+                    )
+                }
             }
             return null
         }
@@ -300,9 +306,14 @@ object FilmOpEngine {
         }
 
         fun mergeClipLevelOverride(existing: FilmOverride?, incoming: FilmOverride): FilmOverride {
-            if (existing == null) return incoming
+            // Upstream SPEC: override `lock` is `true` or absent; `false` clears it.
+            if (existing == null) return if (incoming.lock == false) incoming.copy(lock = null) else incoming
             return existing.copy(
-                lock = incoming.lock ?: existing.lock,
+                lock = when {
+                    incoming.lock == false -> null
+                    incoming.lock != null -> incoming.lock
+                    else -> existing.lock
+                },
                 fade = incoming.fade ?: existing.fade,
                 volumeKeys = incoming.volumeKeys ?: existing.volumeKeys,
                 audio = mergeAudioOverride(existing.audio, incoming.audio),

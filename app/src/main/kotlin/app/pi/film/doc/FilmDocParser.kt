@@ -747,6 +747,9 @@ object FilmDocParser {
             val sY = sPair?.second
             val r = obj["r"]?.asDoubleOrNull()
             val lock = obj["lock"]?.asBooleanOrNull()
+            if (obj.containsKey("lock") && lock != true) {
+                issues.add(FilmIssue(FilmIssueSeverity.ERROR, "invalid-override-lock", "override lock is true, or not written.", line, col))
+            }
             val text = obj["text"]?.asStringOrNull()
             val styleMap = LinkedHashMap<String, String>()
             (obj["style"] as? JsonObject)?.forEach { (k, v) ->

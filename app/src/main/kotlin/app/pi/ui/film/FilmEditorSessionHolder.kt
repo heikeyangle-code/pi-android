@@ -660,7 +660,7 @@ object FilmEditorSessionHolder {
                         val ai = FilmSidecarStore.loadAiState(dir)
                         val ops = compute(baseDoc, markers, ai)
                         if (ops.isEmpty()) {
-                            Triple<app.pi.film.doc.FilmApplyResult?, List<FilmHistoryEntry>, app.pi.film.render.FilmRenderPlan?>(null, st.history, null)
+                            ApplyOutcome(null, st.history, null, loadAllCues(dir, baseDoc))
                         } else {
                             val res = FilmOpEngine.applyBatch(
                                 doc = baseDoc,
@@ -686,9 +686,9 @@ object FilmEditorSessionHolder {
                                 val hist = FilmHistoryStore(dir).list()
                                 val durations = _state.value.mediaDurationsSec
                                 val plan = FilmCompiler.compile(res.doc, mediaDurationsSec = durations)
-                                Triple(res, hist, plan)
+                                ApplyOutcome(res, hist, plan, loadAllCues(dir, res.doc))
                             } else {
-                                Triple(res, st.history, null)
+                                ApplyOutcome(res, st.history, null, st.cues)
                             }
                         }
                     }
@@ -698,13 +698,15 @@ object FilmEditorSessionHolder {
                 _state.update { it.copy(errorMessage = "编辑失败：${err.message ?: err.javaClass.simpleName}") }
                 return@launch
             }
-            val res = outcome.first ?: return@launch
-            val hist = outcome.second
-            val plan = outcome.third
+            val res = outcome.res ?: return@launch
+            val hist = outcome.history
+            val plan = outcome.plan
             if (res.ok && plan != null) {
                 val issues = res.doc.issues
                     .filter { it.severity == app.pi.film.doc.FilmIssueSeverity.ERROR }
                     .map { i -> "L${i.line ?: 0}:${i.column ?: 0} ${i.message}" }
+                val prevCount = st.doc?.allClips()?.size ?: 0
+                val addedClips = res.doc.allClips().size > prevCount
                 _state.update {
                     it.copy(
                         doc = res.doc,
@@ -712,6 +714,7 @@ object FilmEditorSessionHolder {
                         durationSec = plan.totalDurationSec,
                         markers = res.markers,
                         history = hist,
+                        cues = outcome.cues,
                         docIssues = issues,
                         executionTierLabel = plan.tier.name.substringBefore('_'),
                         requiredWebViewLayers = plan.requiredWebViewLayers,
@@ -720,9 +723,18 @@ object FilmEditorSessionHolder {
                         errorMessage = null,
                     )
                 }
+                if (addedClips) {
+                    refreshWaveforms(dirPath, res.doc)
+                    refreshClipThumbnails(dirPath, res.doc)
+                }
                 requestSettledFrame(_state.value.playheadSec, immediate = true)
             } else {
-                _state.update { it.copy(errorMessage = res.error?.message ?: "Edit failed") }
+                _state.update {
+                    it.copy(
+                        errorMessage = res.error?.message ?: "Edit failed",
+                        liveGradeOverride = null,
+                    )
+                }
             }
         }
     }
@@ -804,8 +816,35 @@ object FilmEditorSessionHolder {
     }
 
     fun splitSelectedAtPlayhead() {
-        val clipId = _state.value.selectedClipId ?: return
-        applyUserOp(FilmOp.SplitClip(clipId, _state.value.playheadSec), "Split clip")
+        val st = _state.value
+        val clip = st.selectedClip
+        if (clip == null) {
+            _state.update { it.copy(errorMessage = "先选中一个片段再分割") }
+            return
+        }
+        val t = st.playheadSec
+        val dur = st.clipDurationSec(clip)
+        if (t <= clip.atSec + 0.05 || t >= clip.atSec + dur - 0.05) {
+            _state.update { it.copy(errorMessage = "播放头不在所选片段内（${clip.id}）") }
+            return
+        }
+        applyUserOp(FilmOp.SplitClip(clip.id, t), "Split clip")
+    }
+
+    fun toggleSelectedClipLock() {
+        val clip = _state.value.selectedClip ?: return
+        val locked = clip.overrides.firstOrNull { it.isClipLevel }?.lock == true
+        applyUserOp(
+            FilmOp.SetOverride(
+                clipId = clip.id,
+                override = app.pi.film.doc.FilmOverride(lock = !locked),
+            ),
+            if (locked) "Unlock clip" else "Lock clip",
+        )
+    }
+
+    fun removeMarker(id: String) {
+        applyUserOp(FilmOp.RemoveMarker(id), "Remove marker")
     }
 
     fun applyColorGradeToSelected(grade: FilmColorGrade) {
@@ -1404,6 +1443,13 @@ object FilmEditorSessionHolder {
         }
         return out
     }
+
+    private data class ApplyOutcome(
+        val res: app.pi.film.doc.FilmApplyResult?,
+        val history: List<FilmHistoryEntry>,
+        val plan: app.pi.film.render.FilmRenderPlan?,
+        val cues: List<CaptionCue>,
+    )
 
     private data class LoadedProject(
         val doc: FilmDoc,

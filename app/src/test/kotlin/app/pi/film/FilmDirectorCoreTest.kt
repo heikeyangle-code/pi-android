@@ -569,4 +569,68 @@ class FilmDirectorCoreTest {
         assertTrue(finish.flipX)
         assertFalse(finish.flipY)
     }
+
+    @Test
+    fun userCanUnlockClipLockWhileAgentIsBlocked() {
+        val html = """
+            <!doctype html><html><head><meta name="viewport" content="width=100, height=100"></head><body>
+            <section><video id="v" src="a.mp4#t=0,2" at="0" overrides='[{"lock":true}]'></video></section>
+            </body></html>
+        """.trimIndent()
+        val doc = FilmDocParser.parse(html)
+        assertFalse(doc.hasErrors)
+        val agentMove = FilmOpEngine.applyBatch(doc, listOf(FilmOp.MoveClip("v", 1.0)), actor = FilmOpActor.AGENT)
+        assertFalse(agentMove.ok)
+        assertEquals("CLIP_LOCKED", agentMove.error?.code)
+
+        val unlock = FilmOpEngine.applyBatch(
+            doc,
+            listOf(FilmOp.SetOverride("v", FilmOverride(lock = false))),
+            actor = FilmOpActor.USER,
+        )
+        assertTrue(unlock.ok)
+        val lockedAfter = unlock.doc.findClip("v")!!.second.overrides.any { it.isClipLevel && it.lock == true }
+        assertFalse(lockedAfter)
+        assertFalse(unlock.doc.rawHtml.contains("\"lock\":false"))
+        val agentAfter = FilmOpEngine.applyBatch(unlock.doc, listOf(FilmOp.MoveClip("v", 1.0)), actor = FilmOpActor.AGENT)
+        assertTrue(agentAfter.ok)
+    }
+
+    @Test
+    fun userCanEditHumanLockedClipWhileAgentIsBlocked() {
+        val html = """
+            <!doctype html><html><head><meta name="viewport" content="width=100, height=100"></head><body>
+            <section><video id="v" src="a.mp4#t=0,2" at="0"></video></section>
+            </body></html>
+        """.trimIndent()
+        val doc = FilmDocParser.parse(html)
+        val ai = app.pi.film.doc.FilmAiState(humanLocks = listOf(FilmHumanLock("v", "style", "user pinned", null, 1L)))
+        val agentRes = FilmOpEngine.applyBatch(
+            doc,
+            listOf(FilmOp.UpdateClipAttrs("v", style = "left:0px")),
+            actor = FilmOpActor.AGENT,
+            aiState = ai,
+        )
+        assertFalse(agentRes.ok)
+        assertEquals("HUMAN_LOCKED", agentRes.error?.code)
+        val userRes = FilmOpEngine.applyBatch(
+            doc,
+            listOf(FilmOp.UpdateClipAttrs("v", style = "left:0px")),
+            actor = FilmOpActor.USER,
+            aiState = ai,
+        )
+        assertTrue(userRes.ok)
+    }
+
+    @Test
+    fun overrideLockMustBeTrueOrAbsent() {
+        val html = """
+            <!doctype html><html><head><meta name="viewport" content="width=100, height=100"></head><body>
+            <section><iframe id="p" src="p.html#t=0,2" at="0" overrides='[{"at":"h1","lock":false}]'></iframe></section>
+            </body></html>
+        """.trimIndent()
+        val doc = FilmDocParser.parse(html)
+        assertTrue(doc.hasErrors)
+        assertTrue(doc.issues.any { it.code == "invalid-override-lock" })
+    }
 }
