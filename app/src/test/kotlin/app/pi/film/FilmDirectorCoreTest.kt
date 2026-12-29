@@ -1,0 +1,290 @@
+package app.pi.film
+
+import app.pi.film.audio.FilmAudioPlan
+import app.pi.film.audio.FilmCaptions
+import app.pi.film.audio.SoundRole
+import app.pi.film.audio.SpeedCurveMath
+import app.pi.film.color.CubeLutParser
+import app.pi.film.color.FilmColorGrade
+import app.pi.film.doc.FilmClip
+import app.pi.film.doc.FilmClipKind
+import app.pi.film.doc.FilmDiff
+import app.pi.film.doc.FilmDocParser
+import app.pi.film.doc.FilmDocWriter
+import app.pi.film.doc.FilmHistoryStore
+import app.pi.film.doc.FilmHumanLock
+import app.pi.film.doc.FilmMerge3
+import app.pi.film.doc.FilmOp
+import app.pi.film.doc.FilmOpActor
+import app.pi.film.doc.FilmOpEngine
+import app.pi.film.doc.FilmOverride
+import app.pi.film.doc.FilmRef
+import app.pi.film.doc.MediaFragment
+import app.pi.film.doc.SpeedPoint
+import app.pi.film.export.FilmExporters
+import app.pi.film.render.FilmCompiler
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.abs
+
+class FilmDirectorCoreTest {
+
+    private val sampleFilm = """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=1080, height=1920">
+        <style>
+          .card { border-radius: 24px; }
+        </style>
+        </head>
+        <body>
+        <!-- keep this comment -->
+        <section id="titles" locked>
+          <iframe id="title" src="scenes/title.html#t=0,4" at="0"
+                  overrides='[{"at":"h1","text":"Aura &amp; Pods","style":{"color":"#7fd4ff"},"t":[0,-40]}]'
+                  data-ai-anchor="hook"></iframe>
+        </section>
+        <section id="footage">
+          <video id="open" src="assets/a.mp4#t=2,8" at="0" speed="2" class="card"
+                 style="left: 0px; top: 0px; width: 1080px; height: 1920px; --of-cutout: 1"
+                 overrides='[{"fade":[0.5,0.25]}]'></video>
+        </section>
+        <section id="music">
+          <audio id="bed" src="assets/music/bed.mp3#t=0,10" volume="0.6" data-sound-role="music"></audio>
+        </section>
+        <section id="subs">
+          <track kind="captions" src="captions/zh.vtt" srclang="zh" label="中文">
+        </section>
+        </body>
+        </html>
+    """.trimIndent()
+
+    @Test
+    fun parseAndRoundTripPreservesCommentsAndUnknownOfProps() {
+        val doc = FilmDocParser.parse(sampleFilm)
+        assertFalse("Unexpected errors: ${doc.issues}", doc.hasErrors)
+        assertEquals(1080, doc.stage.width)
+        assertEquals(1920, doc.stage.height)
+        assertEquals(4, doc.tracks.size)
+        assertTrue(doc.tracks[0].locked)
+        assertTrue(doc.tracks[3].isCaptionTrack)
+
+        val title = doc.findClip("title")!!.second
+        assertEquals("Aura & Pods", title.overrides.first().text)
+        assertEquals("hook", title.attrs["data-ai-anchor"])
+
+        val open = doc.findClip("open")!!.second
+        assertEquals(2.0, open.fragment.startSec!!, 1e-6)
+        assertEquals(8.0, open.fragment.endSec!!, 1e-6)
+        assertEquals(2.0, open.speed, 1e-6)
+        assertTrue(open.style!!.contains("--of-cutout: 1"))
+
+        val patchedHtml = FilmDocWriter.patchClip(doc, "open", open.copy(speed = 1.5))
+        assertTrue(patchedHtml.contains("<!-- keep this comment -->"))
+        assertTrue(patchedHtml.contains("speed=\"1.5\""))
+        assertTrue(patchedHtml.contains("--of-cutout: 1"))
+    }
+
+    @Test
+    fun opEngineEnforcesLocksAndOptimisticRev() {
+        val doc = FilmDocParser.parse(sampleFilm)
+
+        // Agent cannot edit clip on locked track.
+        val blocked = FilmOpEngine.applyBatch(
+            doc = doc,
+            ops = listOf(FilmOp.MoveClip("title", 1.0)),
+            actor = FilmOpActor.AGENT,
+        )
+        assertFalse(blocked.ok)
+        assertEquals("TRACK_LOCKED", blocked.error?.code)
+
+        // Stale rev conflicts.
+        val conflict = FilmOpEngine.applyBatch(
+            doc = doc,
+            ops = listOf(FilmOp.UpdateClipAttrs("bed", volume = 0.4)),
+            actor = FilmOpActor.AGENT,
+            expectedBaseRev = "deadbeef",
+        )
+        assertFalse(conflict.ok)
+        assertEquals("REV_CONFLICT", conflict.error?.code)
+
+        // Human lock blocks agent on unlocked clip.
+        val aiLocked = FilmOpEngine.applyBatch(
+            doc = doc,
+            ops = listOf(FilmOp.SetHumanLock(FilmHumanLock("open", "speed", "user tuned"))),
+            actor = FilmOpActor.USER,
+        )
+        assertTrue(aiLocked.ok)
+        val blockedSpeed = FilmOpEngine.applyBatch(
+            doc = aiLocked.doc,
+            ops = listOf(FilmOp.UpdateClipAttrs("open", speed = 1.0)),
+            actor = FilmOpActor.AGENT,
+            aiState = aiLocked.aiState,
+        )
+        assertFalse(blockedSpeed.ok)
+        assertEquals("HUMAN_LOCKED", blockedSpeed.error?.code)
+
+        // Split clip works for user and produces two clips.
+        val split = FilmOpEngine.applyBatch(
+            doc = doc,
+            ops = listOf(FilmOp.SplitClip("open", splitAtFilmSec = 1.5)),
+            actor = FilmOpActor.USER,
+        )
+        assertTrue(split.ok)
+        assertEquals(2, split.doc.tracks[1].clips.size)
+        val diff = FilmDiff.diff(doc, split.doc)
+        assertFalse(diff.isEmpty)
+    }
+
+    @Test
+    fun merge3PrefersUserChangesOnConflict() {
+        val base = FilmDocParser.parse(sampleFilm)
+        val ours = FilmOpEngine.applyBatch(
+            base,
+            listOf(FilmOp.UpdateClipAttrs("open", volume = 0.25)),
+            actor = FilmOpActor.USER,
+        ).doc
+        val theirs = FilmOpEngine.applyBatch(
+            base,
+            listOf(
+                FilmOp.UpdateClipAttrs("open", volume = 0.9),
+                FilmOp.UpdateClipAttrs("bed", volume = 0.3),
+            ),
+            actor = FilmOpActor.AGENT,
+        ).doc
+        val merged = FilmMerge3.merge(base, ours, theirs)
+        assertEquals(1, merged.conflicts.size)
+        assertEquals(0.25, merged.doc.findClip("open")!!.second.volume, 1e-6)
+        assertEquals(0.3, merged.doc.findClip("bed")!!.second.volume, 1e-6)
+    }
+
+    @Test
+    fun historyStoreRecordsAndRestoresWithSafetyBackup() {
+        val dir = kotlin.io.path.createTempDirectory("pifilm-hist").toFile()
+        try {
+            val live = File(dir, "film.html")
+            live.writeText(sampleFilm, Charsets.UTF_8)
+            val store = FilmHistoryStore(dir)
+            val e1 = store.record(sampleFilm, actor = "user", label = "v1")
+            val modified = sampleFilm.replace("volume=\"0.6\"", "volume=\"0.2\"")
+            live.writeText(modified, Charsets.UTF_8)
+            val restored = store.restore(e1.id)
+            assertNotNull(restored)
+            assertEquals(0.6, restored!!.findClip("bed")!!.second.volume, 1e-6)
+            assertTrue(store.list().any { it.label.startsWith("Pre-restore backup") })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun speedCurveMathAndCaptionRetimingMatchProtocol() {
+        val curve = listOf(SpeedPoint(0.0, 1.0), SpeedPoint(4.0, 3.0))
+        val dur = SpeedCurveMath.sourceToFilmDuration(curve, 0.0, 4.0)
+        assertTrue(abs(dur - 2.0) < 1e-4)
+        val srcBack = SpeedCurveMath.filmOffsetToSource(1.0, 0.0, 4.0, 2.0, curve)
+        val forward = SpeedCurveMath.sourceToFilmOffset(srcBack, 0.0, 4.0, 2.0, curve)
+        assertTrue(abs(forward - 1.0) < 1e-4)
+
+        val vtt = """
+            WEBVTT
+
+            00:00:01.000 --> 00:00:03.000
+            你好世界
+        """.trimIndent()
+        val cues = FilmCaptions.parseVtt(vtt).cues
+        assertEquals(1, cues.size)
+        val clip = FilmClip("v1", FilmClipKind.VIDEO, "a.mp4", MediaFragment(0.0, 6.0), atSec = 10.0, speed = 2.0)
+        val retimed = FilmCaptions.retimeForClip(cues, clip)
+        assertEquals(10.5, retimed.first().startSec, 1e-4)
+        assertEquals(11.5, retimed.first().endSec, 1e-4)
+    }
+
+    @Test
+    fun cubeLutColorGradeAudioPlanAndExportersWork() {
+        val cubeText = """
+            TITLE "Identity2"
+            LUT_3D_SIZE 2
+            0 0 0
+            1 0 0
+            0 1 0
+            1 1 0
+            0 0 1
+            1 0 1
+            0 1 1
+            1 1 1
+        """.trimIndent()
+        val lut = CubeLutParser.parse(cubeText)
+        val mid = lut.sample(0.25f, 0.5f, 0.75f)
+        assertTrue(abs(mid[0] - 0.25f) < 1e-4f)
+        assertTrue(abs(mid[1] - 0.5f) < 1e-4f)
+        assertTrue(abs(mid[2] - 0.75f) < 1e-4f)
+
+        val grade = FilmColorGrade(exposure = 0.5f, contrast = 10f)
+        val baked = grade.bakeToCube(size = 5, lut = lut)
+        assertEquals(5, baked.size)
+
+        val doc = FilmDocParser.parse(sampleFilm)
+        val audioClips = FilmAudioPlan.resolveClips(doc)
+        assertEquals(SoundRole.MUSIC, audioClips.first { it.clipId == "bed" }.role)
+
+        val fcpxml = FilmExporters.exportFcpxml(doc, "Demo", 30)
+        assertTrue(fcpxml.contains("<fcpxml version=\"1.11\">"))
+        val otio = FilmExporters.exportOtio(doc, "Demo", 30)
+        assertTrue(otio.contains("\"OTIO_SCHEMA\":\"Timeline.1\""))
+        val (draftContent, draftMeta) = FilmExporters.exportJianyingDraft(doc, "Demo", 30)
+        assertTrue(draftContent.contains("\"canvas_config\""))
+        assertTrue(draftMeta.contains("\"draft_name\":\"Demo\""))
+
+        val ref = FilmRef.parse("demo/film.html#t=1.2,3.4&xywh=0.1,0.2,0.5,0.4&clip=open")
+        assertNotNull(ref)
+        assertEquals(1.2, ref!!.startSec!!, 1e-6)
+        assertEquals("open", ref.clipId)
+        assertTrue(ref.format().contains("xywh="))
+
+        val plan = FilmCompiler.compile(doc, fps = 30)
+        assertEquals(1, plan.requiredWebViewLayers)
+    }
+
+    @Test
+    fun multiLayerCompilerAllowsHtmlBehindBetweenAndAboveVideosAndCoalescesAdjacentPages() {
+        val sandwichHtml = """
+            <!doctype html>
+            <html>
+            <head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body>
+              <section id="top-title-1"><iframe id="t1" src="scenes/t1.html#t=0,4"></iframe></section>
+              <section id="top-title-2"><iframe id="t2" src="scenes/t2.html#t=0,4"></iframe></section>
+              <section id="mid-video"><video id="v1" src="assets/v1.mp4#t=0,4"></video></section>
+              <section id="bg-shader"><iframe id="bg" src="scenes/bg.html#t=0,4"></iframe></section>
+            </body>
+            </html>
+        """.trimIndent()
+        val doc = FilmDocParser.parse(sandwichHtml)
+        val plan = FilmCompiler.compile(doc, fps = 30)
+        assertEquals(app.pi.film.render.FilmExecutionTier.M2_MULTILAYER_COMPOSITOR, plan.tier)
+        // t1 + t2 coalesce into 1 top PAGE_STACK, then v1 VIDEO_OR_STILL, then bg PAGE_STACK behind video.
+        assertEquals(3, plan.layerGroups.size)
+        assertEquals(app.pi.film.render.FilmLayerGroupKind.PAGE_STACK, plan.layerGroups[0].kind)
+        assertEquals(2, plan.layerGroups[0].layers.size)
+        assertEquals(app.pi.film.render.FilmLayerGroupKind.VIDEO_OR_STILL, plan.layerGroups[1].kind)
+        assertEquals(app.pi.film.render.FilmLayerGroupKind.PAGE_STACK, plan.layerGroups[2].kind)
+        assertEquals(2, plan.requiredWebViewLayers)
+
+        val bareClip = FilmRef.parse("demo/film.html#intro")
+        assertNotNull(bareClip)
+        assertEquals("intro", bareClip!!.clipId)
+        val pxBox = FilmRef.parse("film.html#t=2.5&xywh=192,108,960,540", stageWidth = 1920, stageHeight = 1080)
+        assertNotNull(pxBox)
+        assertEquals(0.1f, pxBox!!.boxX!!, 1e-4f)
+        assertEquals(0.1f, pxBox.boxY!!, 1e-4f)
+        assertEquals(0.5f, pxBox.boxW!!, 1e-4f)
+        assertEquals(0.5f, pxBox.boxH!!, 1e-4f)
+    }
+}

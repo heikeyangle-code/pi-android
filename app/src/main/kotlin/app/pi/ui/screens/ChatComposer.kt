@@ -402,6 +402,13 @@ internal fun Composer(
                         onLongClick = onQuickInteractExtension,
                     )
                 }
+                app.pi.ui.film.FilmEditorComposerChip(
+                    onExpandEditor = { /* Observed by PiRoot to navigate to PiRoute.FilmEditor */ },
+                    onQuoteRef = { ref ->
+                        val next = if (draft.isBlank()) ref else "$draft\n$ref"
+                        onDraftChange(next)
+                    },
+                )
             }
             ContextUsageMeter(
                 usage = contextUsage,

@@ -24,6 +24,7 @@ internal class StudioWebViewCompositorGl(
     private val transparentBackground: Boolean,
     private val bgColorArgb: Int,
     private val applyVideoDomFx: Boolean,
+    private val layerMode: Boolean = false,
 ) {
     val oesTexId: Int = StudioGlShaders.createOesTextureId()
     val overlay2dTexId: Int = StudioGlShaders.create2dTextureId()
@@ -350,8 +351,9 @@ internal class StudioWebViewCompositorGl(
             activeProgram.setFloatUniform("uOverlayAlpha", alpha)
             activeProgram.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
             if (!vidActive) {
-                val skipBase = !transparentBackground && alpha >= 0.999f
+                val skipBase = !layerMode && !transparentBackground && alpha >= 0.999f
                 activeProgram.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
+                activeProgram.setFloatUniform("uLayerMode", if (layerMode) 1f else 0f)
             } else {
                 texelFlagsBuf[0] = 1f / safeW
                 texelFlagsBuf[1] = 1f / safeH

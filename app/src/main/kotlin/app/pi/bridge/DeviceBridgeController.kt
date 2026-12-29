@@ -32,6 +32,7 @@ object DeviceBridgeController {
         "hyperframes-registry",
         "media-audio-sfx",
         "reverse-any-video",
+        "openfilm",
     )
 
     @Volatile

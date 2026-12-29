@@ -116,6 +116,7 @@ uniform mat4 uOverlayMatrix;
 uniform float uOverlayAlpha;
 uniform float uUse2dOverlay;
 uniform float uSkipBaseSample;
+uniform float uLayerMode;
 uniform vec4 uTileBounds;
 varying vec2 vTexSamplingCoord;
 void main() {
@@ -127,6 +128,16 @@ void main() {
         vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
         vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
         ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
+    }
+    if (uLayerMode > 0.5) {
+        float layerA = clamp(ov.a * uOverlayAlpha, 0.0, 1.0);
+        if (layerA <= 0.004) {
+            gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+        vec3 straightRgb = clamp(ov.rgb / max(ov.a, 0.004), 0.0, 1.0);
+        gl_FragColor = vec4(straightRgb, layerA);
+        return;
     }
     if (uSkipBaseSample > 0.5) {
         gl_FragColor = vec4(ov.rgb, 1.0);

@@ -921,5 +921,234 @@ internal object StudioMedia3Pipeline {
         return compBuilder.build()
     }
 
+    /**
+     * Unified M2/M3 multi-layer compositor for OpenFilm `film.html`:
+     * allows arbitrary HTML/Page `<section>` layers **behind**, **between**, or **above**
+     * hardware-decoded `<video>` tracks using Media3 `EditedMediaItemSequence` ordering
+     * (inputId 0 = frontmost, last = backmost) and `WebViewOesCompositeEffect(layerMode = true)`.
+     *
+     * Legacy HyperFrames `buildComposition()` stays completely untouched (zero regression).
+     */
+    fun buildMultiLayerComposition(
+        context: Context,
+        plan: app.pi.film.render.FilmRenderPlan,
+        projectDir: File,
+        pageHtmlResolver: (app.pi.film.doc.FilmClip) -> String? = { clip ->
+            val f = if (clip.src.startsWith("/")) File(clip.src) else File(projectDir, clip.src)
+            if (f.isFile) f.readText(Charsets.UTF_8) else null
+        },
+        onWebViewFrameProgress: ((localMs: Long) -> Unit)? = null,
+    ): Composition {
+        val sequences = ArrayList<EditedMediaItemSequence>()
+        val totalDurMs = (plan.totalDurationSec * 1000.0).toLong().coerceAtLeast(100L)
+        val transparentPng = StudioTransformerRunner.ensureSolidCanvasPng(context, Color.TRANSPARENT)
+        val bgPng = StudioTransformerRunner.ensureSolidCanvasPng(context, Color.BLACK)
+        val fullCanvasPresentation = Presentation.createForWidthAndHeight(
+            plan.width,
+            plan.height,
+            Presentation.LAYOUT_SCALE_TO_FIT,
+        )
 
+        val lutCache = HashMap<String, app.pi.film.color.CubeLut>()
+
+        // Iterate front-to-back: zGroupIndex 0 is topmost (Media3 inputId 0).
+        for (group in plan.layerGroups.sortedBy { it.zGroupIndex }) {
+            when (group.kind) {
+                app.pi.film.render.FilmLayerGroupKind.PAGE_STACK -> {
+                    val bootstrap = app.pi.film.render.FilmOverridesRuntime.buildFilmHostBootstrapJs(previewMode = false)
+                    for (pageLayer in group.layers) {
+                        val rawHtml = pageHtmlResolver(pageLayer.clip) ?: continue
+                        val ovJson = app.pi.film.render.FilmOverridesRuntime.buildOverridesJson(pageLayer.clip.overrides)
+                        val injectedHtml = if (rawHtml.contains("</head>", ignoreCase = true)) {
+                            rawHtml.replaceFirst(
+                                Regex("</head>", RegexOption.IGNORE_CASE),
+                                "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script></head>",
+                            )
+                        } else {
+                            "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script>$rawHtml"
+                        }
+                        val spacerItem = MediaItem.Builder()
+                            .setUri(Uri.fromFile(transparentPng))
+                            .setImageDurationMs(totalDurMs)
+                            .build()
+                        val estFrames = max(1, ((totalDurMs * plan.fps + 500L) / 1000L).toInt())
+                        val layerEffect = StudioGpuEffects.WebViewOesCompositeEffect(
+                            html = injectedHtml,
+                            baseDir = projectDir,
+                            authoredWidth = plan.width,
+                            authoredHeight = plan.height,
+                            durationMs = totalDurMs,
+                            timeOffsetMs = 0L,
+                            staticSinglePaint = pageLayer.isStaticHint,
+                            transparentBackground = true,
+                            fps = plan.fps,
+                            totalFrames = estFrames,
+                            bgColorArgb = Color.TRANSPARENT,
+                            outputWidth = plan.width,
+                            outputHeight = plan.height,
+                            applyVideoDomFx = false,
+                            layerMode = true,
+                            onFrameProgress = onWebViewFrameProgress,
+                        )
+                        val edited = EditedMediaItem.Builder(spacerItem)
+                            .setFrameRate(plan.fps)
+                            .setRemoveAudio(true)
+                            .setEffects(Effects(emptyList(), listOf(layerEffect)))
+                            .build()
+                        sequences.add(
+                            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                                .addItem(edited)
+                                .build(),
+                        )
+                    }
+                }
+
+                app.pi.film.render.FilmLayerGroupKind.VIDEO_OR_STILL -> {
+                    val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                    var cursorMs = 0L
+                    for (layer in group.layers.sortedBy { it.clip.atSec }) {
+                        val c = layer.clip
+                        val startMs = (c.atSec * 1000.0).toLong().coerceAtLeast(0L)
+                        val gapMs = startMs - cursorMs
+                        if (gapMs > 16L) {
+                            val gapItem = MediaItem.Builder()
+                                .setUri(Uri.fromFile(transparentPng))
+                                .setImageDurationMs(gapMs)
+                                .build()
+                            seqBuilder.addItem(
+                                EditedMediaItem.Builder(gapItem)
+                                    .setFrameRate(plan.fps)
+                                    .setRemoveAudio(true)
+                                    .build(),
+                            )
+                            cursorMs += gapMs
+                        }
+                        val srcFile = if (c.src.startsWith("/")) File(c.src) else File(projectDir, c.src)
+                        val inMs = ((c.fragment.startSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                        val outMs = c.fragment.endSec?.let { (it * 1000.0).toLong() }
+                        val clipDurMs = (layer.durationSec * 1000.0).toLong().coerceAtLeast(100L)
+                        val itemBuilder = MediaItem.Builder().setUri(Uri.fromFile(srcFile))
+                        if (c.kind == app.pi.film.doc.FilmClipKind.STILL) {
+                            itemBuilder.setImageDurationMs(clipDurMs)
+                        } else if (outMs != null || inMs > 0L) {
+                            val clipCfg = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(inMs)
+                            if (outMs != null && outMs > inMs) clipCfg.setEndPositionMs(outMs)
+                            itemBuilder.setClippingConfiguration(clipCfg.build())
+                        }
+                        val videoEffects = ArrayList<Effect>(3)
+                        videoEffects.add(fullCanvasPresentation)
+                        val lutRaw = layer.colorGrade.lutPath?.takeIf { it.isNotBlank() }
+                        val lutFile = lutRaw?.let { if (it.startsWith("/")) File(it) else File(projectDir, it) }
+                        val isCtf = lutFile != null && lutFile.isFile &&
+                            (lutFile.extension.equals("ctf", ignoreCase = true) || lutFile.extension.equals("clf", ignoreCase = true))
+                        val effectiveGrade = if (isCtf && lutFile != null) {
+                            runCatching { app.pi.film.color.FilmCtfParser.parseAdjustGrade(lutFile.readText(Charsets.UTF_8)) }
+                                .getOrDefault(layer.colorGrade)
+                        } else {
+                            layer.colorGrade
+                        }
+                        if (!effectiveGrade.isIdentity()) {
+                            videoEffects.add(app.pi.film.color.FilmColorGlEffect(effectiveGrade))
+                        }
+                        if (lutFile != null && lutFile.isFile && !isCtf) {
+                            val lut = lutCache.getOrPut(lutFile.absolutePath) {
+                                app.pi.film.color.CubeLutParser.parse(lutFile.readText(Charsets.UTF_8))
+                            }
+                            videoEffects.add(app.pi.film.color.CubeLutGlEffect(lut, layer.colorGrade.lutStrength))
+                        }
+                        val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
+                            .setFrameRate(plan.fps)
+                            .setRemoveAudio(true)
+                            .setEffects(Effects(emptyList(), videoEffects))
+                        seqBuilder.addItem(editedBuilder.build())
+                        cursorMs = startMs + clipDurMs
+                    }
+                    val tailMs = totalDurMs - cursorMs
+                    if (tailMs > 16L) {
+                        val tailItem = MediaItem.Builder()
+                            .setUri(Uri.fromFile(transparentPng))
+                            .setImageDurationMs(tailMs)
+                            .build()
+                        seqBuilder.addItem(
+                            EditedMediaItem.Builder(tailItem)
+                                .setFrameRate(plan.fps)
+                                .setRemoveAudio(true)
+                                .build(),
+                        )
+                    }
+                    sequences.add(seqBuilder.build())
+                }
+            }
+        }
+
+        // Backmost opaque canvas guarantees deterministic black background below transparent bottom HTML layers.
+        sequences.add(
+            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                .addItem(
+                    EditedMediaItem.Builder(
+                        MediaItem.Builder()
+                            .setUri(Uri.fromFile(bgPng))
+                            .setImageDurationMs(totalDurMs)
+                            .build(),
+                    )
+                        .setFrameRate(plan.fps)
+                        .setRemoveAudio(true)
+                        .setEffects(Effects(emptyList(), listOf(fullCanvasPresentation)))
+                        .build(),
+                )
+                .build(),
+        )
+
+        // Attach audio tracks with timeline gaps, FilmAudioDsp (channels/balance/VoiceClean/3-band EQ), and fades.
+        for (a in plan.audioClips) {
+            val f = if (a.src.startsWith("/")) File(a.src) else File(projectDir, a.src)
+            if (!f.isFile) continue
+            val itemBuilder = MediaItem.Builder().setUri(Uri.fromFile(f))
+            val inMs = (a.inSec * 1000.0).toLong().coerceAtLeast(0L)
+            val outMs = a.outSec?.let { (it * 1000.0).toLong() }
+            if (outMs != null || inMs > 0L) {
+                val cfg = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(inMs)
+                if (outMs != null && outMs > inMs) cfg.setEndPositionMs(outMs)
+                itemBuilder.setClippingConfiguration(cfg.build())
+            }
+            val audioProcs = ArrayList<AudioProcessor>(2)
+            val dspProc = app.pi.film.audio.FilmAudioDspProcessor(
+                gainLinear = a.gainLinear,
+                audio = a.audioDsp,
+                voiceCleanAmount = a.voiceCleanAmount,
+            )
+            if (!dspProc.isNoOp()) audioProcs.add(dspProc)
+            val fadeInMs = (a.fadeInSec * 1000.0).toLong().coerceAtLeast(0L)
+            val fadeOutMs = (a.fadeOutSec * 1000.0).toLong().coerceAtLeast(0L)
+            val approxDurMs = if (outMs != null && outMs > inMs) {
+                ((outMs - inMs) / a.speed.coerceAtLeast(0.1)).toLong()
+            } else {
+                (totalDurMs - (a.atSec * 1000.0).toLong()).coerceAtLeast(100L)
+            }
+            if (fadeInMs > 0L || fadeOutMs > 0L) {
+                val fadeProc = StudioAudioGainFadeProcessor(
+                    volume = 1f,
+                    fadeInMs = fadeInMs,
+                    fadeOutMs = fadeOutMs,
+                    durationMs = approxDurMs,
+                    timelineStartMs = (a.atSec * 1000.0).toLong().coerceAtLeast(0L),
+                )
+                if (!fadeProc.isNoOp()) audioProcs.add(fadeProc)
+            }
+            val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            val atMs = (a.atSec * 1000.0).toLong().coerceAtLeast(0L)
+            if (atMs > 0L) seqBuilder.addGap(atMs * 1000L)
+            seqBuilder.addItem(
+                EditedMediaItem.Builder(itemBuilder.build())
+                    .setRemoveVideo(true)
+                    .apply {
+                        if (audioProcs.isNotEmpty()) setEffects(Effects(audioProcs, emptyList()))
+                    }
+                    .build(),
+            )
+            sequences.add(seqBuilder.build())
+        }
+
+        return Composition.Builder(sequences).build()
+    }
 }

@@ -571,7 +571,7 @@ class StudioV4EngineTest {
             DeviceBridgeController.resolveSkillNamesForCapabilities(true, listOf("media_library")),
         )
         assertEquals(
-            listOf("android-media", "hyperframes", "hyperframes-registry", "media-audio-sfx", "reverse-any-video"),
+            listOf("android-media", "hyperframes", "hyperframes-registry", "media-audio-sfx", "reverse-any-video", "openfilm"),
             DeviceBridgeController.resolveSkillNamesForCapabilities(true, listOf("video_engine")),
         )
     }

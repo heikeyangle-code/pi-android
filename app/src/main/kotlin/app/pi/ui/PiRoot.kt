@@ -599,6 +599,14 @@ fun PiRoot() {
         }
     }
     val latestDismissIme by rememberUpdatedState(dismissIme)
+    val filmEditorState by app.pi.ui.film.FilmEditorSessionHolder.state.collectAsStateWithLifecycle()
+    LaunchedEffect(filmEditorState.isExpanded, filmEditorState.projectDir) {
+        val dir = filmEditorState.projectDir
+        if (filmEditorState.isExpanded && !dir.isNullOrBlank() && current !is PiRoute.FilmEditor) {
+            latestDismissIme()
+            backStack.navigateSingleTop(PiRoute.FilmEditor(dir))
+        }
+    }
 
     // 目的地之间的跳转 lambda，`remember` 一次定死 identity。
     //
@@ -923,6 +931,26 @@ fun PiRoot() {
                             }
                         }
                         }
+                    }
+                    entry<PiRoute.FilmEditor> { route ->
+                        val filmProjectDir = route.projectDir
+                        LaunchedEffect(filmProjectDir) {
+                            if (!filmProjectDir.isNullOrBlank() && app.pi.ui.film.FilmEditorSessionHolder.state.value.projectDir != filmProjectDir) {
+                                app.pi.ui.film.FilmEditorSessionHolder.openProject(filmProjectDir, expand = true)
+                            }
+                        }
+                        app.pi.ui.film.FilmDirectorScreen(
+                            onCollapseToChat = {
+                                backStack.popToRoot(PiRoute.Chat)
+                            },
+                            onQuoteRefToComposer = { refText ->
+                                session.quoteIntoComposer(refText)
+                                backStack.popToRoot(PiRoute.Chat)
+                            },
+                            onClose = {
+                                backStack.popToRoot(PiRoute.Chat)
+                            },
+                        )
                     }
                     entry<PiRoute.Workbench>(
                         metadata = PiTwoPaneSceneStrategy.detailPane(),

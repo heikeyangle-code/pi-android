@@ -79,6 +79,7 @@ object StudioGpuEffects {
         private val outputWidth: Int = 0,
         private val outputHeight: Int = 0,
         private val applyVideoDomFx: Boolean = true,
+        private val layerMode: Boolean = false,
         private val onFrameProgress: ((localMs: Long) -> Unit)? = null,
     ) : GlEffect {
 
@@ -101,6 +102,7 @@ object StudioGpuEffects {
                     transparentBackground = transparentBackground,
                     bgColorArgb = bgColorArgb,
                     applyVideoDomFx = applyVideoDomFx,
+                    layerMode = layerMode,
                 )
                 private val alphaRasterizer = StudioWebViewAlphaRasterizer(
                     transparentBackground = transparentBackground,

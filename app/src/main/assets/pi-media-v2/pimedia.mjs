@@ -36,6 +36,12 @@ export const BOOLEAN_FLAGS = new Set([
 	"landscape",
 	"no-cache",
 	"no-end",
+	"dryRun",
+	"dry-run",
+	"preview",
+	"includeHtml",
+	"include-html",
+	"remove",
 	"help",
 	"h",
 ]);
@@ -1331,6 +1337,52 @@ export async function main(rawArgs = process.argv.slice(2)) {
 			console.log(JSON.stringify(done, null, 2));
 			return;
 		}
+	}
+
+	if (group === "film") {
+		const target = pos[0] ? resolve(pos[0]) : process.cwd();
+		const body = { projectDir: target };
+		if (flags.width !== undefined) body.width = Number(flags.width);
+		if (flags.height !== undefined) body.height = Number(flags.height);
+		if (flags.fps !== undefined) body.fps = Number(flags.fps);
+		if (flags.quality !== undefined) body.quality = String(flags.quality);
+		if (flags.format !== undefined) body.format = String(flags.format);
+		if (flags.out !== undefined) body.outputPath = resolve(String(flags.out));
+		if (flags.baseRev !== undefined || flags["base-rev"] !== undefined) {
+			body.baseRev = String(flags.baseRev ?? flags["base-rev"]);
+		}
+		if (flags.ops !== undefined) body.ops = JSON.parse(String(flags.ops));
+		if (flags.dryRun || flags["dry-run"]) body.dryRun = true;
+		if (flags.preview) body.preview = true;
+		if (flags.includeHtml || flags["include-html"]) body.includeHtml = true;
+		if (sub === "init" || sub === "inspect" || sub === "apply" || sub === "mix" || sub === "export") {
+			console.log(JSON.stringify(await call(`/app/film/${sub}`, body), null, 2));
+			return;
+		}
+		if (sub === "history" || sub === "restore") {
+			body.subAction = sub === "restore" ? "restore" : String(flags.mode || "list");
+			if (pos[1]) body.entryId = pos[1];
+			if (flags.entryId || flags.id) body.entryId = String(flags.entryId ?? flags.id);
+			console.log(JSON.stringify(await call("/app/film/history", body), null, 2));
+			return;
+		}
+		if (sub === "markers") {
+			body.subAction = String(flags.mode || (flags.remove ? "remove" : flags.t !== undefined ? "add" : "list"));
+			if (flags.id) body.id = String(flags.id);
+			if (flags.t !== undefined) body.t = Number(flags.t);
+			if (flags.name) body.name = String(flags.name);
+			if (flags.clip) body.clip = String(flags.clip);
+			if (flags.color) body.color = String(flags.color);
+			console.log(JSON.stringify(await call("/app/film/markers", body), null, 2));
+			return;
+		}
+		if (sub === "render") {
+			const started = await call("/app/film/render", body);
+			const done = started.jobId ? await waitJob(started.jobId) : started;
+			console.log(JSON.stringify(done, null, 2));
+			return;
+		}
+		throw new Error(`Unknown film subcommand: ${sub || ""}`);
 	}
 
 	throw new Error(`Unknown command: ${group} ${sub || ""}`);

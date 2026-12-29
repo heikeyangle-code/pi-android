@@ -1337,6 +1337,83 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
+	const FilmParams = Type.Object({
+		action: StringEnum(["init", "inspect", "apply", "history", "restore", "markers", "mix", "render", "export"], {
+			description: "Director action to execute on the film.html project.",
+		}),
+		projectDir: Type.String({ description: "Project folder containing film.html." }),
+		baseRev: Type.Optional(Type.String({ description: "Optimistic concurrency rev from inspect." })),
+		ops: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()))),
+		dryRun: Type.Optional(Type.Boolean()),
+		includeHtml: Type.Optional(Type.Boolean()),
+		width: Type.Optional(Type.Number()),
+		height: Type.Optional(Type.Number()),
+		fps: Type.Optional(Type.Number()),
+		quality: Type.Optional(Type.String()),
+		preview: Type.Optional(Type.Boolean()),
+		format: Type.Optional(Type.String({ description: "fcpxml | otio | jianying | srt | vtt" })),
+		outputPath: Type.Optional(Type.String()),
+		entryId: Type.Optional(Type.String()),
+		subAction: Type.Optional(Type.String()),
+		id: Type.Optional(Type.String()),
+		t: Type.Optional(Type.Number()),
+		clip: Type.Optional(Type.String()),
+		name: Type.Optional(Type.String()),
+		color: Type.Optional(Type.String()),
+		targetLufs: Type.Optional(Type.Number()),
+		duckDb: Type.Optional(Type.Number()),
+	});
+
+	pi.registerTool({
+		name: "film",
+		label: "Film Director",
+		description:
+			"Edit, inspect, review, mix, render, and export OpenFilm Protocol 0.1 projects (film.html + .openfilm/{markers.json,ai.json,history/}). Actions: init, inspect, apply, history, restore, markers, mix, render, export. Respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) and baseRev optimistic concurrency.",
+		promptSnippet:
+			"Collaborative OpenFilm film.html Director tool (init/inspect/apply/history/markers/mix/render/export).",
+		promptGuidelines: [
+			"Always run film(action=\"inspect\", projectDir) before film(action=\"apply\") and pass baseRev to avoid overwriting user edits.",
+			"Store visual/text/audio tweaks in clip overrides via ops; never mutate locked tracks or human-locked properties.",
+			"Emit structured references like film.html#t=1.2,3.4&xywh=0.1,0.2,0.4,0.3&clip=id when referring to specific shots.",
+		],
+		namespace: MEDIA_NAMESPACE,
+		exposure: "direct",
+		executionMode: "sequential",
+		defaultActive: initial.has("video_engine"),
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+		parameters: FilmParams,
+		renderCall(args, theme) {
+			const action = String(args.action || "inspect");
+			const dir = String(args.projectDir || "");
+			return `${theme.bold("film")} ${theme.fg("accent", action)}${dir ? ` ${theme.fg("muted", dir.slice(-48))}` : ""}`;
+		},
+		async execute(_toolCallId, params, signal, onUpdate) {
+			const action = String(params.action);
+			const body: Record<string, unknown> = { ...params };
+			delete body.action;
+			let endpoint = `/app/film/${action}`;
+			if (action === "restore") {
+				endpoint = "/app/film/history";
+				body.subAction = "restore";
+			}
+			const started = await bridgeCall<Record<string, unknown>>(endpoint, body, signal, action === "render" ? 30_000 : 15_000);
+			if (action === "render" && typeof started.jobId === "string" && (started.status === "queued" || started.status === "running")) {
+				const done = await waitForJob(started.jobId, {
+					signal,
+					maxWaitMs: 600_000,
+					onProgress: (st) => {
+						onUpdate?.({
+							content: [{ type: "text", text: `Film ${st.stage}: ${st.progress}%` }],
+							details: st as unknown as Record<string, unknown>,
+						});
+					},
+				});
+				return buildResultWithImages(done.output ?? (done as unknown as Record<string, unknown>), [], "film");
+			}
+			return buildResultWithImages(started, [], "film");
+		},
+	});
+
 	pi.registerTool({
 		name: "android_shizuku",
 		label: "Shizuku Shell",

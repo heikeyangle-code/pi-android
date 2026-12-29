@@ -1148,4 +1148,106 @@ object PiStudioEngine {
             .put("cleared", true)
             .put("freedBytes", freed)
     }
+
+    /**
+     * Executes an OpenFilm M2/M3 z-ordered multi-layer [app.pi.film.render.FilmRenderPlan]
+     * (HTML/Page layers allowed below, between, or above hardware video tracks) on the
+     * existing [MediaJobManager] background pool + Media3 [StudioTransformerRunner].
+     */
+    fun startFilmMultiLayerRender(
+        context: Context,
+        projectDir: File,
+        plan: app.pi.film.render.FilmRenderPlan,
+        outputPath: String? = null,
+        quality: String = "balanced",
+        previewMode: Boolean = false,
+        filmRev: String = "",
+    ): JSONObject {
+        val appContext = context.applicationContext
+        val container = PiMuxerFactory.resolveContainer("mp4", outputPath?.ifBlank { null })
+        val outFile = MediaPathResolver.resolveOutputFile(
+            context = appContext,
+            raw = outputPath?.ifBlank { null },
+            defaultName = "film_${if (previewMode) "preview" else "render"}_${System.currentTimeMillis()}.${container.extension}",
+        ).apply { parentFile?.mkdirs() }
+
+        val job = MediaJobManager.create(if (previewMode) "film_preview" else "film_multilayer_render")
+        val task = Runnable {
+            val startWallMs = System.currentTimeMillis()
+            try {
+                job.updateProgress(5, "building_multilayer_composition")
+                val composition = StudioMedia3Pipeline.buildMultiLayerComposition(
+                    context = appContext,
+                    plan = plan,
+                    projectDir = projectDir,
+                )
+                val ir = StudioTimelineIr.TimelineIr(
+                    compositionId = projectDir.name.ifBlank { "film" },
+                    width = plan.width,
+                    height = plan.height,
+                    authoredWidth = plan.width,
+                    authoredHeight = plan.height,
+                    fps = plan.fps,
+                    durationMs = (plan.totalDurationSec * 1000.0).toLong().coerceAtLeast(100L),
+                    container = "mp4",
+                    quality = quality,
+                    hasHtmlGraphics = plan.requiredWebViewLayers > 0,
+                    sourceKind = "openfilm_multilayer",
+                )
+                val execPlan = StudioSmartPlanner.ExecutionPlan(
+                    tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                    passthrough = StudioSmartPlanner.PassthroughDecision(
+                        canTransmuxVideo = false,
+                        canTransmuxAudio = false,
+                        canSmartTrim = false,
+                        reason = "openfilm-multilayer",
+                    ),
+                    parallelWorkers = 1,
+                    estimatedCacheHit = false,
+                    segmentFingerprint = filmRev.ifBlank { ir.contentFingerprint() },
+                    clipProbes = emptyList(),
+                    warnings = plan.warnings,
+                )
+                StudioTransformerRunner.runTransformerSync(
+                    context = appContext,
+                    composition = composition,
+                    ir = ir,
+                    plan = execPlan,
+                    container = container,
+                    outFile = outFile,
+                    job = job,
+                    progressMin = 10,
+                    progressMax = 96,
+                )
+                val elapsed = System.currentTimeMillis() - startWallMs
+                val result = JSONObject()
+                    .put("ok", true)
+                    .put("path", MediaPathResolver.toGuestPath(appContext, outFile))
+                    .put("hostPath", outFile.absolutePath)
+                    .put("bytes", outFile.length())
+                    .put("elapsedMs", elapsed)
+                    .put("executionTier", plan.tier.id)
+                    .put("layerGroups", plan.layerGroups.size)
+                    .put("liveWebViewLayers", plan.requiredWebViewLayers)
+                    .put("filmRev", filmRev)
+                    .put("warnings", JSONArray(plan.warnings))
+                job.complete(result)
+            } catch (err: Throwable) {
+                if (job.isCancelled) {
+                    job.cancel()
+                } else {
+                    job.fail(err.message ?: err.javaClass.simpleName)
+                }
+            }
+        }
+        renderExecutor.execute(task)
+        return JSONObject()
+            .put("ok", true)
+            .put("jobId", job.id)
+            .put("status", "queued")
+            .put("executionTier", plan.tier.id)
+            .put("outputPath", MediaPathResolver.toGuestPath(appContext, outFile))
+            .put("filmRev", filmRev)
+            .put("filmWarnings", JSONArray(plan.warnings))
+    }
 }

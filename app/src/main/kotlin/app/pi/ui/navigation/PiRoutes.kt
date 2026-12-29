@@ -24,6 +24,12 @@ sealed interface PiRoute : NavKey {
     @Keep
     @Serializable
     data object Settings : PiRoute
+
+    @Keep
+    @Serializable
+    data class FilmEditor(
+        val projectDir: String? = null,
+    ) : PiRoute
 }
 
 /**

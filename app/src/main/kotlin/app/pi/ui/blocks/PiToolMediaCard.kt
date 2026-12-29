@@ -310,7 +310,7 @@ internal fun extractShellMediaOutputFile(command: String, output: String): File?
  */
 internal fun extractToolRenderProgress(item: ToolCall): MediaRenderProgress? {
     if (item.status != ToolStatus.Pending) return null
-    if (item.toolName == "studio") {
+    if (item.toolName == "studio" || item.toolName == "film") {
         val action = argString(item.args, "action")?.lowercase(Locale.US)
         if (action != "render" && action != "preview") return null
         val detailsObj = (item.liveDetails ?: item.details) as? JsonObject

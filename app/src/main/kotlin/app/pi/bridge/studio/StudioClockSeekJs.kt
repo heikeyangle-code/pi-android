@@ -160,6 +160,21 @@ internal object StudioClockSeekJs {
         }
       }));
     } catch(e){}
+    try {
+      if (window.film && typeof window.film.frame === 'function') {
+        if (window.film.frameReadsOverrides && typeof window.__piApplyFilmOverrides === 'function') {
+          try { window.__piApplyFilmOverrides(sec); } catch(_){}
+        }
+        var __piFilmHow = { sample: 0, samples: 1, preview: Boolean(window.__piFilmPreviewMode) };
+        var __piFilmRes = window.film.frame(sec, __piFilmHow);
+        if (__piFilmRes && typeof __piFilmRes.then === 'function') {
+          pendingPromises.push(__piBounded(__piFilmRes, 8000));
+        }
+        if (typeof window.__piApplyFilmOverrides === 'function') {
+          try { window.__piApplyFilmOverrides(sec); } catch(_){}
+        }
+      }
+    } catch(e){}
     try { if (typeof window.__piSeek === 'function') window.__piSeek(ms); } catch(e){}
     try { if (typeof window.__hfSeek === 'function') window.__hfSeek(ms); } catch(e){}
     try { if (window.__hf && typeof window.__hf.seek === 'function') window.__hf.seek(ms); } catch(e){}

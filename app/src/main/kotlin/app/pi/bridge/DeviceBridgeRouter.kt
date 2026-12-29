@@ -676,6 +676,32 @@ class DeviceBridgeRouter(
                 app.pi.bridge.studio.PiStudioEngine.clearCache(context)
             }
 
+            // --- OpenFilm Protocol 0.1 Director Engine ---
+            "/app/film/init" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.init(context, params)
+            }
+            "/app/film/inspect" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.inspect(context, params)
+            }
+            "/app/film/apply" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.apply(context, params)
+            }
+            "/app/film/history" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.history(context, params)
+            }
+            "/app/film/markers" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.markers(context, params)
+            }
+            "/app/film/render" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.render(context, params)
+            }
+            "/app/film/export" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.export(context, params)
+            }
+            "/app/film/mix" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.mix(context, params)
+            }
+
                 // --- Headless Browser Sessions (WebView + ProfileStore + WebMessageListener) ---
                 "/app/browser/open" -> withCapability(DeviceCapability.GpuRenderer) {
                     HeadlessBrowserEngine.open(context, params)
@@ -1000,6 +1026,14 @@ class DeviceBridgeRouter(
             "/app/studio/render",
             "/app/studio/pdf",
             "/app/studio/cache_clear",
+            "/app/film/init",
+            "/app/film/inspect",
+            "/app/film/apply",
+            "/app/film/history",
+            "/app/film/markers",
+            "/app/film/render",
+            "/app/film/export",
+            "/app/film/mix",
             "/app/browser/open",
             "/app/browser/snapshot",
             "/app/browser/eval",

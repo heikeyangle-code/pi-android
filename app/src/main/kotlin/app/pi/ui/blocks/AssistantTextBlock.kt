@@ -1,9 +1,16 @@
 package app.pi.ui.blocks
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import app.pi.protocol.AssistantText
 import app.pi.protocol.PiImage
 import app.pi.ui.chat.MessageActionTarget
@@ -89,6 +96,32 @@ fun AssistantTextBlock(
                     onImageClick = onImageClick,
                     streaming = item.streaming,
                 )
+            }
+            if (!item.streaming && shown.contains("film.html", ignoreCase = true)) {
+                val refs = remember(shown) {
+                    app.pi.film.doc.FilmRef.extractAll(shown).distinctBy { it.format() }.take(6)
+                }
+                if (refs.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (ref in refs) {
+                            app.pi.ui.film.FilmRefChip(
+                                ref = ref,
+                                onClick = { clicked ->
+                                    val curDir = app.pi.ui.film.FilmEditorSessionHolder.state.value.projectDir
+                                    if (!curDir.isNullOrBlank()) {
+                                        app.pi.ui.film.FilmEditorSessionHolder.openProject(curDir, initialRef = clicked, expand = true)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
