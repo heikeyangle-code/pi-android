@@ -11,7 +11,7 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** OCIO 2.6 grading / fixed-function math, 1:1 port of OpenFilm `color/grading.mjs` + `color/fixed-function.mjs`. */
-internal object FilmColorGrading {
+object FilmColorGrading {
     private fun f(x: Double): Double = x.toFloat().toDouble()
     private fun clamp(x: Double, lo: Double, hi: Double): Double = if (x > lo) (if (x < hi) x else hi) else lo
     private val LUMA = doubleArrayOf(0.2126, 0.7152, 0.0722)
