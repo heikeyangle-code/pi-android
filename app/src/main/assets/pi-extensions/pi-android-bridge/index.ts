@@ -75,8 +75,8 @@ const Type = {
 
 const MEDIA_NAMESPACE = {
 	name: "android_media",
-	aliases: ["media", "android", "studio", "browser"],
-	description: "On-device Android tools: MediaStore gallery, Media3/HyperFrames Studio, built-in Chromium browser, and Shizuku shell.",
+	aliases: ["media", "android", "studio", "film", "browser"],
+	description: "On-device Android tools: MediaStore gallery, Media3/HyperFrames Studio, OpenFilm Protocol 0.1 Director, built-in Chromium browser, and Shizuku shell.",
 	instructions: [
 		"File paths: workspace-relative (resolved against cwd), ~/..., absolute phone paths (/sdcard/...), and MediaStore content:// URIs all work (leading @ stripped).",
 	].join("\n"),
@@ -979,6 +979,7 @@ interface ManagedTool {
 const DIRECT_TOOLS: ManagedTool[] = [
 	{ name: "media_library", capabilities: ["media_library"] },
 	{ name: "studio", capabilities: ["video_engine"] },
+	{ name: "film", capabilities: ["video_engine"] },
 	{ name: "web_browser", capabilities: ["gpu_renderer"] },
 	{ name: "android_shizuku", capabilities: ["shizuku_shell"] },
 ];
@@ -999,7 +1000,7 @@ export default async function (pi: ExtensionAPI) {
 
 	// Expose explicit capability-bound SKILL.md paths via resources_discover (zero recursive PRoot crawl).
 	// DeviceBridgeController computes the exact skill list from active capabilities:
-	//   video_engine -> 5 media/HyperFrames skills; media_library only -> android-media; Shizuku/browser only -> 0.
+	//   video_engine -> 6 media/HyperFrames/OpenFilm skills; media_library only -> android-media; Shizuku/browser only -> 0.
 	pi.on("resources_discover", async () => {
 		const skillPaths = await loadCurrentSkillPaths();
 		return skillPaths.length > 0 ? { skillPaths } : undefined;
@@ -1337,42 +1338,78 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
+	const FilmOutputSchema = Type.Object(
+		{
+			ok: Type.Optional(Type.Boolean()),
+			rev: Type.Optional(Type.String()),
+			projectDir: Type.Optional(Type.String()),
+			stage: Type.Optional(Type.Any()),
+			executionTier: Type.Optional(Type.String()),
+			requiredWebViewLayers: Type.Optional(Type.Number()),
+			affectedClipIds: Type.Optional(Type.Array(Type.String())),
+			changes: Type.Optional(Type.Array(Type.String())),
+			warnings: Type.Optional(Type.Array(Type.String())),
+			files: Type.Optional(Type.Array(Type.String())),
+			entries: Type.Optional(Type.Array(Type.Any())),
+			markers: Type.Optional(Type.Array(Type.Any())),
+			outputPath: Type.Optional(Type.String()),
+			jobId: Type.Optional(Type.String()),
+			status: Type.Optional(Type.String()),
+		},
+		{ additionalProperties: true },
+	);
+
 	const FilmParams = Type.Object({
 		action: StringEnum(["init", "inspect", "apply", "history", "restore", "markers", "mix", "render", "export"], {
-			description: "Director action to execute on the film.html project.",
+			description: "Director action to execute on the OpenFilm film.html project.",
 		}),
-		projectDir: Type.String({ description: "Project folder containing film.html." }),
-		baseRev: Type.Optional(Type.String({ description: "Optimistic concurrency rev from inspect." })),
-		ops: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()))),
-		dryRun: Type.Optional(Type.Boolean()),
-		includeHtml: Type.Optional(Type.Boolean()),
-		width: Type.Optional(Type.Number()),
-		height: Type.Optional(Type.Number()),
-		fps: Type.Optional(Type.Number()),
-		quality: Type.Optional(Type.String()),
-		preview: Type.Optional(Type.Boolean()),
-		format: Type.Optional(Type.String({ description: "fcpxml | otio | jianying | srt | vtt" })),
-		outputPath: Type.Optional(Type.String()),
-		entryId: Type.Optional(Type.String()),
-		subAction: Type.Optional(Type.String()),
-		id: Type.Optional(Type.String()),
-		t: Type.Optional(Type.Number()),
-		clip: Type.Optional(Type.String()),
-		name: Type.Optional(Type.String()),
-		color: Type.Optional(Type.String()),
-		targetLufs: Type.Optional(Type.Number()),
-		duckDb: Type.Optional(Type.Number()),
+		projectDir: Type.String({ description: "Project folder containing film.html (relative paths resolve against cwd)." }),
+		baseRev: Type.Optional(Type.String({ description: "Optimistic concurrency revision from inspect (returns REV_CONFLICT on mismatch)." })),
+		ops: Type.Optional(
+			Type.Array(Type.Record(Type.String(), Type.Any()), {
+				description:
+					"Ordered atomic ops for action='apply'. Supported op names: add_track, set_track_flags, add_clip, remove_clip, move_clip, trim_clip, split_clip, update_clip_attrs, set_override, set_stage, set_human_lock, approve_scene.",
+			}),
+		),
+		label: Type.Optional(Type.String({ description: "Snapshot label recorded before action='apply'." })),
+		dryRun: Type.Optional(Type.Boolean({ description: "Validate ops and compute diff without writing film.html." })),
+		includeHtml: Type.Optional(Type.Boolean({ description: "Include raw film.html in inspect output." })),
+		width: Type.Optional(Type.Number({ description: "Stage width in px for init (default 1080 or 1920)." })),
+		height: Type.Optional(Type.Number({ description: "Stage height in px for init (default 1920 or 1080)." })),
+		fps: Type.Optional(Type.Number({ description: "Target frame rate for render/export (default 30)." })),
+		quality: Type.Optional(StringEnum(["fast", "balanced", "high"], { description: "Hardware render quality preset." })),
+		preview: Type.Optional(Type.Boolean({ description: "Use fast preview profile for render." })),
+		format: Type.Optional(
+			StringEnum(["fcpxml", "otio", "jianying", "srt", "vtt"], {
+				description: "Export format for action='export'.",
+			}),
+		),
+		outputPath: Type.Optional(Type.String({ description: "Optional explicit output path for render/export." })),
+		entryId: Type.Optional(Type.String({ description: "History snapshot id for action='restore'." })),
+		subAction: Type.Optional(
+			StringEnum(["list", "add", "set", "remove", "delete", "restore"], {
+				description: "Sub-operation for action='history' or action='markers'.",
+			}),
+		),
+		id: Type.Optional(Type.String({ description: "Marker id for markers add/set/remove." })),
+		t: Type.Optional(Type.Number({ description: "Marker timestamp in seconds." })),
+		clip: Type.Optional(Type.String({ description: "Optional clip id attached to a marker." })),
+		name: Type.Optional(Type.String({ description: "Marker label text." })),
+		color: Type.Optional(Type.String({ description: "Marker hex color (default #F59E0B)." })),
+		targetLufs: Type.Optional(Type.Number({ description: "Voice loudness target in LUFS for mix (default -16)." })),
+		duckDb: Type.Optional(Type.Number({ description: "Music duck attenuation in dB under speech (default 10)." })),
+		apply: Type.Optional(Type.Boolean({ description: "Write computed mix gains to film.html (default true)." })),
 	});
 
 	pi.registerTool({
 		name: "film",
 		label: "Film Director",
 		description:
-			"Edit, inspect, review, mix, render, and export OpenFilm Protocol 0.1 projects (film.html + .openfilm/{markers.json,ai.json,history/}). Actions: init, inspect, apply, history, restore, markers, mix, render, export. Respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) and baseRev optimistic concurrency.",
+			"Edit, inspect, review, mix, render, and export OpenFilm Protocol 0.1 projects (film.html + .openfilm/{markers.json,ai.json,history/}). Actions: init, inspect, apply, history, restore, markers, mix, render, export. Supports M0-M3 multi-layer HTML/video compositing, ACEScct color/CTF/LUT, audio DSP (VoiceClean, VoiceEnhance, STFT Clean, 15 Place presets, EQ), GPU stabilize/deflicker, and respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) with baseRev optimistic concurrency.",
 		promptSnippet:
-			"Collaborative OpenFilm film.html Director tool (init/inspect/apply/history/markers/mix/render/export).",
+			"Collaborative OpenFilm film.html Director tool (init/inspect/apply/history/restore/markers/mix/render/export).",
 		promptGuidelines: [
-			"Always run film(action=\"inspect\", projectDir) before film(action=\"apply\") and pass baseRev to avoid overwriting user edits.",
+			'Always run film(action="inspect", projectDir) before film(action="apply") and pass baseRev to avoid overwriting user edits.',
 			"Store visual/text/audio tweaks in clip overrides via ops; never mutate locked tracks or human-locked properties.",
 			"Emit structured references like film.html#t=1.2,3.4&xywh=0.1,0.2,0.4,0.3&clip=id when referring to specific shots.",
 		],
@@ -1382,14 +1419,43 @@ export default async function (pi: ExtensionAPI) {
 		defaultActive: initial.has("video_engine"),
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		parameters: FilmParams,
-		renderCall(args, theme) {
-			const action = String(args.action || "inspect");
-			const dir = String(args.projectDir || "");
-			return `${theme.bold("film")} ${theme.fg("accent", action)}${dir ? ` ${theme.fg("muted", dir.slice(-48))}` : ""}`;
+		outputSchema: FilmOutputSchema,
+		prepareArguments(raw) {
+			if (!raw || typeof raw !== "object") return raw as Static<typeof FilmParams>;
+			return normalizePathFields(raw as Record<string, unknown>, ["projectDir", "outputPath"]) as Static<typeof FilmParams>;
 		},
-		async execute(_toolCallId, params, signal, onUpdate) {
+		renderCall(args, theme) {
+			const action = typeof args?.action === "string" ? args.action : "inspect";
+			const dir = typeof args?.projectDir === "string" ? args.projectDir : "";
+			const out = args?.outputPath ? ` → ${String(args.outputPath)}` : "";
+			return textComponent([`${theme.bold("film")} ${theme.fg("accent", action)}${dir ? ` ${theme.fg("muted", dir.slice(-48))}` : ""}${theme.fg("muted", out)}`]);
+		},
+		renderResult(result, opts, theme) {
+			const d = (result.details ?? {}) as Record<string, unknown>;
+			let summary = theme.fg("muted", typeof d.stage === "string" ? `${d.stage} ${d.progress ?? 0}%` : "ok");
+			if (Array.isArray(d.affectedClipIds) && typeof d.rev === "string") {
+				const tag = d.dryRun === true ? "[dryRun] " : "";
+				summary = theme.fg("success", `${tag}rev ${d.rev.slice(0, 7)} · ${d.affectedClipIds.length} clip(s)`);
+			} else if (Array.isArray(d.files) && d.files.length > 0) {
+				summary = theme.fg("success", `exported ${d.files.length} file(s) → ${String(d.files[0])}`);
+			} else if (typeof d.outputPath === "string" || typeof d.path === "string") {
+				const out = String(d.outputPath ?? d.path);
+				const tier = typeof d.executionTier === "string" ? `${d.executionTier} ` : "";
+				summary = theme.fg("success", `${tier}→ ${out}`);
+			} else if (typeof d.rev === "string") {
+				const tier = typeof d.executionTier === "string" ? ` · ${d.executionTier}` : "";
+				summary = theme.fg("success", `rev ${d.rev.slice(0, 7)}${tier}`);
+			} else if (Array.isArray(d.entries)) {
+				summary = theme.fg("success", `${d.entries.length} snapshot(s)`);
+			} else if (typeof d.count === "number") {
+				summary = theme.fg("success", `${d.count} marker(s)`);
+			}
+			return renderResultWithExpand(summary, result, opts, theme);
+		},
+		async execute(_toolCallId, params: Static<typeof FilmParams>, signal, onUpdate, ctx) {
+			if (signal?.aborted) throw new Error("Cancelled");
 			const action = String(params.action);
-			const body: Record<string, unknown> = { ...params };
+			const body = withRequestCwd(params as unknown as Record<string, unknown>, ctx);
 			delete body.action;
 			let endpoint = `/app/film/${action}`;
 			if (action === "restore") {
@@ -1409,6 +1475,12 @@ export default async function (pi: ExtensionAPI) {
 					},
 				});
 				return buildResultWithImages(done.output ?? (done as unknown as Record<string, unknown>), [], "film");
+			}
+			if (started.status === "failed" || started.status === "cancelled") {
+				const errMsg = typeof started.error === "string" && started.error
+					? started.error
+					: `Film job ${String(started.status)}`;
+				throw new Error(errMsg);
 			}
 			return buildResultWithImages(started, [], "film");
 		},

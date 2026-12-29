@@ -37,6 +37,8 @@ export const BOOLEAN_FLAGS = new Set([
 	"no-cache",
 	"no-end",
 	"dryRun",
+	"noApply",
+	"no-apply",
 	"dry-run",
 	"preview",
 	"includeHtml",
@@ -1352,6 +1354,14 @@ export async function main(rawArgs = process.argv.slice(2)) {
 			body.baseRev = String(flags.baseRev ?? flags["base-rev"]);
 		}
 		if (flags.ops !== undefined) body.ops = JSON.parse(String(flags.ops));
+		if (flags.targetLufs !== undefined || flags["target-lufs"] !== undefined) {
+			body.targetLufs = Number(flags.targetLufs ?? flags["target-lufs"]);
+		}
+		if (flags.duckDb !== undefined || flags["duck-db"] !== undefined) {
+			body.duckDb = Number(flags.duckDb ?? flags["duck-db"]);
+		}
+		if (flags.noApply || flags["no-apply"]) body.apply = false;
+		if (flags.label !== undefined) body.label = String(flags.label);
 		if (flags.dryRun || flags["dry-run"]) body.dryRun = true;
 		if (flags.preview) body.preview = true;
 		if (flags.includeHtml || flags["include-html"]) body.includeHtml = true;
