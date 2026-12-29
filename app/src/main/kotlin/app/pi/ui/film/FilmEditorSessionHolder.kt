@@ -276,6 +276,20 @@ object FilmEditorSessionHolder {
         requestSettledFrame(_state.value.playheadSec, immediate = true)
     }
 
+    /** Opens active project, latest film.html project under filesDir/film-projects, or creates a clean one. */
+    fun openOrCreateDefault(context: Context) {
+        if (_state.value.hasActiveProject) {
+            expandFromComposer()
+            return
+        }
+        val root = File(context.applicationContext.filesDir, "film-projects").apply { mkdirs() }
+        val existing = root.listFiles()
+            ?.filter { it.isDirectory && File(it, FilmProtocol.FILM_FILE).isFile }
+            ?.maxByOrNull { File(it, FilmProtocol.FILM_FILE).lastModified() }
+        val target = existing ?: File(root, "untitled").apply { mkdirs() }
+        openProject(target.absolutePath, expand = true)
+    }
+
     fun closeProject() {
         stopPlayback()
         frameCache.evictAll()

@@ -78,12 +78,14 @@ internal fun FilmEditorComposerChip(
 ) {
     val context = LocalContext.current
     val state by FilmEditorSessionHolder.state.collectAsStateWithLifecycle()
-    val videoEngineEnabled = remember(context, state.projectDir, state.rev, state.isExpanded) {
-        runCatching { DeviceCapabilityStore.get(context).isEnabled(DeviceCapability.VideoEngine) }
-            .getOrDefault(true)
+    val capStore = remember(context) { runCatching { DeviceCapabilityStore.get(context) }.getOrNull() }
+    val capVersion by (capStore?.version ?: kotlinx.coroutines.flow.MutableStateFlow(0)).collectAsStateWithLifecycle()
+    val videoEngineEnabled = remember(capStore, capVersion) {
+        capStore?.isEnabled(DeviceCapability.VideoEngine) ?: false
     }
 
-    val shouldShow = videoEngineEnabled && state.hasActiveProject && !state.isExpanded
+    // Always visible whenever Hardware Video Engine (`video_engine`) is enabled and console is collapsed.
+    val shouldShow = videoEngineEnabled && !state.isExpanded
 
     AnimatedVisibility(
         visible = shouldShow,
@@ -95,10 +97,12 @@ internal fun FilmEditorComposerChip(
         val haptic = LocalHapticFeedback.current
         val view = LocalView.current
         val shape = PiShapes.chip
-        val hasRefOrLive = state.selectedBox != null || state.isPlaying || state.renderJobId != null
-        val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.35f)
+        val hasProject = state.hasActiveProject
+        val hasRefOrLive = hasProject && (state.selectedBox != null || state.isPlaying || state.renderJobId != null)
+        val liveDotColor = androidx.compose.ui.graphics.Color(0xFF60A5FA)
+        val capsuleBg = lerp(palette.pageBg, palette.cardBg, 0.38f)
         val borderColor = if (hasRefOrLive) {
-            palette.accent.copy(alpha = 0.44f)
+            liveDotColor.copy(alpha = 0.55f)
         } else {
             palette.borderMuted.copy(alpha = 0.58f)
         }
@@ -108,7 +112,7 @@ internal fun FilmEditorComposerChip(
             modifier = Modifier
                 .piPressScale(interaction, pressedScale = PiMotion.pressScale)
                 .height(28.dp)
-                .widthIn(max = 152.dp)
+                .widthIn(max = 156.dp)
                 .piSurface(
                     depth = PiDepth.Flat,
                     shape = shape,
@@ -119,18 +123,20 @@ internal fun FilmEditorComposerChip(
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = LocalIndication.current,
-                    onClickLabel = tr("展开影片导演台", "Open Film Director"),
+                    onClickLabel = tr("打开影片导演台", "Open Film Director"),
                     onClick = {
                         PiTactile.tick(view)
-                        FilmEditorSessionHolder.expandFromComposer()
+                        FilmEditorSessionHolder.openOrCreateDefault(context)
                         onExpandEditor()
                     },
-                    onLongClickLabel = tr("引用当前画面到输入框", "Quote current frame"),
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        PiTactile.confirm(view)
-                        onQuoteRef(state.buildRef().format())
-                    },
+                    onLongClickLabel = if (hasProject) tr("引用当前画面到输入框", "Quote current frame") else null,
+                    onLongClick = if (hasProject) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            PiTactile.confirm(view)
+                            onQuoteRef(state.buildRef().format())
+                        }
+                    } else null,
                 )
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -141,32 +147,34 @@ internal fun FilmEditorComposerChip(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(palette.accent),
+                        .background(liveDotColor),
                 )
             } else {
                 PiIcon(
                     icon = PiIcons.Movie,
                     size = PiIconSize.Inline,
-                    tint = palette.accent.copy(alpha = 0.90f),
+                    tint = palette.text.copy(alpha = 0.80f),
                     contentDescription = null,
                 )
             }
             Text(
-                text = state.projectName.ifBlank { tr("导演台", "Film") },
+                text = if (hasProject) state.projectName.ifBlank { tr("导演台", "Film") } else tr("导演台", "Film"),
                 modifier = Modifier.weight(1f, fill = false),
                 style = PiType.chipLabel,
                 color = palette.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = FilmCaptions.formatTimecode(state.playheadSec),
-                color = palette.muted,
-                fontSize = 10.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
+            if (hasProject) {
+                Text(
+                    text = FilmCaptions.formatTimecode(state.playheadSec),
+                    color = palette.muted,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
