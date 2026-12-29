@@ -83,11 +83,52 @@ data class FilmEditorUiState(
     val abLoopEnabled: Boolean = false,
     val waveforms: Map<String, FloatArray> = emptyMap(),
     val scopeData: app.pi.film.color.FilmScopeData? = null,
+    val mediaDurationsSec: Map<String, Double> = emptyMap(),
+    val clipThumbnails: Map<String, List<Bitmap>> = emptyMap(),
+    val liveGradeOverride: FilmColorGrade? = null,
 ) {
     val hasActiveProject: Boolean get() = projectDir != null && doc != null
 
     val selectedClip: FilmClip?
         get() = selectedClipId?.let { id -> doc?.findClip(id)?.second }
+
+    fun clipDurationSec(clip: FilmClip): Double {
+        val inSec = clip.fragment.startSec ?: 0.0
+        val srcLen = when {
+            clip.fragment.endSec != null -> (clip.fragment.endSec - inSec).coerceAtLeast(0.05)
+            mediaDurationsSec[clip.src] != null -> (mediaDurationsSec[clip.src]!! - inSec).coerceAtLeast(0.05)
+            clip.kind == FilmClipKind.STILL -> 3.0
+            clip.kind == FilmClipKind.PAGE -> 4.0
+            else -> 3.0
+        }
+        return srcLen / clip.speed.coerceAtLeast(0.1)
+    }
+
+    fun activeVideoClipAt(sec: Double): FilmClip? {
+        val d = doc ?: return null
+        for (track in d.tracks) {
+            if (track.hidden || track.isCaptionTrack) continue
+            for (clip in track.clips) {
+                if (clip.disabled || clip.kind != FilmClipKind.VIDEO) continue
+                val dur = clipDurationSec(clip)
+                if (sec >= clip.atSec - 0.02 && sec <= clip.atSec + dur + 0.02) return clip
+            }
+        }
+        return null
+    }
+
+    fun activePageClipAt(sec: Double): FilmClip? {
+        val d = doc ?: return null
+        for (track in d.tracks) {
+            if (track.hidden || track.isCaptionTrack) continue
+            for (clip in track.clips) {
+                if (clip.disabled || clip.kind != FilmClipKind.PAGE) continue
+                val dur = clipDurationSec(clip)
+                if (sec >= clip.atSec && sec <= clip.atSec + dur) return clip
+            }
+        }
+        return null
+    }
 
     fun buildRef(): FilmRef = FilmRef(
         path = projectDir?.let { "${File(it).name}/${FilmProtocol.FILM_FILE}" } ?: FilmProtocol.FILM_FILE,
@@ -123,7 +164,7 @@ object FilmEditorSessionHolder {
     fun clearCaches(aggressive: Boolean) {
         if (aggressive) {
             frameCache.evictAll()
-            _state.update { it.copy(scrubPreviewBitmap = null) }
+            _state.update { it.copy(scrubPreviewBitmap = null, clipThumbnails = emptyMap()) }
         } else {
             frameCache.trimToSize(8 * 1024)
         }
@@ -169,11 +210,12 @@ object FilmEditorSessionHolder {
                     FilmHistoryStore(dir).record(emptyHtml, actor = "user", label = "New film.html")
                 }
                 val doc = FilmDocParser.parse(filmFile.readText(Charsets.UTF_8))
+                val durations = probeMediaDurations(dir, doc)
                 val markers = FilmSidecarStore.loadMarkers(dir)
                 val history = FilmHistoryStore(dir).list()
-                val plan = FilmCompiler.compile(doc)
+                val plan = FilmCompiler.compile(doc, mediaDurationsSec = durations)
                 val cues = loadAllCues(dir, doc)
-                LoadedProject(doc, markers, history, plan.totalDurationSec, cues, plan.tier.name.substringBefore('_'), plan.requiredWebViewLayers, plan.warnings)
+                LoadedProject(doc, markers, history, plan.totalDurationSec, cues, plan.tier.name.substringBefore('_'), plan.requiredWebViewLayers, plan.warnings, durations)
             }
             val targetTime = (initialRef?.startSec ?: 0.0).coerceIn(0.0, loaded.durationSec.coerceAtLeast(0.1))
             val targetBox = if (initialRef?.hasBox == true) {
@@ -200,6 +242,7 @@ object FilmEditorSessionHolder {
                     executionTierLabel = loaded.tierLabel,
                     requiredWebViewLayers = loaded.webViewLayers,
                     planWarnings = loaded.warnings,
+                    mediaDurationsSec = loaded.durations,
                     isExpanded = expand,
                     isCollapsedToComposer = !expand,
                     errorMessage = null,
@@ -208,6 +251,7 @@ object FilmEditorSessionHolder {
             }
             requestSettledFrame(targetTime, immediate = true)
             refreshWaveforms(dir.absolutePath, loaded.doc)
+            refreshClipThumbnails(dir.absolutePath, loaded.doc)
         }
     }
 
@@ -349,12 +393,61 @@ object FilmEditorSessionHolder {
         _state.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
-    /** Progressive 3-tier scrub: instant playhead move during drag, exact frame decode after 120ms settle. */
+    /** Progressive 3-tier scrub: instant playhead update; ExoPlayer renders live frames and fallback retriever settles when paused. */
     fun seekTo(sec: Double, dragging: Boolean) {
         val dur = _state.value.durationSec.coerceAtLeast(0.1)
         val clamped = sec.coerceIn(0.0, dur)
         _state.update { it.copy(playheadSec = clamped, isScrubbing = dragging) }
-        requestSettledFrame(clamped, immediate = !dragging)
+        if (!dragging && !_state.value.isPlaying) {
+            requestSettledFrame(clamped, immediate = true)
+        }
+    }
+
+    /** Called by the real Media3 ExoPlayer clock inside `ScreeningCanvas` (or HTML/still clock when no video is active). */
+    fun setPlayheadFromPlayer(sec: Double) {
+        val cur = _state.value
+        val dur = cur.durationSec.coerceAtLeast(0.1)
+        val rStart = cur.rangeStartSec
+        val rEnd = cur.rangeEndSec
+        val loopOn = cur.abLoopEnabled && rStart != null && rEnd != null && rEnd > rStart
+        if (loopOn) {
+            val endAt = rEnd.coerceAtMost(dur)
+            val startAt = rStart.coerceIn(0.0, endAt)
+            if (sec >= endAt - 0.03) {
+                _state.update { it.copy(playheadSec = startAt) }
+                return
+            }
+        } else if (sec >= dur - 0.03) {
+            _state.update { it.copy(playheadSec = dur, isPlaying = false) }
+            requestSettledFrame(dur, immediate = true)
+            return
+        }
+        _state.update { it.copy(playheadSec = sec.coerceIn(0.0, dur)) }
+    }
+
+    fun setLiveGradeOverride(grade: FilmColorGrade?) {
+        _state.update { it.copy(liveGradeOverride = grade) }
+    }
+
+    fun toggleSelectedTreat(stabilize: Boolean? = null, deflicker: Boolean? = null) {
+        val clip = _state.value.selectedClip ?: return
+        val parts = clip.style.orEmpty()
+            .split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        fun setProp(name: String, enabled: Boolean) {
+            parts.removeAll { it.startsWith("$name:", ignoreCase = true) }
+            if (enabled) parts.add("$name: 0.7")
+        }
+        stabilize?.let { setProp("--of-stabilize", it) }
+        deflicker?.let { setProp("--of-deflicker", it) }
+        val label = when {
+            stabilize != null -> if (stabilize) "Enable stabilize" else "Disable stabilize"
+            deflicker != null -> if (deflicker) "Enable deflicker" else "Disable deflicker"
+            else -> "Update treatment"
+        }
+        applyUserOp(FilmOp.UpdateClipAttrs(clipId = clip.id, style = parts.joinToString("; ")), label)
     }
 
     fun togglePlayback() {
@@ -362,47 +455,26 @@ object FilmEditorSessionHolder {
             stopPlayback()
             return
         }
-        val dur = _state.value.durationSec
+        val st = _state.value
+        val dur = st.durationSec
         if (dur <= 0.1) return
-        val startSt = _state.value
-        val loopStart = if (startSt.abLoopEnabled && startSt.rangeStartSec != null && startSt.rangeEndSec != null) {
-            startSt.rangeStartSec.coerceIn(0.0, dur)
-        } else 0.0
-        val initPlayhead = if (startSt.abLoopEnabled && startSt.playheadSec !in loopStart..(startSt.rangeEndSec ?: dur)) {
-            loopStart
-        } else startSt.playheadSec
-        _state.update { it.copy(isPlaying = true, playheadSec = initPlayhead) }
-        playbackJob?.cancel()
-        playbackJob = scope.launch {
-            val stepMs = 50L
-            while (_state.value.isPlaying) {
-                delay(stepMs)
-                val cur = _state.value
-                val loopOn = cur.abLoopEnabled && cur.rangeStartSec != null && cur.rangeEndSec != null && cur.rangeEndSec > cur.rangeStartSec
-                val endAt = if (loopOn) cur.rangeEndSec!!.coerceAtMost(dur) else dur
-                val restartAt = if (loopOn) cur.rangeStartSec!!.coerceIn(0.0, endAt) else 0.0
-                val next = cur.playheadSec + stepMs / 1000.0
-                if (next >= endAt) {
-                    if (loopOn) {
-                        _state.update { it.copy(playheadSec = restartAt) }
-                        requestSettledFrame(restartAt, immediate = true)
-                    } else {
-                        _state.update { it.copy(playheadSec = 0.0, isPlaying = false) }
-                        requestSettledFrame(0.0, immediate = true)
-                        break
-                    }
-                } else {
-                    _state.update { it.copy(playheadSec = next) }
-                    requestSettledFrame(next, immediate = false)
-                }
-            }
+        val rStart = st.rangeStartSec
+        val rEnd = st.rangeEndSec
+        val loopOn = st.abLoopEnabled && rStart != null && rEnd != null && rEnd > rStart
+        val initPlayhead = when {
+            loopOn && st.playheadSec !in rStart..rEnd -> rStart.coerceIn(0.0, dur)
+            st.playheadSec >= dur - 0.15 -> 0.0
+            else -> st.playheadSec
         }
+        _state.update { it.copy(isPlaying = true, playheadSec = initPlayhead, isScrubbing = false) }
     }
 
     fun stopPlayback() {
         playbackJob?.cancel()
         playbackJob = null
+        val t = _state.value.playheadSec
         _state.update { it.copy(isPlaying = false) }
+        requestSettledFrame(t, immediate = true)
     }
 
     fun applyUserOp(op: FilmOp, label: String = op.opName) {
@@ -437,7 +509,7 @@ object FilmEditorSessionHolder {
                     FilmSidecarStore.saveMarkers(dir, res.markers)
                     FilmSidecarStore.saveAiState(dir, res.aiState)
                     val hist = FilmHistoryStore(dir).list()
-                    val plan = FilmCompiler.compile(res.doc)
+                    val plan = FilmCompiler.compile(res.doc, mediaDurationsSec = st.mediaDurationsSec)
                     Triple(res, hist, plan)
                 } else {
                     Triple(res, st.history, null)
@@ -509,7 +581,8 @@ object FilmEditorSessionHolder {
                 val doc = FilmHistoryStore(dir).restore(entryId) ?: return@withContext null
                 val markers = FilmSidecarStore.loadMarkers(dir)
                 val hist = FilmHistoryStore(dir).list()
-                val plan = FilmCompiler.compile(doc)
+                val durations = probeMediaDurations(dir, doc)
+                val plan = FilmCompiler.compile(doc, mediaDurationsSec = durations)
                 Triple(doc, markers to hist, plan)
             }
             if (restored != null) {
@@ -544,12 +617,23 @@ object FilmEditorSessionHolder {
         val src = if (st.projectDir != null && path.startsWith(st.projectDir)) {
             path.removePrefix(st.projectDir).trimStart('/')
         } else path
+        val probedDur = if (!isImage) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(path)
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { it / 1000.0 }
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { mmr.release() }
+            }
+        } else null
         val clip = FilmClip(
             id = "clip_${UUID.randomUUID().toString().take(6)}",
             kind = kind,
             src = src,
-            fragment = if (isImage) MediaFragment(0.0, 3.0) else MediaFragment(0.0, 5.0),
-            atSec = doc.estimateDurationSec(),
+            fragment = if (isImage) MediaFragment(0.0, 3.0) else MediaFragment(0.0, (probedDur ?: 5.0).coerceAtLeast(0.2)),
+            atSec = st.durationSec.takeIf { it > 0.5 } ?: doc.estimateDurationSec(),
         )
         val targetTrack = if (isAudio) {
             doc.tracks.indexOfFirst { !it.isCaptionTrack && it.clips.all { c -> c.kind == FilmClipKind.SOUND } }
@@ -660,7 +744,7 @@ object FilmEditorSessionHolder {
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val plan = FilmCompiler.compile(doc)
+                    val plan = FilmCompiler.compile(doc, mediaDurationsSec = st.mediaDurationsSec)
                     val useMultiLayer = plan.requiresMultiLayerPipeline()
                     if (useMultiLayer) {
                         PiStudioEngine.startFilmMultiLayerRender(
@@ -746,18 +830,10 @@ object FilmEditorSessionHolder {
         settleFrameJob = scope.launch {
             if (!immediate) delay(120L)
             val st = _state.value
-            val doc = st.doc ?: return@launch
             val dirPath = st.projectDir ?: return@launch
-            val activeClip = doc.tracks
-                .filterNot { it.hidden || it.isCaptionTrack }
-                .flatMap { it.clips }
-                .firstOrNull { c ->
-                    !c.disabled && c.kind == FilmClipKind.VIDEO &&
-                        filmSec >= c.atSec &&
-                        filmSec <= c.atSec + ((c.fragment.endSec ?: (c.fragment.startSec ?: 0.0) + 10.0) - (c.fragment.startSec ?: 0.0)) / c.speed.coerceAtLeast(0.1)
-                } ?: return@launch
+            val activeClip = st.activeVideoClipAt(filmSec) ?: return@launch
 
-            val srcOffsetSec = (activeClip.fragment.startSec ?: 0.0) + (filmSec - activeClip.atSec) * activeClip.speed
+            val srcOffsetSec = (activeClip.fragment.startSec ?: 0.0) + (filmSec - activeClip.atSec).coerceAtLeast(0.0) * activeClip.speed
             val bucketMs = (srcOffsetSec * 10.0).roundToLong() * 100L
             val cacheKey = "${activeClip.src}@$bucketMs"
             frameCache.get(cacheKey)?.let { hit ->
@@ -771,7 +847,6 @@ object FilmEditorSessionHolder {
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(file.absolutePath)
-                    // Mobile optimization: decode crisp 960px thumbnail instead of full 4K ARGB_8888 (~16x less RAM).
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
                         retriever.getScaledFrameAtTime(
                             bucketMs * 1000L,
@@ -792,6 +867,70 @@ object FilmEditorSessionHolder {
                 frameCache.put(cacheKey, bmp)
                 _state.update { it.copy(scrubPreviewBitmap = bmp) }
                 refreshScopeIfNeeded(bmp)
+            }
+        }
+    }
+
+    private fun probeMediaDurations(dir: File, doc: FilmDoc): Map<String, Double> {
+        val out = LinkedHashMap<String, Double>()
+        for (clip in doc.allClips()) {
+            if (clip.kind != FilmClipKind.VIDEO && clip.kind != FilmClipKind.SOUND) continue
+            if (out.containsKey(clip.src)) continue
+            val file = if (clip.src.startsWith("/")) File(clip.src) else File(dir, clip.src)
+            if (!file.isFile) continue
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                if (durMs != null && durMs > 0L) {
+                    out[clip.src] = durMs / 1000.0
+                }
+            } catch (_: Exception) {
+                // ignore unreadable media
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
+        return out
+    }
+
+    private fun refreshClipThumbnails(dirPath: String, doc: FilmDoc) {
+        scope.launch {
+            val thumbs = withContext(Dispatchers.IO) {
+                val map = LinkedHashMap<String, List<Bitmap>>()
+                val durs = _state.value.mediaDurationsSec
+                for (clip in doc.allClips()) {
+                    if (clip.kind != FilmClipKind.VIDEO) continue
+                    val file = if (clip.src.startsWith("/")) File(clip.src) else File(dirPath, clip.src)
+                    if (!file.isFile) continue
+                    val inSec = clip.fragment.startSec ?: 0.0
+                    val endSec = clip.fragment.endSec ?: durs[clip.src] ?: (inSec + 3.0)
+                    val span = (endSec - inSec).coerceAtLeast(0.2)
+                    val count = 6
+                    val list = ArrayList<Bitmap>(count)
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(file.absolutePath)
+                        for (i in 0 until count) {
+                            val tUs = ((inSec + span * (i + 0.5) / count) * 1_000_000.0).toLong()
+                            val bmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                                mmr.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 144, 84)
+                            } else {
+                                mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            }
+                            if (bmp != null) list.add(bmp)
+                        }
+                    } catch (_: Exception) {
+                        // ignore thumbnail failure
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                    if (list.isNotEmpty()) map[clip.id] = list
+                }
+                map
+            }
+            if (thumbs.isNotEmpty()) {
+                _state.update { it.copy(clipThumbnails = thumbs) }
             }
         }
     }
@@ -817,5 +956,6 @@ object FilmEditorSessionHolder {
         val tierLabel: String = "M1",
         val webViewLayers: Int = 0,
         val warnings: List<String> = emptyList(),
+        val durations: Map<String, Double> = emptyMap(),
     )
 }
