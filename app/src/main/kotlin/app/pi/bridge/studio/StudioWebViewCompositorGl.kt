@@ -1,6 +1,5 @@
 package app.pi.bridge.studio
 
-import android.graphics.Color
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import androidx.annotation.OptIn
@@ -14,36 +13,26 @@ import java.nio.ByteOrder
 /**
  * Pure OpenGL ES 2.0 compositor for [StudioGpuEffects.WebViewOesCompositeEffect].
  *
- * Owns the OES/2D overlay textures, lazy 3-tier composite shader programs (passthrough,
- * fast video-FX, full W3C mask/clip/blend superset), separable Gaussian blur pyramid,
- * 1ms GPU FBO alpha self-probe, and 3x3 Atlas stamp verification FBO readback.
+ * Owns the OES/2D overlay textures, single zero-copy OES passthrough shader program,
+ * optional 1ms GPU FBO alpha self-probe (only for transparent Hybrid Media3-LUT HUDs),
+ * and 3x3 Atlas 4px stamp verification FBO readback.
  */
 @OptIn(UnstableApi::class)
 internal class StudioWebViewCompositorGl(
-    private val authoredHeight: Int,
     private val transparentBackground: Boolean,
-    private val bgColorArgb: Int,
-    private val applyVideoDomFx: Boolean,
 ) {
     val oesTexId: Int = StudioGlShaders.createOesTextureId()
     val overlay2dTexId: Int = StudioGlShaders.create2dTextureId()
 
-    private fun compileCompositeProgram(fragShader: String): GlProgram =
-        GlProgram(StudioGlShaders.VERTEX_SHADER, fragShader).apply {
+    private val passthroughProgram: GlProgram =
+        GlProgram(StudioGlShaders.VERTEX_SHADER, StudioGlShaders.OES_PASSTHROUGH_FRAG_SHADER).apply {
             setBufferAttribute(
                 "aFramePosition",
                 GlUtil.getNormalizedCoordinateBounds(),
                 GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
             )
         }
-
-    private val passthroughProgram: GlProgram =
-        compileCompositeProgram(StudioGlShaders.OES_PASSTHROUGH_FRAG_SHADER)
-    private var fastVidFxProgram: GlProgram? = null
-    private var fullVidFxProgram: GlProgram? = null
     private var passthroughGlChecked = false
-    private var fastVidFxGlChecked = false
-    private var fullVidFxGlChecked = false
 
     private var stampFboId: Int = 0
     private var stampTexId: Int = 0
@@ -54,21 +43,6 @@ internal class StudioWebViewCompositorGl(
     private val stampPrevFbo = IntArray(1)
     private val stampPrevViewport = IntArray(4)
 
-    private val texelFlagsBuf = FloatArray(4)
-    private val bgMetaBuf = FloatArray(4)
-    private val poly0Buf = FloatArray(4)
-    private val poly1Buf = FloatArray(4)
-    private val poly2Buf = FloatArray(4)
-    private val poly3Buf = FloatArray(4)
-    private val poly4Buf = FloatArray(4)
-    private val poly5Buf = FloatArray(4)
-    private val poly6Buf = FloatArray(4)
-    private val poly7Buf = FloatArray(4)
-
-    private val gaussianBlur = StudioSeparableGaussianBlur()
-    private val vidFxState = StudioVideoDomBridge.VideoGpuTransformState.mutableIdentity()
-    private var cachedFxPayload: String = ""
-
     fun configureOesNearestFilter() {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
@@ -77,9 +51,9 @@ internal class StudioWebViewCompositorGl(
     }
 
     /**
-     * 1ms GPU FBO self-probe (runs at most ONCE per process on the Media3 GL thread):
-     * renders a blank transparent VirtualDisplay OES frame into a 4x4 RGBA FBO (cleared
-     * to opaque magenta first so any draw failure safely returns false) and reads back 64 bytes.
+     * 1ms GPU FBO self-probe (only executed if a Hybrid Media3-LUT render requests a transparent
+     * WebView HUD): renders a blank transparent VirtualDisplay OES frame into a 4x4 RGBA FBO
+     * cleared to opaque magenta first and reads back 64 bytes.
      */
     fun probeOesAlphaTransparent(stMatrix: FloatArray): Boolean {
         val prevFbo = IntArray(1)
@@ -107,7 +81,6 @@ internal class StudioWebViewCompositorGl(
 
             GLES20.glViewport(0, 0, 4, 4)
             GLES20.glDisable(GLES20.GL_BLEND)
-            // Clear to opaque magenta (alpha=255) so a missing draw NEVER false-positives!
             GLES20.glClearColor(1f, 0f, 1f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
@@ -292,134 +265,27 @@ internal class StudioWebViewCompositorGl(
 
     fun drawCompositeFrame(
         inputTexId: Int,
-        inputTexW: Int,
-        inputTexH: Int,
-        renderW: Int,
-        renderH: Int,
-        usingScaledIframeHost: Boolean,
         useBitmapAlphaOverlay: Boolean,
         stMatrix: FloatArray,
         tileBounds: FloatArray,
         alpha: Float,
-        frameFxPayload: String,
     ) {
         try {
-            val fxRefH = if (usingScaledIframeHost) authoredHeight.coerceAtLeast(1) else renderH.coerceAtLeast(1)
-            val vidState = if (!applyVideoDomFx || frameFxPayload.isEmpty()) {
-                StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
-            } else {
-                if (frameFxPayload != cachedFxPayload) {
-                    StudioVideoDomBridge.parseVideoTransformPayloadInto(frameFxPayload, fxRefH, vidFxState)
-                    cachedFxPayload = frameFxPayload
-                }
-                vidFxState
-            }
-            val safeW = renderW.coerceAtLeast(1).toFloat()
-            val safeH = renderH.coerceAtLeast(1).toFloat()
-            val vidActive = vidState.hasTransformOrClip || vidState.hasColorFilter
-            val effectiveTexId = if (vidState.blurPx >= 0.25f && (vidActive || transparentBackground || alpha < 0.999f)) {
-                gaussianBlur.blurIfNeeded(
-                    inputTexId = inputTexId,
-                    srcW = inputTexW,
-                    srcH = inputTexH,
-                    sigmaPx = vidState.blurPx * (inputTexH.toFloat() / fxRefH.toFloat()),
-                )
-            } else {
-                inputTexId
-            }
-            val needsFullVidFx = vidActive && (
-                vidState.blendMode != 0 ||
-                    vidState.maskType != StudioVideoDomBridge.MASK_NONE ||
-                    vidState.shapeType != StudioVideoDomBridge.SHAPE_NONE
-                )
-            val activeProgram = when {
-                !vidActive -> passthroughProgram
-                !needsFullVidFx -> fastVidFxProgram ?: compileCompositeProgram(StudioGlShaders.OES_FAST_VIDFX_FRAG_SHADER).also {
-                    fastVidFxProgram = it
-                }
-                else -> fullVidFxProgram ?: compileCompositeProgram(StudioGlShaders.OES_COMPOSITE_FRAG_SHADER).also {
-                    fullVidFxProgram = it
-                }
-            }
-            activeProgram.use()
-            activeProgram.setSamplerTexIdUniform("uTexSampler", effectiveTexId, 0)
-            activeProgram.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
-            activeProgram.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
-            activeProgram.setFloatsUniform("uOverlayMatrix", stMatrix)
-            activeProgram.setFloatsUniform("uTileBounds", tileBounds)
-            activeProgram.setFloatUniform("uOverlayAlpha", alpha)
-            activeProgram.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
-            if (!vidActive) {
-                val skipBase = !transparentBackground && alpha >= 0.999f
-                activeProgram.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
-            } else {
-                texelFlagsBuf[0] = 1f / safeW
-                texelFlagsBuf[1] = 1f / safeH
-                texelFlagsBuf[2] = if (vidState.hasTransformOrClip) 1f else 0f
-                texelFlagsBuf[3] = if (vidState.hasColorFilter) 1f else 0f
-                bgMetaBuf[0] = Color.red(bgColorArgb) / 255f
-                bgMetaBuf[1] = Color.green(bgColorArgb) / 255f
-                bgMetaBuf[2] = Color.blue(bgColorArgb) / 255f
-                bgMetaBuf[3] = safeW / safeH
-                activeProgram.setFloatsUniform("uVideoTexelAndFlags", texelFlagsBuf)
-                activeProgram.setFloatsUniform("uVideoInvRow0", vidState.invRow0)
-                activeProgram.setFloatsUniform("uVideoInvRow1", vidState.invRow1)
-                activeProgram.setFloatsUniform("uVideoInvRow2", vidState.invRow2)
-                activeProgram.setFloatsUniform("uVideoClipRect", vidState.clipRect)
-                activeProgram.setFloatsUniform("uVideoClipRadii", vidState.clipRadii)
-                activeProgram.setFloatsUniform("uVideoColorRow0", vidState.colorRow0)
-                activeProgram.setFloatsUniform("uVideoColorRow1", vidState.colorRow1)
-                activeProgram.setFloatsUniform("uVideoColorRow2", vidState.colorRow2)
-                activeProgram.setFloatsUniform("uVideoBgAndMeta", bgMetaBuf)
-                if (needsFullVidFx) {
-                    activeProgram.setFloatUniform("uSkipBaseSample", 0f)
-                    activeProgram.setFloatsUniform("uVideoClipInv0", vidState.clipInv0)
-                    activeProgram.setFloatsUniform("uVideoClipInv1", vidState.clipInv1)
-                    activeProgram.setFloatsUniform("uVideoClipInv2", vidState.clipInv2)
-                    activeProgram.setFloatsUniform("uVideoClipShape", vidState.clipShape)
-                    activeProgram.setFloatsUniform("uVideoClipShapeRadii", vidState.clipShapeRadii)
-                    if (vidState.shapeType == StudioVideoDomBridge.SHAPE_POLYGON) {
-                        val pp = vidState.polyPts
-                        System.arraycopy(pp, 0, poly0Buf, 0, 4)
-                        System.arraycopy(pp, 4, poly1Buf, 0, 4)
-                        System.arraycopy(pp, 8, poly2Buf, 0, 4)
-                        System.arraycopy(pp, 12, poly3Buf, 0, 4)
-                        System.arraycopy(pp, 16, poly4Buf, 0, 4)
-                        System.arraycopy(pp, 20, poly5Buf, 0, 4)
-                        System.arraycopy(pp, 24, poly6Buf, 0, 4)
-                        System.arraycopy(pp, 28, poly7Buf, 0, 4)
-                        activeProgram.setFloatsUniform("uVideoPoly0", poly0Buf)
-                        activeProgram.setFloatsUniform("uVideoPoly1", poly1Buf)
-                        activeProgram.setFloatsUniform("uVideoPoly2", poly2Buf)
-                        activeProgram.setFloatsUniform("uVideoPoly3", poly3Buf)
-                        activeProgram.setFloatsUniform("uVideoPoly4", poly4Buf)
-                        activeProgram.setFloatsUniform("uVideoPoly5", poly5Buf)
-                        activeProgram.setFloatsUniform("uVideoPoly6", poly6Buf)
-                        activeProgram.setFloatsUniform("uVideoPoly7", poly7Buf)
-                    }
-                    activeProgram.setFloatsUniform("uVideoMask0", vidState.mask0)
-                    activeProgram.setFloatsUniform("uVideoMask1", vidState.mask1)
-                    activeProgram.setFloatsUniform("uVideoMask2", vidState.mask2)
-                    activeProgram.setFloatsUniform("uVideoMaskInv0", vidState.maskInv0)
-                    activeProgram.setFloatsUniform("uVideoMaskInv1", vidState.maskInv1)
-                    activeProgram.setFloatsUniform("uVideoMaskInv2", vidState.maskInv2)
-                }
-            }
-            activeProgram.bindAttributesAndUniforms()
+            val skipBase = !transparentBackground && alpha >= 0.999f
+            passthroughProgram.use()
+            passthroughProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            passthroughProgram.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 1)
+            passthroughProgram.setSamplerTexIdUniform("uOverlay2dSampler", overlay2dTexId, 2)
+            passthroughProgram.setFloatsUniform("uOverlayMatrix", stMatrix)
+            passthroughProgram.setFloatsUniform("uTileBounds", tileBounds)
+            passthroughProgram.setFloatUniform("uOverlayAlpha", alpha)
+            passthroughProgram.setFloatUniform("uUse2dOverlay", if (useBitmapAlphaOverlay) 1f else 0f)
+            passthroughProgram.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
+            passthroughProgram.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            when {
-                !vidActive && !passthroughGlChecked -> {
-                    GlUtil.checkGlError()
-                    passthroughGlChecked = true
-                }
-                vidActive && !needsFullVidFx && !fastVidFxGlChecked -> {
-                    GlUtil.checkGlError()
-                    fastVidFxGlChecked = true
-                }
-                needsFullVidFx && !fullVidFxGlChecked -> {
-                    GlUtil.checkGlError()
-                    fullVidFxGlChecked = true
-                }
+            if (!passthroughGlChecked) {
+                GlUtil.checkGlError()
+                passthroughGlChecked = true
             }
         } catch (err: Exception) {
             throw VideoFrameProcessingException("WebViewOesCompositeEffect draw failed: ${err.message}", err)
@@ -427,14 +293,9 @@ internal class StudioWebViewCompositorGl(
     }
 
     fun release() {
-        gaussianBlur.release()
         releaseStampVerifier()
         runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
         runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlay2dTexId), 0) }
         runCatching { passthroughProgram.delete() }
-        runCatching { fastVidFxProgram?.delete() }
-        fastVidFxProgram = null
-        runCatching { fullVidFxProgram?.delete() }
-        fullVidFxProgram = null
     }
 }

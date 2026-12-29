@@ -418,7 +418,7 @@ class StudioRenderOptimizationTest {
     }
 
     @Test
-    fun `clock shim merges body transform for tiled stamp, strips inline video opacity, and walks parentElement`() {
+    fun `clock shim merges body transform for tiled stamp and avoids inline video opacity hacks`() {
         val html = "<html><body><div class=\"vw\"><video id=\"v1\"></video></div></body></html>"
         val tiled1to1 = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
@@ -434,11 +434,9 @@ class StudioRenderOptimizationTest {
         assertFalse(tiled1to1.contains("transform:translateZ(0)!important;"))
         assertTrue(tiled1to1.contains("window.__piSetTileStamp"))
         assertTrue(tiled1to1.contains("im.decoding = 'sync'"))
-        assertTrue(tiled1to1.contains("window.__piExtractVideoGpuState = __piExtractVideoGpuState;"))
-        assertTrue(tiled1to1.contains("cur = cur.parentElement;"))
-        assertTrue(tiled1to1.contains("function isVideoOnlyNode("))
         assertTrue(tiled1to1.contains("[data-start][data-end]"))
         assertFalse(tiled1to1.contains("me.style.setProperty('opacity', '0'"))
+        assertFalse(tiled1to1.contains("__piExtractVideoGpuState"))
 
         val tiledScaled = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
@@ -507,25 +505,27 @@ class StudioRenderOptimizationTest {
     }
 
     @Test
-    fun `deterministic clock shim caches unchanged video state and avoids duplicate animation syncs`() {
+    fun `deterministic clock shim mounts unified VideoHub and tracks video paint rev for stationary reuse`() {
         val injected = StudioWebViewClockShim.injectDeterministicClockShim(
-            html = "<html><head></head><body><video src=\"a.mp4\"></video><div>text</div></body></html>",
+            html = """<html><head></head><body><canvas data-pi-video="1" data-pi-clip-id="v1"></canvas><div>text</div></body></html>""",
             authoredW = 720,
             authoredH = 1280,
             renderW = 720,
             renderH = 1280,
-            transparentBg = true,
+            transparentBg = false,
             disableWillChange = false,
             reportDirtyBand = false,
-            videoNaturalJson = "{\"v1\":[720,1280]}",
             atlasTileStampH = 4,
+            videoHubManifestJson = """{"basePath":"/__pi_demux/s1/","clips":[]}""",
+            mountLocalVideoHub = true,
         )
-        assertTrue(injected.contains("__piVideoChainDirtyRev"))
-        assertTrue(injected.contains("__piComputeVideoWinSig"))
+        assertTrue(injected.contains("window.__piCreateVideoHub"))
+        assertTrue(injected.contains("window.__piVideoHub = window.__piCreateVideoHub("))
+        assertTrue(injected.contains("__piVideoPaintRev"))
         assertTrue(injected.contains("__piAnimStructRev !== __piPreUserAnimRev"))
         assertTrue(injected.contains("Array.isArray(__piLastAnims)"))
         assertTrue(injected.contains("document.images"))
-        assertTrue(injected.contains("document.getElementsByTagName('video')"))
+        assertTrue(injected.contains("canvas[data-pi-video=\"1\"]"))
     }
 
     @Test
@@ -573,8 +573,8 @@ class StudioRenderOptimizationTest {
         assertTrue(previewHost.contains("transform-origin:0 0;transform:scale(0.37500000,0.37592593);"))
         assertTrue(previewHost.contains("window.__piStudioSeek = function(ms, forceRepaint)"))
         assertTrue(previewHost.contains("window.__piStudioWaitReady = function()"))
-        assertTrue(previewHost.contains("window.__piExtractVideoGpuState = function()"))
         assertTrue(previewHost.contains("window.__piStudioNudgeCompositor = function()"))
+        assertTrue(previewHost.contains("window.__piDisposeVideoHub = function()"))
 
         // 1920x1080 -> 3840x2160 4K upscale host
         val upscaleHost = StudioTileAtlas.buildScaledViewportHostHtml(
@@ -606,7 +606,7 @@ class StudioRenderOptimizationTest {
     }
 
     @Test
-    fun `buildScaledViewportHostHtml preserves empty dirty-band sentinel and forwards multi-video hooks`() {
+    fun `buildScaledViewportHostHtml preserves empty dirty-band sentinel and forwards VideoHub disposal`() {
         val host = StudioTileAtlas.buildScaledViewportHostHtml(
             authoredW = 1920,
             authoredH = 1080,
@@ -620,7 +620,7 @@ class StudioRenderOptimizationTest {
             "Empty overlay sentinel (-1:-1) must not be clamped into 0:0",
             host.contains("if (isFinite(t) && isFinite(b) && t >= 0 && b >= 0)"),
         )
-        assertTrue(host.contains("window.__piExtractAllVideoGpuStates = function()"))
-        assertTrue(host.contains("window.__piPresampleAllVideoStates = function(timesCsv)"))
+        assertTrue(host.contains("window.__piDisposeVideoHub = function()"))
+        assertTrue(host.contains("w.__piVideoHub.dispose()"))
     }
 }

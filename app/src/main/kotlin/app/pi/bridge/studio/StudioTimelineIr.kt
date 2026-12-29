@@ -33,7 +33,7 @@ object StudioTimelineIr {
         TIER_0_PASSTHROUGH("tier0_passthrough"),
         /** Media3 hardware `<video>` decode + audio mix + optional single-paint static HTML texture + MediaCodec encode. */
         TIER_1_MEDIA3_HARDWARE("tier1_media3_hardware"),
-        /** Media3 hardware `<video>` decode + audio mix + deterministic zero-copy WebView OES HyperFrames overlay + MediaCodec encode. */
+        /** Unified Chromium + WebCodecs `<video>` & HTML/CSS/WebGL compositing + Media3 hardware audio mix & MediaCodec encode. */
         TIER_2_HYPERFRAMES_OES("tier2_hyperframes_oes"),
     }
 
@@ -73,6 +73,7 @@ object StudioTimelineIr {
         val fadeOutMs: Long = 0L,
         val rect: NormalizedRect? = null,
         val zIndex: Int = 0,
+        val loop: Boolean = false,
         val videoEffects: List<StudioMedia3Effects.VideoEffectSpec> = emptyList(),
         val audioEffects: List<StudioMedia3Effects.AudioEffectSpec> = emptyList(),
         val volumeAutomation: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList(),
@@ -153,15 +154,16 @@ object StudioTimelineIr {
         val issues: List<LintIssue> = emptyList(),
         val sourceKind: String = "timeline",
         val hasExplicitSize: Boolean = false,
+        val usesOverrideClips: Boolean = false,
     ) {
         fun hasBlockingErrors(): Boolean = issues.any { it.severity == "error" }
 
         fun contentFingerprint(): String {
             val md = MessageDigest.getInstance("SHA-256")
             fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
-            feed("$compositionId|$width|$height|$authoredWidth|$authoredHeight|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$hdrMode|$iFrameIntervalSec|$maxBFrames|$portraitEncoding|$retainUltraHdr|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|")
+            feed("$compositionId|$width|$height|$authoredWidth|$authoredHeight|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$hdrMode|$iFrameIntervalSec|$maxBFrames|$portraitEncoding|$retainUltraHdr|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|$usesOverrideClips|")
             for (c in videoClips) {
-                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.flattenSlowMotion}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}|")
+                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.flattenSlowMotion}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}:${c.loop}|")
                 for (sp in c.speedSegments) feed("${sp.fingerprint()}|")
                 for (ve in c.videoEffects) feed("${ve.fingerprint()}|")
                 for (ae in c.audioEffects) feed("${ae.fingerprint()}|")
@@ -453,6 +455,7 @@ object StudioTimelineIr {
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
                     rect = StudioTimelineParsingHelpers.parseRectJson(obj.optJSONObject("rect")),
                     zIndex = obj.optInt("zIndex", 0),
+                    loop = obj.optBoolean("loop", false),
                     videoEffects = clipVideoEffects,
                     audioEffects = clipAudioEffects,
                     volumeAutomation = clipAuto.volumePoints,

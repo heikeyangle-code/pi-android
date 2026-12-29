@@ -1,20 +1,18 @@
 package app.pi.bridge.studio
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.abs
 
 internal data class SeekFrameDirective(
     val statusCode: Int,
     val bandTop: Int,
     val bandBottom: Int,
-    val videoPayload: String? = null,
-    val videoBatchPayload: String? = null,
 )
 
 /**
- * Deterministic WebView virtual clock, W3C animation/CSS mask/clip-path/video-DOM bridge shim,
- * and dirty-band / seek-directive parsers.
+ * Deterministic WebView virtual clock, WebCodecs unified video hub bootstrap, and dirty-band /
+ * seek-directive parsers.
  */
 internal object StudioWebViewClockShim {
 
@@ -39,27 +37,15 @@ internal object StudioWebViewClockShim {
     internal fun parseSeekFrameDirective(rawEvalResult: String?, totalHeight: Int): SeekFrameDirective {
         val raw = rawEvalResult?.trim()?.removeSurrounding("\"").orEmpty()
         if (raw.isEmpty()) return SeekFrameDirective(1, 0, totalHeight)
-        var videoPayload: String? = null
-        var videoBatchPayload: String? = null
-        var cleaned = raw
-        val vbIdx = cleaned.indexOf("|VB:")
-        val vIdx = if (vbIdx >= 0) -1 else cleaned.indexOf("|V:")
-        if (vbIdx >= 0) {
-            videoBatchPayload = cleaned.substring(vbIdx + 4).ifBlank { null }
-            cleaned = cleaned.substring(0, vbIdx)
-        } else if (vIdx >= 0) {
-            videoPayload = cleaned.substring(vIdx + 3).ifBlank { null }
-            cleaned = cleaned.substring(0, vIdx)
+        if (!raw.contains(':')) {
+            val code = raw.toIntOrNull() ?: 1
+            return SeekFrameDirective(code, 0, totalHeight)
         }
-        if (!cleaned.contains(':')) {
-            val code = cleaned.toIntOrNull() ?: 1
-            return SeekFrameDirective(code, 0, totalHeight, videoPayload, videoBatchPayload)
-        }
-        val parts = cleaned.split(':')
+        val parts = raw.split(':')
         val code = parts[0].toIntOrNull() ?: 1
         val top = parts.getOrNull(1)?.toIntOrNull() ?: 0
         val bottom = parts.getOrNull(2)?.toIntOrNull() ?: totalHeight
-        return SeekFrameDirective(code, top, bottom, videoPayload, videoBatchPayload)
+        return SeekFrameDirective(code, top, bottom)
     }
 
     internal fun computeDirtyVerticalBand(
@@ -101,8 +87,11 @@ internal object StudioWebViewClockShim {
         transparentBg: Boolean,
         disableWillChange: Boolean = transparentBg,
         reportDirtyBand: Boolean = disableWillChange,
-        videoNaturalJson: String = "",
         atlasTileStampH: Int = 0,
+        videoHubManifestJson: String = "",
+        mountLocalVideoHub: Boolean = false,
+        atlasManagedVideo: Boolean = false,
+        maxVideoCanvasDim: Int = 1920,
     ): String {
         val sx = renderW.toDouble() / authoredW.coerceAtLeast(1).toDouble()
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
@@ -114,23 +103,12 @@ internal object StudioWebViewClockShim {
         } else {
             ""
         }
-        // In Android WebView LAYER_TYPE_SOFTWARE, Chromium's cc::SoftwareRenderer mis-scales layers
-        // promoted by `will-change: transform/opacity` (squishing animated subtitles horizontally to ~64%).
-        // On the hardware VirtualDisplay path, a transformed `will-change: transform` container becomes
-        // a huge world-space composited layer whose tiles rasterize asynchronously; Chromium can swap a
-        // frame before those tiles are ready, leaving half-painted photo tiles in the atlas. Neutralizing
-        // `will-change` (a pure GPU compositor hint) restores exact geometry and keeps raster synchronous
-        // with the commit, including official registry templates that ship with `will-change: transform`.
         val willChangeRule = if (disableWillChange) {
             "*,*::before,*::after{will-change:auto!important;}\n"
         } else {
             ""
         }
         val hasScale = abs(sx - 1.0) > 0.002 || abs(sy - 1.0) > 0.002
-        // When tiled with a bottom stamp strip, make body the containing block for `position:fixed`
-        // descendants via `contain:layout` so `bottom:0` anchors at renderH (not renderH+stampH)
-        // WITHOUT overriding user `body { transform }` animations or allocating 4-9 extra full-screen
-        // GPU compositor layers via `translateZ(0)`.
         val bodyTransformCss = when {
             hasScale && safeStampH > 0 -> "contain:layout!important;transform-origin:0 0!important;transform:scale($sx,$sy)!important;"
             hasScale -> "transform-origin:0 0!important;transform:scale($sx,$sy)!important;"
@@ -139,23 +117,43 @@ internal object StudioWebViewClockShim {
         }
         val transparentBgFlag = if (transparentBg) "true" else "false"
         val reportDirtyBandFlag = if (reportDirtyBand) "true" else "false"
+        val atlasManagedFlag = if (atlasManagedVideo) "true" else "false"
+        val hasUnifiedVideo = atlasManagedVideo || (mountLocalVideoHub && videoHubManifestJson.isNotBlank()) || html.contains("data-pi-video=\"1\"")
+        val videoSurfaceCss = if (hasUnifiedVideo) {
+            "canvas:where([data-pi-video=\"1\"]){display:inline-block;vertical-align:top;}\n"
+        } else {
+            ""
+        }
+        val domCompatBlock = if (hasUnifiedVideo) StudioClockWebCodecsJs.DOM_COMPAT_SCRIPT else ""
+        val localHubBlock = if (mountLocalVideoHub && videoHubManifestJson.isNotBlank()) {
+            val safeManifest = videoHubManifestJson
+                .replace("</", "<\\/")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029")
+            """
+${StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT}
+window.__piVideoHub = window.__piCreateVideoHub($safeManifest, { maxCanvasDim: ${maxVideoCanvasDim.coerceIn(128, 4096)} });
+"""
+        } else {
+            ""
+        }
         val shim = """
 <style data-pi-studio-shim="1">
 html{margin:0!important;padding:0!important;width:${renderW}px!important;height:${htmlH}px!important;overflow:hidden!important;$bgCss}
 body{margin:0!important;padding:0!important;width:${authoredW}px!important;height:${authoredH}px!important;overflow:hidden!important;$bgCss$bodyTransformCss}
-${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}
+${willChangeRule}${transparentOverlayRules}${videoSurfaceCss}.pi-hf-clip-hidden{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}
 </style>
 <script data-pi-studio-shim="1">
+$domCompatBlock
+$localHubBlock
 (function(){
   var __piTransparentBg = $transparentBgFlag;
   var __piReportDirtyBand = $reportDirtyBandFlag;
   var __piRenderW = $renderW;
   var __piRenderH = $renderH;
-  var __piVideoNatural = ${if (videoNaturalJson.isBlank()) "{}" else videoNaturalJson};
   var __piStampH = $safeStampH;
+  window.__piAtlasManagedVideo = $atlasManagedFlag;
 ${StudioClockCoreJs.SCRIPT}
-${StudioClockCssGeometryJs.SCRIPT}
-${StudioClockVideoDomJs.SCRIPT}
 ${StudioClockSeekJs.SCRIPT}
 </script>
 """.trimIndent()

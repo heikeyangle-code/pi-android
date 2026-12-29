@@ -173,6 +173,7 @@ internal object StudioHyperFramesCompiler {
             overrideClipsAllHaveDuration = parsedOverride.allHaveDuration
             usedOverrideClips = parsedOverride.clips.isNotEmpty()
         } else {
+            val usedClipIds = HashSet<String>()
             for ((idx, el) in doc.select("video").withIndex()) {
                 val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
                 if (src.isEmpty()) {
@@ -197,7 +198,9 @@ internal object StudioHyperFramesCompiler {
                 }
                 val rawStart = attrOrParent("data-start")
                 val startMs = StudioTimelineParsingHelpers.parseDurationMs(rawStart) ?: 0L
-                val clipId = el.id().ifBlank { "video_$idx" }
+                val baseId = el.id().ifBlank { "video_$idx" }
+                val clipId = if (usedClipIds.add(baseId)) baseId else "${baseId}_$idx".also { usedClipIds.add(it) }
+                el.attr("data-pi-clip-id", clipId)
                 val parsedAuto = StudioTimelineParsingHelpers.parseAutomationRaw(
                     raw = el.attr("data-automation"),
                     scope = "<video id=\"$clipId\">",
@@ -224,6 +227,7 @@ internal object StudioHyperFramesCompiler {
                     )
                 }
                 val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
+                val loop = el.hasAttr("loop") || el.attr("data-loop").equals("true", ignoreCase = true)
                 val rawVolAttr = el.attr("data-volume").trim()
                 if (rawVolAttr.isNotEmpty()) {
                     val parsedVol = rawVolAttr.toFloatOrNull()
@@ -248,19 +252,6 @@ internal object StudioHyperFramesCompiler {
                     ?: cssZRegex.find(inlineStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     ?: cssZRegex.find(parentStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     ?: 0
-                val blendModeRegex = Regex("""\bmix-blend-mode\s*:\s*(?!normal\b|inherit\b|initial\b|unset\b)([a-z-]+)""", RegexOption.IGNORE_CASE)
-                val vidBlendMatch = blendModeRegex.find(inlineStyle) ?: blendModeRegex.find(parentStyle)
-                if (vidBlendMatch != null) {
-                    val modeName = vidBlendMatch.groupValues[1]
-                    issues.add(
-                        StudioTimelineIr.LintIssue(
-                            severity = "warning",
-                            rule = "video-mix-blend-mode-unsupported",
-                            message = "<video id=\"$clipId\"> 使用了 mix-blend-mode: $modeName；Tier 2 支持直接对 <video> 应用 2D/3D transform、filter、clip-path、border-radius、opacity 与多停点 mask-image（含多路视频透明叠加），但不支持视频层之间或与默认纯黑画布的 mix-blend-mode 混合。",
-                            fix = "请改用 opacity、clip-path、gradient mask-image 实现叠层透明过渡，或移除 <video> 上的 mix-blend-mode（纯 HTML/Canvas 元素之间仍可正常使用 mix-blend-mode）。",
-                        ),
-                    )
-                }
                 videoClips.add(
                     StudioTimelineIr.VideoClipIr(
                         id = clipId,
@@ -280,6 +271,7 @@ internal object StudioHyperFramesCompiler {
                         fadeOutMs = fadeOut,
                         rect = null,
                         zIndex = zIdx,
+                        loop = loop,
                         volumeAutomation = parsedAuto.volumePoints,
                     ),
                 )
@@ -385,7 +377,7 @@ internal object StudioHyperFramesCompiler {
                 StudioTimelineIr.LintIssue(
                     severity = "warning",
                     rule = "use-hyperframes-for-visual-effects",
-                    message = "已移除手搓 GL 调色预设（data-grade / data-color-grading）；纯 HTML 与带 <video> 的 Tier 2 工程均可直接在元素或 <video> 上使用 CSS filter / clip-path / transform / mask-image，并结合独立半透明 HTML 叠加层实现暗角、光晕与胶片颗粒。",
+                    message = "已移除手搓 GL 调色预设（data-grade / data-color-grading）；纯 HTML 与带 <video> 的 Tier 2 工程均可直接在元素或 <video> 上使用 CSS filter / clip-path / transform / mask-image / mix-blend-mode / backdrop-filter 实现调色、暗角、光晕与胶片颗粒。",
                 ),
             )
         }
@@ -419,11 +411,19 @@ internal object StudioHyperFramesCompiler {
                 }
             )
         val assembled = doc.outerHtml()
-        val hasVideoStyling = !usedOverrideClips && videoClips.isNotEmpty() && StudioVideoDomBridge.hasVideoDomVisualStyling(assembled, doc)
+        val hasVideoStyling = !usedOverrideClips && videoClips.isNotEmpty() &&
+            StudioUnifiedVideoHtml.hasVideoOrCrossLayerStyling(assembled, videoClips, doc)
         val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty() || hasVideoStyling
 
-        // Warn when <video> coexists with an explicit opaque root/body background so authors understand Tier 2 transparency
-        if (videoClips.isNotEmpty() && hasHtmlGraphics) {
+        // Only warn about opaque root background when Hybrid JSON clips use Media3-only video
+        // effects (which require a transparent HTML HUD pass on top of Media3). Standard
+        // HyperFrames HTML with <video> renders inside the unified Chromium scene graph where
+        // opaque root backgrounds behind <video> are first-class and fully supported!
+        val needsHybridTransparentOverlay = usedOverrideClips &&
+            videoClips.isNotEmpty() &&
+            hasHtmlGraphics &&
+            (videoClips.any { it.videoEffects.isNotEmpty() || it.isImage } || overrides?.optJSONArray("effects")?.length()?.let { it > 0 } == true)
+        if (needsHybridTransparentOverlay) {
             val combinedStyles = doc.select("style:not([data-pi-vars=1])").joinToString("\n") { it.data() }
             val rootStyle = compRoot?.attr("style").orEmpty()
             val bodyStyle = doc.body()?.attr("style").orEmpty()
@@ -440,14 +440,16 @@ internal object StudioHyperFramesCompiler {
                     StudioTimelineIr.LintIssue(
                         severity = "warning",
                         rule = "video-with-opaque-root-bg",
-                        message = "检测到带 <video> 的合成设置了非透明的根背景色（渲染时引擎已自动透明化 html/body/视频祖先容器，避免遮黑底层视频）。",
-                        fix = "建议显式为 html、body 及 [data-composition-id] 设置 background: transparent，把遮罩/字幕底色放在独立叠加层元素上。",
+                        message = "Hybrid JSON clips（含 Media3 特效）与 HTML 叠加层同轨渲染时检测到非透明根背景（引擎已自动透明化 html/body 以避免遮挡 Media3 视频轨）。",
+                        fix = "请为叠加层 html、body 及 [data-composition-id] 设置 background: transparent，或直接在 HyperFrames HTML 中使用 <video> 以启用完整多层合成。",
                     ),
                 )
             }
         }
 
-        val staticPromotable = hasHtmlGraphics && StudioTimelineParsingHelpers.isHtmlStaticPromotable(authoredHtmlForStaticCheck)
+        val staticPromotable = hasHtmlGraphics &&
+            StudioTimelineParsingHelpers.isHtmlStaticPromotable(authoredHtmlForStaticCheck) &&
+            (videoClips.isEmpty() || StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(assembled, videoClips, doc))
 
         val outObj = overrides?.optJSONObject("output")
         val explicitOverrideDurMs = (StudioTimelineParsingHelpers.optPositiveLong(outObj, "durationMs")
@@ -533,6 +535,7 @@ internal object StudioHyperFramesCompiler {
             issues = issues,
             sourceKind = "hyperframes_html",
             hasExplicitSize = if (usedOverrideClips) hasExplicitHtmlSize else true,
+            usesOverrideClips = usedOverrideClips,
         )
     }
 

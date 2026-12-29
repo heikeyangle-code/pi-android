@@ -90,12 +90,9 @@ internal object StudioVideoOverlayAccelerator {
         if (DYNAMIC_HTML_TOKENS.any { lower.contains(it) }) return null
 
         val doc = runCatching { Jsoup.parse(html) }.getOrNull() ?: return null
-        // Conservative: any styling that could target <video> elements means the rasterized
-        // overlay could diverge from the live WebView compositing path.
-        if (doc.select("video[style], video[class]").isNotEmpty()) return null
-        if (StudioVideoDomBridge.hasVideoDomVisualStyling(html, doc)) return null
-        val styleText = doc.select("style").joinToString("\n") { it.data() }.lowercase(Locale.US)
-        if (styleText.contains("video")) return null
+        // Strict: only promote when HTML is strictly a top-only caption/card overlay over a single
+        // unstyled full-frame video (no HTML behind video, no backdrop-filter, no mix-blend-mode).
+        if (!StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(html, ir.videoClips, doc)) return null
 
         val timedEls = doc.select("[data-start],[data-duration],[data-end]")
         if (timedEls.isEmpty()) return null

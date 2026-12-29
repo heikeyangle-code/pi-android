@@ -15,13 +15,7 @@ internal object StudioClockCoreJs {
   var __piZeroAnimsCache = false;
   var __piZeroAnimsMutRev = -1;
   var __piZeroAnimsStructRev = -1;
-  var __piVideoChainDirtyRev = 1;
-  var __piVideoInFlow = false;
-  var __piLastVideoAnimSig = '';
   var __piLastAnims = null;
-  var __piVideoFxCacheValid = false;
-  var __piVideoFxCacheKey = '';
-  var __piVideoFxCachePayload = '';
   var __piAnimStyleRe = /animation|transition/i;
   var __piDomObserver = null;
   try {
@@ -29,7 +23,6 @@ internal object StudioClockCoreJs {
       var __piOrigAnimate = Element.prototype.animate;
       Element.prototype.animate = function(){
         __piAnimStructRev++;
-        if (__piTransparentBg) __piVideoChainDirtyRev++;
         return __piOrigAnimate.apply(this, arguments);
       };
     }
@@ -40,7 +33,6 @@ internal object StudioClockCoreJs {
         var __piOrigInsertRule = CSSStyleSheet.prototype.insertRule;
         CSSStyleSheet.prototype.insertRule = function(){
           __piAnimStructRev++;
-          if (__piTransparentBg) __piVideoChainDirtyRev++;
           return __piOrigInsertRule.apply(this, arguments);
         };
       }
@@ -48,7 +40,6 @@ internal object StudioClockCoreJs {
         var __piOrigDeleteRule = CSSStyleSheet.prototype.deleteRule;
         CSSStyleSheet.prototype.deleteRule = function(){
           __piAnimStructRev++;
-          if (__piTransparentBg) __piVideoChainDirtyRev++;
           return __piOrigDeleteRule.apply(this, arguments);
         };
       }
@@ -58,6 +49,7 @@ internal object StudioClockCoreJs {
   window.__piStudioTimeMs = 0;
   window.__piStudioAssetsReady = false;
   window.__piStudioSeekPending = 0;
+  window.__piVideoPaintRev = window.__piVideoPaintRev || 0;
   window.__hf = window.__hf || { buildReady: {} };
   if (!window.__hf.buildReady) window.__hf.buildReady = {};
   (function initHyperframesApi(){
@@ -222,6 +214,11 @@ internal object StudioClockCoreJs {
         }
       }
     } catch(e){}
+    try {
+      if (window.__piVideoHub && typeof window.__piVideoHub.warmup === 'function') {
+        tasks.push(__piBounded(window.__piVideoHub.warmup(), 8000));
+      }
+    } catch(e){}
     Promise.all(tasks).catch(function(){}).then(function(){
       window.__renderReady = true;
       window.__piStudioAssetsReady = true;
@@ -291,60 +288,6 @@ internal object StudioClockCoreJs {
     } catch(e){}
     return sig;
   }
-  var __piSeekVideoOnlyMap = null;
-  function isVideoOnlyNode(el, depth){
-    if (!__piTransparentBg || !el || el.nodeType !== 1) return false;
-    var tag = el.tagName;
-    if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') return true;
-    if (el === document.documentElement || el === document.body) return false;
-    if ((depth || 0) > 6) return false;
-    if (__piSeekVideoOnlyMap && __piSeekVideoOnlyMap.has(el)) {
-      return __piSeekVideoOnlyMap.get(el);
-    }
-    var result = false;
-    try {
-      // Cheap child structure check BEFORE expensive getComputedStyle + ::before/::after queries
-      var hasMediaChild = false;
-      for (var c = el.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) {
-          if (c.nodeValue && c.nodeValue.trim().length > 0) {
-            if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, false);
-            return false;
-          }
-        } else if (c.nodeType === 1) {
-          var ct = c.tagName;
-          if (ct === 'SCRIPT' || ct === 'STYLE' || ct === 'META' || ct === 'LINK') continue;
-          if (!isVideoOnlyNode(c, (depth || 0) + 1)) {
-            if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, false);
-            return false;
-          }
-          hasMediaChild = true;
-        }
-      }
-      if (!hasMediaChild) {
-        if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, false);
-        return false;
-      }
-      var cs = window.getComputedStyle(el);
-      if (cs) {
-        var bg = cs.backgroundColor;
-        if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return false;
-        if (cs.backgroundImage && cs.backgroundImage !== 'none') return false;
-        if (cs.boxShadow && cs.boxShadow !== 'none') return false;
-        if (parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderRightWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0) return false;
-        if (cs.outlineStyle && cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) return false;
-        var bef = window.getComputedStyle(el, '::before');
-        var aft = window.getComputedStyle(el, '::after');
-        if ((bef && bef.content && bef.content !== 'none' && bef.content !== 'normal') || (aft && aft.content && aft.content !== 'none' && aft.content !== 'normal')) return false;
-      }
-      result = true;
-    } catch(_) {
-      result = false;
-    } finally {
-      if (__piSeekVideoOnlyMap) __piSeekVideoOnlyMap.set(el, result);
-    }
-    return result;
-  }
   function drainDomMutations(records){
     if (!records || records.length === 0) return;
     if (__piSilencingMedia) return;
@@ -361,22 +304,15 @@ internal object StudioClockCoreJs {
         if (attrName === 'data-composition-id' || attrName === 'data-start' || attrName === 'data-duration' || attrName === 'data-end') {
           __piTimedNodesDirty = true;
         }
-        if (__piTransparentBg) {
-          if (attrName === 'class' || __piVideoInFlow || (rec.target && (rec.target.tagName === 'VIDEO' || rec.target.tagName === 'STYLE' || (rec.target.getElementsByTagName && rec.target.getElementsByTagName('video').length > 0)))) {
-            __piVideoChainDirtyRev++;
-          }
-        }
         if (attrName === 'class' || (attrName === 'style' && ((curVal && __piAnimStyleRe.test(curVal)) || (rec.oldValue && __piAnimStyleRe.test(rec.oldValue))))) {
           __piAnimStructRev++;
         }
-        if (rec.target && isVideoOnlyNode(rec.target, 0)) continue;
         effectiveChanges++;
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
         __piAnyMutRev++;
         if (rec.target && rec.target.parentNode && rec.target.parentNode.tagName === 'STYLE') {
           __piAnimStructRev++;
-          if (__piTransparentBg) __piVideoChainDirtyRev++;
         }
         effectiveChanges++;
       } else {
@@ -389,7 +325,6 @@ internal object StudioClockCoreJs {
         __piTimedNodesDirty = true;
         __piDynamicContentDirty = true;
         __piAnimStructRev++;
-        if (__piTransparentBg) __piVideoChainDirtyRev++;
         if (added && added.length > 0 && !hasNewMedia) {
           for (var j = 0; j < added.length; j++) {
             var nd = added[j];
@@ -459,9 +394,11 @@ internal object StudioClockCoreJs {
       if (__piDomObserver) {
         drainDomMutations(__piDomObserver.takeRecords());
       }
-      // Never skip when imperative pixel buffers, SMIL/Lottie/Anime, or registered frame sources are present
+      // Never skip when imperative user <canvas>, SMIL/Lottie/Anime, or registered frame sources exist.
+      // Internal `<canvas data-pi-video="1">` is tracked explicitly via `window.__piVideoPaintRev` so
+      // duplicate/slow-mo video frames still benefit from zero-cost OES frame reuse!
       if (__piDynamicContentDirty || !__piDomObserver) {
-        __piDynamicContentCache = Boolean(document.querySelector('canvas, animate, animateTransform, animateMotion'));
+        __piDynamicContentCache = Boolean(document.querySelector('canvas:not([data-pi-video="1"]), animate, animateTransform, animateMotion'));
         __piDynamicContentDirty = false;
       }
       if (__piDynamicContentCache) return null;
@@ -470,13 +407,11 @@ internal object StudioClockCoreJs {
       if (Array.isArray(window.__hfAnime) && window.__hfAnime.length > 0) return null;
       if (window.anime && Array.isArray(window.anime.running) && window.anime.running.length > 0) return null;
       if (window.__hfHasFrameSources && window.__hfHasFrameSources()) return null;
-      var parts = [clipSig, String(__piDomRev)];
+      var parts = [clipSig, String(__piDomRev), String(window.__piVideoPaintRev || 0)];
       if (document.getAnimations) {
         var anims = Array.isArray(__piLastAnims) ? __piLastAnims : document.getAnimations();
         for (var i = 0; i < anims.length; i++) {
           var a = anims[i];
-          var tgt = a.effect && a.effect.target;
-          if (tgt && isVideoOnlyNode(tgt, 0)) continue;
           var ct = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
           var prog = (ct && ct.progress != null && !isNaN(ct.progress)) ? Math.round(ct.progress * 100000) : 'n';
           var iter = (ct && ct.currentIteration != null && !isNaN(ct.currentIteration)) ? ct.currentIteration : 'n';

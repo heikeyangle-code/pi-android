@@ -123,16 +123,52 @@ internal object StudioDirectStillRenderer {
         val ir = compiled.ir
         val hasHtml = ir.assembledHtml != null && ir.hasHtmlGraphics
         val hasVideo = ir.videoClips.isNotEmpty()
-        val extractorCache = FrameExtractorCache()
+        val hasMedia3OnlyClipFeatures = ir.videoClips.any { it.videoEffects.isNotEmpty() || it.isImage }
+        val hasGlobalPreEffects = ir.videoEffects.any { !it.isOverlay() }
+        val useUnifiedStill = hasHtml &&
+            ir.videoClips.any { !it.isImage } &&
+            (!ir.usesOverrideClips || (!hasMedia3OnlyClipFeatures && !hasGlobalPreEffects))
 
         if (hasHtml && !hasVideo) {
             StudioStillAndPdfRenderer.captureHtmlStillBatch(
                 context, ir.assembledHtml, compiled.baseDir,
                 ir.authoredWidth, ir.authoredHeight, ir.width, ir.height,
-                timesMs, transparentBg = false, onFrame = onFrame,
+                timesMs, transparentBg = false, bgColorArgb = ir.backgroundColorArgb, onFrame = onFrame,
             )
             return
         }
+
+        if (useUnifiedStill) {
+            val preparedUnifiedHtml = StudioUnifiedVideoHtml.prepareUnifiedVideoHtml(
+                html = ir.assembledHtml!!,
+                clips = ir.videoClips,
+                probes = compiled.plan.clipProbes,
+            )
+            StudioBinaryDemuxer.StudioDemuxSession(
+                context = context,
+                baseDir = compiled.baseDir,
+                clips = ir.videoClips,
+                probes = compiled.plan.clipProbes,
+            ).use { demuxSession ->
+                StudioStillAndPdfRenderer.captureHtmlStillBatch(
+                    context = context,
+                    html = preparedUnifiedHtml,
+                    baseDir = compiled.baseDir,
+                    authoredW = ir.authoredWidth,
+                    authoredH = ir.authoredHeight,
+                    outW = ir.width,
+                    outH = ir.height,
+                    timesMs = timesMs,
+                    transparentBg = false,
+                    bgColorArgb = ir.backgroundColorArgb,
+                    demuxSession = demuxSession,
+                    onFrame = onFrame,
+                )
+            }
+            return
+        }
+
+        val extractorCache = FrameExtractorCache()
 
         fun compositeFrame(idx: Int, timeMs: Long, overlayBmp: Bitmap?) {
             val activeClips = if (hasVideo) selectActiveClipsAtTime(ir.videoClips, timeMs, ir.durationMs) else emptyList()

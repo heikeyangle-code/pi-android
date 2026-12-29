@@ -108,11 +108,13 @@ internal object StudioStillAndPdfRenderer {
         outH: Int,
         timeMs: Long,
         transparentBg: Boolean = false,
+        bgColorArgb: Int = Color.BLACK,
+        demuxSession: StudioBinaryDemuxer.StudioDemuxSession? = null,
     ): Bitmap {
         var out: Bitmap? = null
         captureHtmlStillBatch(
             context, html, baseDir, authoredW, authoredH, outW, outH,
-            listOf(timeMs), transparentBg,
+            listOf(timeMs), transparentBg, bgColorArgb, demuxSession,
         ) { _, _, bmp -> out = bmp }
         return out ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染未生成图像。", stage = "still"))
     }
@@ -127,6 +129,8 @@ internal object StudioStillAndPdfRenderer {
         outH: Int,
         timesMs: List<Long>,
         transparentBg: Boolean = false,
+        bgColorArgb: Int = Color.BLACK,
+        demuxSession: StudioBinaryDemuxer.StudioDemuxSession? = null,
         onFrame: (index: Int, timeMs: Long, bitmap: Bitmap) -> Unit,
     ) {
         if (timesMs.isEmpty()) return
@@ -150,7 +154,12 @@ internal object StudioStillAndPdfRenderer {
         val useHardwareRef = AtomicBoolean(false)
         val visualSeq = AtomicLong(1L)
 
-        val stripped = StudioTimelineParsingHelpers.stripManagedMediaSrcForOverlay(html, stripVideo = transparentBg, stripAudio = true)
+        val hasUnifiedVideo = demuxSession != null && demuxSession.hasVideoClips()
+        val stripped = if (hasUnifiedVideo) {
+            html
+        } else {
+            StudioTimelineParsingHelpers.stripManagedMediaSrcForOverlay(html, stripVideo = transparentBg, stripAudio = true)
+        }
         val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
 
         fun postMain(delayMs: Long = 0L, block: () -> Unit) {
@@ -373,7 +382,7 @@ internal object StudioStillAndPdfRenderer {
                     }
 
                     val wv = WebView(hostContext).apply {
-                        setBackgroundColor(if (transparentBg) Color.TRANSPARENT else Color.BLACK)
+                        setBackgroundColor(if (transparentBg) Color.TRANSPARENT else bgColorArgb)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = false
@@ -416,6 +425,7 @@ internal object StudioStillAndPdfRenderer {
                     wv.webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                             val req = request ?: return null
+                            demuxSession?.intercept(req)?.let { return it }
                             val innerHtml = preparedInnerHtmlRef.get()
                             if (
                                 useScaledIframe &&
@@ -446,12 +456,18 @@ internal object StudioStillAndPdfRenderer {
                         override fun onPageFinished(view: WebView?, url: String?) { triggerAssetsReady() }
                     }
 
+                    val videoHubManifestJson = if (hasUnifiedVideo) demuxSession!!.buildJsClipsManifestJson() else ""
+                    val maxVideoCanvasDim = max(outW, outH).coerceAtLeast(1920) * 2
+
                     fun startDocumentLoad() {
                         if (useScaledIframe) {
                             val innerPrepared = StudioWebViewClockShim.injectDeterministicClockShim(
                                 html = stripped, authoredW = authoredW, authoredH = authoredH,
                                 renderW = authoredW, renderH = authoredH, transparentBg = transparentBg,
                                 disableWillChange = !usePresentation,
+                                videoHubManifestJson = videoHubManifestJson,
+                                mountLocalVideoHub = hasUnifiedVideo,
+                                maxVideoCanvasDim = maxVideoCanvasDim,
                             )
                             preparedInnerHtmlRef.set(innerPrepared)
                             val innerUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$stillInnerPath"
@@ -462,7 +478,7 @@ internal object StudioStillAndPdfRenderer {
                                 renderW = outW,
                                 renderH = outH,
                                 innerUrl = innerUrl,
-                                bgColorArgb = android.graphics.Color.BLACK,
+                                bgColorArgb = bgColorArgb,
                                 transparentBackground = transparentBg,
                             )
                             wv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
@@ -471,6 +487,9 @@ internal object StudioStillAndPdfRenderer {
                                 html = stripped, authoredW = authoredW, authoredH = authoredH,
                                 renderW = outW, renderH = outH, transparentBg = transparentBg,
                                 disableWillChange = !usePresentation,
+                                videoHubManifestJson = videoHubManifestJson,
+                                mountLocalVideoHub = hasUnifiedVideo,
+                                maxVideoCanvasDim = maxVideoCanvasDim,
                             )
                             wv.loadDataWithBaseURL(baseUrl, prepared, "text/html", "UTF-8", null)
                         }
@@ -536,13 +555,15 @@ internal object StudioStillAndPdfRenderer {
             }
 
             var cachedOverlay: Bitmap? = null
+            val seekPollTimeoutMs = if (hasUnifiedVideo) 12_000L else 6_000L
             try {
                 for ((idx, timeMs) in timesMs.withIndex()) {
                     errRef.get()?.let { throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still")) }
-                    // Batch fast path: if the HTML overlay visual state is unchanged from the previous
+                    // Batch fast path: if the HTML visual state is unchanged from the previous
                     // captured frame (JS returns status 3), reuse the cached bitmap and skip the whole
                     // seek/commit/PixelCopy chain. Only enabled for multi-frame batches.
                     val reusable = timesMs.size > 1 && cachedOverlay?.isRecycled == false
+                    var probeRanAsync = false
                     if (reusable) {
                         val probeRaw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, false) : '1';")
                         val probeStatus = StudioWebViewClockShim.parseSeekFrameDirective(probeRaw, outH).statusCode
@@ -558,18 +579,20 @@ internal object StudioStillAndPdfRenderer {
                             continue
                         }
                         if (probeStatus == 2) {
-                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
+                            probeRanAsync = true
+                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(seekPollTimeoutMs)
                             while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
                                 if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
                                 Thread.sleep(20L)
                             }
                         }
                     }
-                    // 2-pass seek: pass 1 reveals timed clips & decodes newly-visible <img>; pass 2 locks CSS/GSAP animations.
-                    repeat(2) {
+                    // 2-pass seek: pass 1 reveals timed clips & decodes video/<img>; pass 2 locks CSS/GSAP animations.
+                    val seekPasses = if (probeRanAsync && hasUnifiedVideo) 1 else 2
+                    repeat(seekPasses) {
                         val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, true) : '1';")
                         if (StudioWebViewClockShim.parseSeekFrameDirective(raw, outH).statusCode == 2) {
-                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
+                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(seekPollTimeoutMs)
                             while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
                                 if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
                                 Thread.sleep(20L)
@@ -605,6 +628,17 @@ internal object StudioStillAndPdfRenderer {
                 cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
             }
         } finally {
+            if (hasUnifiedVideo) {
+                wvRef.get()?.let { activeWv ->
+                    runCatching {
+                        evalSync(
+                            activeWv,
+                            "(function(){try{if(window.__piDisposeVideoHub)window.__piDisposeVideoHub();else if(window.__piVideoHub&&window.__piVideoHub.dispose)window.__piVideoHub.dispose();}catch(e){}})();",
+                            600L,
+                        )
+                    }
+                }
+            }
             disposed.set(true)
             mainHandler.removeCallbacksAndMessages(callbackToken)
             val cleanLatch = CountDownLatch(1)

@@ -146,31 +146,6 @@ internal object StudioMedia3Pipeline {
     }
 
     /**
-     * JSON map of video clip id -> [displayWidth, displayHeight] (rotation-aware) so the WebView
-     * shim can resolve object-fit/object-position for <video> elements whose pixels are rendered
-     * by Media3 outside the DOM.
-     */
-    internal fun buildVideoNaturalJson(
-        ir: StudioTimelineIr.TimelineIr,
-        plan: StudioSmartPlanner.ExecutionPlan,
-    ): String {
-        if (ir.videoClips.isEmpty()) return ""
-        val out = JSONObject()
-        for (i in ir.videoClips.indices) {
-            val clip = ir.videoClips[i]
-            if (clip.isImage) continue
-            val probe = plan.clipProbes.getOrNull(i) ?: continue
-            if (!probe.valid || !probe.hasVideo || probe.width <= 0 || probe.height <= 0) continue
-            val rot = ((probe.rotation % 180) + 180) % 180
-            val w = if (rot == 90) probe.height else probe.width
-            val h = if (rot == 90) probe.width else probe.height
-            val id = clip.id
-            if (id.isNotBlank()) out.put(id, JSONArray().put(w).put(h))
-        }
-        return if (out.length() > 0) out.toString() else ""
-    }
-
-    /**
      * Resolves a clip's actual timeline duration using explicit duration -> trimmed `outMs - inMs` ->
      * probed media duration before falling back to 3s (images/unprobed), preventing bogus black-screen
      * trailing padding when a video clip >3s omits explicit `durationMs`.
@@ -449,37 +424,40 @@ internal object StudioMedia3Pipeline {
             .mapIndexed { idx, clip -> clip to plan.clipProbes.getOrNull(idx) }
             .sortedBy { it.first.timelineStartMs }
 
-        val videoLanes = assignVideoOverlayLanes(ir.videoClips, plan.clipProbes)
-        val hasCustomRect = ir.videoClips.any { !isFullFrameRect(it.rect) }
-        val useMultiTrackCompositor = !container.isAudioOnly &&
-            !isPassthrough &&
-            (videoLanes.size > 1 || hasCustomRect)
-        val clipOriginalIndex = java.util.IdentityHashMap<StudioTimelineIr.VideoClipIr, Int>(ir.videoClips.size)
-        ir.videoClips.forEachIndexed { idx, clip -> clipOriginalIndex[clip] = idx }
-        val videoNaturalJson = buildVideoNaturalJson(ir, plan)
-        val multiVideoFxTable = if (
-            useMultiTrackCompositor &&
+        val globalPreEffects = ir.videoEffects.filter { !it.isOverlay() }
+        val globalOverlays = ir.videoEffects.filter { it.isOverlay() }
+        val isPureTopOverlay = ir.hasHtmlGraphics &&
             ir.assembledHtml != null &&
-            ir.videoClips.size >= 2 &&
-            ir.assembledHtml.contains("<video", ignoreCase = true)
-        ) {
-            StudioVideoDomPresampler.presampleMultiVideoDomStates(
-                context = context,
-                html = ir.assembledHtml,
-                baseDir = baseDir,
-                authoredWidth = ir.authoredWidth,
-                authoredHeight = ir.authoredHeight,
-                renderWidth = ir.width,
-                renderHeight = ir.height,
-                durationMs = segmentDurationMs,
-                fps = ir.fps,
-                startOffsetMs = segmentOffsetMs,
-                videoNaturalJson = videoNaturalJson,
-            )
+            (ir.videoClips.isEmpty() || StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(ir.assembledHtml, ir.videoClips))
+        val isStaticTier1Html = ir.hasHtmlGraphics &&
+            ir.assembledHtml != null &&
+            ir.htmlIsStaticPromotable &&
+            isPureTopOverlay
+        val segPlan = if (ir.hasHtmlGraphics && ir.assembledHtml != null && !isStaticTier1Html) {
+            StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir)
         } else {
             null
         }
-        val usePerClipDomVideoFx = multiVideoFxTable?.hasAnyFx == true
+        val hasMedia3OnlyClipFeatures = ir.videoClips.any { it.videoEffects.isNotEmpty() || it.isImage }
+        // Unified Chromium + WebCodecs: render <video> natively inside Blink/Skia/Viz (arbitrary
+        // Z-order, real backdrop-filter, real mix-blend-mode, WebGL shader-transitions, 100% CSS,
+        // opaque VirtualDisplay immune to OEM alpha-stripping, 2x2/3x3 shared-decoder Tile Atlas)
+        // while Media3 handles decoupled hardware audio mixing and hardware video encoding!
+        val useUnifiedChromiumVideo = !container.isAudioOnly &&
+            !isPassthrough &&
+            ir.hasHtmlGraphics &&
+            ir.assembledHtml != null &&
+            !isStaticTier1Html &&
+            segPlan == null &&
+            ir.videoClips.any { !it.isImage } &&
+            (!ir.usesOverrideClips || (!hasMedia3OnlyClipFeatures && globalPreEffects.isEmpty()))
+
+        val videoLanes = if (useUnifiedChromiumVideo) emptyList() else assignVideoOverlayLanes(ir.videoClips, plan.clipProbes)
+        val hasCustomRect = !useUnifiedChromiumVideo && ir.videoClips.any { !isFullFrameRect(it.rect) }
+        val useMultiTrackCompositor = !container.isAudioOnly &&
+            !isPassthrough &&
+            !useUnifiedChromiumVideo &&
+            (videoLanes.size > 1 || hasCustomRect)
 
         // Tracks video sequence descriptors by inputId for VideoCompositorSettings (null = backmost solid canvas).
         // Media3 DefaultCompositorGlProgram draws inputIds in REVERSE order (N-1 backmost -> 0 frontmost),
@@ -492,10 +470,31 @@ internal object StudioMedia3Pipeline {
             if (sortedClipPairs.isNotEmpty()) {
                 StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
             }
+        } else if (useUnifiedChromiumVideo) {
+            // Lightweight clock track drives exact output timestamps into WebViewOesCompositeEffect;
+            // all <video> tracks are hardware-decoded via WebCodecs inside Chromium, and all <video>
+            // audio tracks are decoupled cleanly into Media3's hardware AudioMixer.
+            val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+            val clockItem = MediaItem.Builder()
+                .setUri(Uri.fromFile(blankPng))
+                .setImageDurationMs(segmentDurationMs.coerceAtLeast(100L))
+                .build()
+            sequences.add(
+                EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                    .addItem(
+                        EditedMediaItem.Builder(clockItem)
+                            .setFrameRate(ir.fps)
+                            .setRemoveAudio(true)
+                            .build(),
+                    )
+                    .build(),
+            )
+            if (sortedClipPairs.isNotEmpty()) {
+                StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
+            }
         } else if (useMultiTrackCompositor) {
             val baseLaneNeedsCanvas = videoLanes.firstOrNull().orEmpty().any { entry ->
-                !isFullFrameRect(entry.clip.rect) ||
-                    (usePerClipDomVideoFx && multiVideoFxTable!!.clipHasAnyFx(entry.clip.id, clipOriginalIndex[entry.clip] ?: -1))
+                !isFullFrameRect(entry.clip.rect)
             }
             multiTrackBackmostIsOpaqueLane = !baseLaneNeedsCanvas
             val fullCanvasEffect = Effects(
@@ -532,26 +531,9 @@ internal object StudioMedia3Pipeline {
                     val effRect = entry.clip.rect ?: StudioTimelineIr.NormalizedRect()
                     val boxW = StudioDirectStillRenderer.roundToEvenDim((effRect.w * ir.width).roundToInt().coerceIn(16, ir.width))
                     val boxH = StudioDirectStillRenderer.roundToEvenDim((effRect.h * ir.height).roundToInt().coerceIn(16, ir.height))
-                    val clipEffects = ArrayList<Effect>(2)
-                    clipEffects.add(
+                    val clipEffects = listOf<Effect>(
                         Presentation.createForWidthAndHeight(boxW, boxH, Presentation.LAYOUT_SCALE_TO_FIT),
                     )
-                    val origIdx = clipOriginalIndex[entry.clip] ?: -1
-                    if (usePerClipDomVideoFx &&
-                        isFullFrameRect(entry.clip.rect) &&
-                        multiVideoFxTable!!.clipHasAnyFx(entry.clip.id, origIdx)
-                    ) {
-                        clipEffects.add(
-                            StudioPerVideoDomFxEffect(
-                                clipId = entry.clip.id,
-                                clipIndex = origIdx,
-                                clipStartMs = entry.startMs,
-                                segmentOffsetMs = segmentOffsetMs,
-                                fxTable = multiVideoFxTable,
-                                authoredHeight = ir.authoredHeight,
-                            ),
-                        )
-                    }
                     seqBuilder.addItem(
                         buildEditedVideoClip(
                             clip = entry.clip,
@@ -580,7 +562,6 @@ internal object StudioMedia3Pipeline {
                 compositorLaneSpecs.add(lane)
             }
 
-            // Backmost solid background canvas added LAST so DefaultCompositorGlProgram draws it first (underneath all lanes)
             if (baseLaneNeedsCanvas) {
                 val bgPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
                 val bgItem = MediaItem.Builder()
@@ -743,164 +724,193 @@ internal object StudioMedia3Pipeline {
 
             val globalSourceFps = plan.clipProbes.firstOrNull { it.valid && it.hasVideo && it.frameRate > 0f }?.frameRate ?: 0f
             val globalVideoEffects = ArrayList<Effect>()
-            val globalPreEffects = ir.videoEffects.filter { !it.isOverlay() }
-            val globalOverlays = ir.videoEffects.filter { it.isOverlay() }
-            val globalSizingTypes = SIZING_EFFECT_TYPES
-            val lastSizing = globalPreEffects.lastOrNull { it.type in globalSizingTypes }
-            val endsWithExactCanvasLanczos = lastSizing != null &&
-                lastSizing.type == "lanczos" &&
-                lastSizing.width == ir.width &&
-                lastSizing.height == ir.height &&
-                lastSizing.startMs == null &&
-                lastSizing.endMs == null
-            val globalChangesSize = lastSizing != null
-            val downscaleEarly = shouldDownscaleBeforeEffects(
-                ir = ir,
-                plan = plan,
-                globalPreEffects = globalPreEffects,
-                useMultiTrackCompositor = useMultiTrackCompositor,
-                endsWithExactCanvasLanczos = endsWithExactCanvasLanczos,
-            )
-            if (downscaleEarly) {
+
+            if (useUnifiedChromiumVideo) {
+                val preparedUnifiedHtml = StudioUnifiedVideoHtml.prepareUnifiedVideoHtml(
+                    html = ir.assembledHtml!!,
+                    clips = ir.videoClips,
+                    probes = plan.clipProbes,
+                )
+                val demuxSession = StudioBinaryDemuxer.StudioDemuxSession(
+                    context = context,
+                    baseDir = baseDir,
+                    clips = ir.videoClips,
+                    probes = plan.clipProbes,
+                )
+                val estTotalFrames = max(
+                    1,
+                    ((segmentDurationMs.coerceAtLeast(100L) * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
+                )
+                onWebViewEffectAttached?.invoke()
                 globalVideoEffects.add(
-                    Presentation.createForWidthAndHeight(
-                        ir.width,
-                        ir.height,
-                        Presentation.LAYOUT_SCALE_TO_FIT,
+                    StudioGpuEffects.WebViewOesCompositeEffect(
+                        html = preparedUnifiedHtml,
+                        baseDir = baseDir,
+                        authoredWidth = ir.authoredWidth,
+                        authoredHeight = ir.authoredHeight,
+                        durationMs = segmentDurationMs,
+                        timeOffsetMs = segmentOffsetMs,
+                        staticSinglePaint = false,
+                        staticFadeInMs = 0L,
+                        staticFadeOutMs = 0L,
+                        transparentBackground = false,
+                        fps = ir.fps,
+                        totalFrames = estTotalFrames,
+                        bgColorArgb = ir.backgroundColorArgb,
+                        outputWidth = ir.width,
+                        outputHeight = ir.height,
+                        demuxSession = demuxSession,
+                        onFrameProgress = onWebViewFrameProgress,
                     ),
                 )
-            }
-            if (globalPreEffects.isNotEmpty()) {
-                globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
-            }
-            val isStaticTier1Html = ir.hasHtmlGraphics &&
-                ir.assembledHtml != null &&
-                ir.htmlIsStaticPromotable &&
-                (!StudioVideoDomBridge.hasVideoDomVisualStyling(ir.assembledHtml) || usePerClipDomVideoFx)
-            // Pure live HTML (no real footage, no pre-effects, not Tier 1 static BitmapOverlay):
-            // WebViewOesCompositeEffect configures its own output size directly to (ir.width, ir.height),
-            // eliminating the redundant 16x16 -> 1080p/4K blank Presentation FBO pass on every frame.
-            val skipPresentationForLivePureHtml = ir.videoClips.isEmpty() &&
-                globalPreEffects.isEmpty() &&
-                ir.hasHtmlGraphics &&
-                ir.assembledHtml != null &&
-                !isStaticTier1Html
-            val skipTrailingPresentation = downscaleEarly ||
-                skipPresentationForLivePureHtml ||
-                canSkipIdentityPresentation(
+                // Any global Media3 finishing effects (e.g. .cube LUT / grade) apply cleanly on top
+                // of the finished unified Chromium output frame.
+                if (globalPreEffects.isNotEmpty()) {
+                    globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
+                }
+            } else {
+                val globalSizingTypes = SIZING_EFFECT_TYPES
+                val lastSizing = globalPreEffects.lastOrNull { it.type in globalSizingTypes }
+                val endsWithExactCanvasLanczos = lastSizing != null &&
+                    lastSizing.type == "lanczos" &&
+                    lastSizing.width == ir.width &&
+                    lastSizing.height == ir.height &&
+                    lastSizing.startMs == null &&
+                    lastSizing.endMs == null
+                val globalChangesSize = lastSizing != null
+                val downscaleEarly = shouldDownscaleBeforeEffects(
                     ir = ir,
                     plan = plan,
+                    globalPreEffects = globalPreEffects,
                     useMultiTrackCompositor = useMultiTrackCompositor,
-                    globalChangesSize = globalChangesSize,
                     endsWithExactCanvasLanczos = endsWithExactCanvasLanczos,
-                    hasGapsOrImages = primarySequenceHasGapsOrImages,
                 )
-            if ((!useMultiTrackCompositor || globalChangesSize) && !endsWithExactCanvasLanczos && !skipTrailingPresentation) {
-                globalVideoEffects.add(
-                    Presentation.createForWidthAndHeight(
-                        ir.width,
-                        ir.height,
-                        Presentation.LAYOUT_SCALE_TO_FIT,
-                    ),
-                )
-            }
-
-            if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
-                if (isStaticTier1Html) {
-                    // Tier 1 static HTML: rasterize once and hand to official Media3 OverlayEffect + BitmapOverlay
-                    // (zero live WebView during Transformer encoding, zero custom GLSL!)
-                    val staticBmp = StudioStillAndPdfRenderer.captureHtmlStillBitmap(
-                        context = context,
-                        html = ir.assembledHtml,
-                        baseDir = baseDir,
-                        authoredW = ir.authoredWidth,
-                        authoredH = ir.authoredHeight,
-                        outW = ir.width,
-                        outH = ir.height,
-                        timeMs = segmentOffsetMs,
-                        transparentBg = ir.videoClips.isNotEmpty(),
-                    )
+                if (downscaleEarly) {
                     globalVideoEffects.add(
-                        StudioStaticOverlayEffects.createStaticBitmapOverlayEffect(
-                            bitmap = staticBmp,
-                            durationMs = segmentDurationMs,
-                            fadeInMs = ir.staticHtmlFadeInMs,
-                            fadeOutMs = ir.staticHtmlFadeOutMs,
-                            timeOffsetMs = segmentOffsetMs,
+                        Presentation.createForWidthAndHeight(
+                            ir.width,
+                            ir.height,
+                            Presentation.LAYOUT_SCALE_TO_FIT,
                         ),
                     )
-                } else {
-                    // Tier 1.5 segmented-static promotion: discrete timed captions/cards with no
-                    // scripts or continuous animations rasterize once into BitmapOverlay slices,
-                    // eliminating per-frame live WebView work on real-footage timelines. Any
-                    // uncertainty or capture failure falls back to the existing WebView OES path.
-                    val segPlan = StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir)
-                    val promotedEffect = if (segPlan != null) {
-                        runCatching {
-                            val bitmaps = arrayOfNulls<Bitmap>(segPlan.segmentCount)
-                            StudioStillAndPdfRenderer.captureHtmlStillBatch(
-                                context = context,
-                                html = ir.assembledHtml,
-                                baseDir = baseDir,
-                                authoredW = ir.authoredWidth,
-                                authoredH = ir.authoredHeight,
-                                outW = ir.width,
-                                outH = ir.height,
-                                timesMs = segPlan.sampleTimesMs.toList(),
-                                transparentBg = ir.videoClips.isNotEmpty(),
-                            ) { idx, _, bmp ->
-                                bitmaps[idx] = bmp
-                            }
-                            val slices = ArrayList<TimedBitmapSlice>(segPlan.segmentCount)
-                            for (i in 0 until segPlan.segmentCount) {
-                                val bmp = bitmaps[i]
-                                    ?: throw IllegalStateException("Missing segmented overlay slice #$i")
-                                slices.add(
-                                    TimedBitmapSlice(
-                                        startMs = segPlan.boundariesMs[i],
-                                        endMs = segPlan.boundariesMs[i + 1],
-                                        bitmap = bmp,
-                                    ),
-                                )
-                            }
-                            StudioVideoOverlayAccelerator.createSegmentedBitmapOverlayEffect(
-                                slices = slices,
-                                timeOffsetMs = segmentOffsetMs,
-                            )
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                    if (promotedEffect != null) {
-                        globalVideoEffects.add(promotedEffect)
-                    } else {
-                        val estTotalFrames = max(
-                            1,
-                            ((segmentDurationMs.coerceAtLeast(100L) * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
+                }
+                if (globalPreEffects.isNotEmpty()) {
+                    globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
+                }
+                val skipPresentationForLivePureHtml = ir.videoClips.isEmpty() &&
+                    globalPreEffects.isEmpty() &&
+                    ir.hasHtmlGraphics &&
+                    ir.assembledHtml != null &&
+                    !isStaticTier1Html
+                val skipTrailingPresentation = downscaleEarly ||
+                    skipPresentationForLivePureHtml ||
+                    canSkipIdentityPresentation(
+                        ir = ir,
+                        plan = plan,
+                        useMultiTrackCompositor = useMultiTrackCompositor,
+                        globalChangesSize = globalChangesSize,
+                        endsWithExactCanvasLanczos = endsWithExactCanvasLanczos,
+                        hasGapsOrImages = primarySequenceHasGapsOrImages,
+                    )
+                if ((!useMultiTrackCompositor || globalChangesSize) && !endsWithExactCanvasLanczos && !skipTrailingPresentation) {
+                    globalVideoEffects.add(
+                        Presentation.createForWidthAndHeight(
+                            ir.width,
+                            ir.height,
+                            Presentation.LAYOUT_SCALE_TO_FIT,
+                        ),
+                    )
+                }
+
+                if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
+                    if (isStaticTier1Html) {
+                        val staticBmp = StudioStillAndPdfRenderer.captureHtmlStillBitmap(
+                            context = context,
+                            html = ir.assembledHtml,
+                            baseDir = baseDir,
+                            authoredW = ir.authoredWidth,
+                            authoredH = ir.authoredHeight,
+                            outW = ir.width,
+                            outH = ir.height,
+                            timeMs = segmentOffsetMs,
+                            transparentBg = ir.videoClips.isNotEmpty(),
                         )
-                        onWebViewEffectAttached?.invoke()
                         globalVideoEffects.add(
-                            StudioGpuEffects.WebViewOesCompositeEffect(
-                                html = ir.assembledHtml,
-                                baseDir = baseDir,
-                                authoredWidth = ir.authoredWidth,
-                                authoredHeight = ir.authoredHeight,
+                            StudioStaticOverlayEffects.createStaticBitmapOverlayEffect(
+                                bitmap = staticBmp,
                                 durationMs = segmentDurationMs,
+                                fadeInMs = ir.staticHtmlFadeInMs,
+                                fadeOutMs = ir.staticHtmlFadeOutMs,
                                 timeOffsetMs = segmentOffsetMs,
-                                staticSinglePaint = false,
-                                staticFadeInMs = 0L,
-                                staticFadeOutMs = 0L,
-                                transparentBackground = ir.videoClips.isNotEmpty(),
-                                fps = ir.fps,
-                                totalFrames = estTotalFrames,
-                                bgColorArgb = ir.backgroundColorArgb,
-                                videoNaturalJson = videoNaturalJson,
-                                outputWidth = if (skipPresentationForLivePureHtml) ir.width else 0,
-                                outputHeight = if (skipPresentationForLivePureHtml) ir.height else 0,
-                                applyVideoDomFx = !usePerClipDomVideoFx,
-                                onFrameProgress = onWebViewFrameProgress,
                             ),
                         )
+                    } else {
+                        val promotedEffect = if (segPlan != null) {
+                            runCatching {
+                                val bitmaps = arrayOfNulls<Bitmap>(segPlan.segmentCount)
+                                StudioStillAndPdfRenderer.captureHtmlStillBatch(
+                                    context = context,
+                                    html = ir.assembledHtml,
+                                    baseDir = baseDir,
+                                    authoredW = ir.authoredWidth,
+                                    authoredH = ir.authoredHeight,
+                                    outW = ir.width,
+                                    outH = ir.height,
+                                    timesMs = segPlan.sampleTimesMs.toList(),
+                                    transparentBg = ir.videoClips.isNotEmpty(),
+                                ) { idx, _, bmp ->
+                                    bitmaps[idx] = bmp
+                                }
+                                val slices = ArrayList<TimedBitmapSlice>(segPlan.segmentCount)
+                                for (i in 0 until segPlan.segmentCount) {
+                                    val bmp = bitmaps[i]
+                                        ?: throw IllegalStateException("Missing segmented overlay slice #$i")
+                                    slices.add(
+                                        TimedBitmapSlice(
+                                            startMs = segPlan.boundariesMs[i],
+                                            endMs = segPlan.boundariesMs[i + 1],
+                                            bitmap = bmp,
+                                        ),
+                                    )
+                                }
+                                StudioVideoOverlayAccelerator.createSegmentedBitmapOverlayEffect(
+                                    slices = slices,
+                                    timeOffsetMs = segmentOffsetMs,
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (promotedEffect != null) {
+                            globalVideoEffects.add(promotedEffect)
+                        } else {
+                            val estTotalFrames = max(
+                                1,
+                                ((segmentDurationMs.coerceAtLeast(100L) * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
+                            )
+                            onWebViewEffectAttached?.invoke()
+                            globalVideoEffects.add(
+                                StudioGpuEffects.WebViewOesCompositeEffect(
+                                    html = ir.assembledHtml,
+                                    baseDir = baseDir,
+                                    authoredWidth = ir.authoredWidth,
+                                    authoredHeight = ir.authoredHeight,
+                                    durationMs = segmentDurationMs,
+                                    timeOffsetMs = segmentOffsetMs,
+                                    staticSinglePaint = false,
+                                    staticFadeInMs = 0L,
+                                    staticFadeOutMs = 0L,
+                                    transparentBackground = ir.videoClips.isNotEmpty(),
+                                    fps = ir.fps,
+                                    totalFrames = estTotalFrames,
+                                    bgColorArgb = ir.backgroundColorArgb,
+                                    outputWidth = if (skipPresentationForLivePureHtml) ir.width else 0,
+                                    outputHeight = if (skipPresentationForLivePureHtml) ir.height else 0,
+                                    demuxSession = null,
+                                    onFrameProgress = onWebViewFrameProgress,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -920,6 +930,4 @@ internal object StudioMedia3Pipeline {
 
         return compBuilder.build()
     }
-
-
 }

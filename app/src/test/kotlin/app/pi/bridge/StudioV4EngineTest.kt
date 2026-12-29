@@ -1016,7 +1016,7 @@ class StudioV4EngineTest {
         assertEquals(0, nearlyFull[0])
         assertEquals(1920, nearlyFull[1])
 
-        // 2. Clock shim injects transparent root CSS + video hiding + transparentizeVideoAncestors when transparentBg=true
+        // 2. Clock shim injects transparent root CSS + video hiding when transparentBg=true (Hybrid Media3 HUD)
         val shimmedOverlay = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<html><head><style>body,#root{background:#000;}</style></head><body><div id=\"root\" data-composition-id=\"main\" data-width=\"1080\" data-height=\"1920\" data-duration=\"5s\"><div class=\"wrap\" style=\"background:#111\"><video src=\"a.mp4\"></video></div><div class=\"card\">Caption</div></div></body></html>",
             authoredW = 1080,
@@ -1027,10 +1027,8 @@ class StudioV4EngineTest {
         )
         assertTrue(shimmedOverlay.contains("var __piTransparentBg = true;"))
         assertTrue(shimmedOverlay.contains("[data-composition-id]{background:transparent!important;"))
-        assertTrue(shimmedOverlay.contains("function transparentizeVideoAncestors()"))
         assertTrue(shimmedOverlay.contains("video{visibility:hidden!important;background:transparent!important;}"))
         assertFalse(shimmedOverlay.contains("me.style.setProperty('opacity', '0'"))
-        assertTrue(shimmedOverlay.contains("function isVideoOnlyNode("))
 
         // 3. StudioTimelineIr supports data-media-start and emits actionable lints
         val htmlWithIssues = """
@@ -1056,11 +1054,30 @@ class StudioV4EngineTest {
         assertEquals(2000L, ir.audioTracks[0].inMs)
         assertEquals(3.98f, ir.videoClips[0].volume, 1e-3f)
         val rules = ir.issues.map { it.rule }.toSet()
-        assertTrue("Expected video-with-opaque-root-bg warning, got $rules", "video-with-opaque-root-bg" in rules)
+        // Unified Chromium composites <video> and HTML in the same render tree: opaque backgrounds behind
+        // <video> and mix-blend-mode on <video> are natively supported and must NOT emit warnings.
+        assertFalse("Unified Chromium supports opaque root backgrounds behind <video>, got $rules", "video-with-opaque-root-bg" in rules)
         assertFalse("Stale video-css-transform-note must not be emitted, got $rules", "video-css-transform-note" in rules)
-        assertTrue("Expected video-mix-blend-mode-unsupported warning, got $rules", "video-mix-blend-mode-unsupported" in rules)
+        assertFalse("Unified Chromium supports mix-blend-mode on <video>, got $rules", "video-mix-blend-mode-unsupported" in rules)
         assertTrue("Expected media-invalid-data-volume warning, got $rules", "media-invalid-data-volume" in rules)
         assertTrue("Expected network-external-script warning, got $rules", "network-external-script" in rules)
+
+        // Hybrid JSON clips WITH a Media3-only clip effect still require a transparent HUD and MUST warn on opaque root bg
+        val hybridLutOverrides = JSONObject().put(
+            "clips",
+            JSONArray().put(
+                JSONObject()
+                    .put("source", "/w/a.mp4")
+                    .put("durationMs", 4000)
+                    .put("effects", JSONArray().put(JSONObject().put("type", "blur_bg"))),
+            ),
+        )
+        val hybridIr = StudioHyperFramesCompiler.compileHyperFramesHtml(
+            """<html><head><style>body{background:#000;}</style></head><body><div data-composition-id="h" data-width="1080" data-height="1920" data-duration="4s"><div class="hud">Title</div></div></body></html>""",
+            baseDir = null,
+            overrides = hybridLutOverrides,
+        )
+        assertTrue("Expected video-with-opaque-root-bg on Hybrid Media3-effects HUD", hybridIr.issues.any { it.rule == "video-with-opaque-root-bg" })
 
         // Styled bare <video> without extra overlay elements must still route to Tier 2 (hasHtmlGraphics=true)
         val styledBareVideoHtml = """

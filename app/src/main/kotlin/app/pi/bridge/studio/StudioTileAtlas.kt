@@ -79,9 +79,18 @@ internal object StudioTileAtlas {
     internal fun htmlIsHeavyDom(html: String): Boolean =
         html.length > 150_000 || IMG_TAG_REGEX.findAll(html).take(16).count() >= 16
 
+    private val INTERNAL_VIDEO_CANVAS_REGEX = Regex(
+        """<canvas\b[^>]*\bdata-pi-video\s*=\s*(?:"1"|'1'|1\b)[^>]*>""",
+        RegexOption.IGNORE_CASE,
+    )
+
     internal fun htmlWebGlMaxTiles(html: String): Int {
-        // Conservative: canvas/WebGL templates stay on the single-frame path.
-        if (WEBGL_HINT_REGEX.containsMatchIn(html) || CANVAS_TAG_REGEX.containsMatchIn(html)) return 1
+        // Conservative: user WebGL/imperative <canvas> templates stay on the single-frame path,
+        // while internal hardware 2D `<canvas data-pi-video="1">` video surfaces share one Skia GPU
+        // context and one top-level WebCodecs VideoDecoder across all 2x2 / 3x3 Atlas tiles!
+        if (WEBGL_HINT_REGEX.containsMatchIn(html)) return 1
+        val withoutVideoCanvases = INTERNAL_VIDEO_CANVAS_REGEX.replace(html, "")
+        if (CANVAS_TAG_REGEX.containsMatchIn(withoutVideoCanvases)) return 1
         return 9
     }
 
@@ -274,6 +283,8 @@ internal object StudioTileAtlas {
         transparentBackground: Boolean = false,
         authoredW: Int = layout.tileW,
         authoredH: Int = layout.tileH,
+        videoHubManifestJson: String = "",
+        maxVideoCanvasDim: Int = 1920,
     ): String {
         val rgbHex = String.format(Locale.US, "#%06x", bgColorArgb and 0x00FFFFFF)
         val bgCss = if (transparentBackground) "transparent" else rgbHex
@@ -284,6 +295,19 @@ internal object StudioTileAtlas {
         val hasScale = needsViewportScale(safeAuthoredW, safeAuthoredH, layout.tileW, layout.tileH)
         val sxStr = String.format(Locale.US, "%.8f", layout.tileW.toDouble() / safeAuthoredW.toDouble())
         val syStr = String.format(Locale.US, "%.8f", layout.tileH.toDouble() / safeAuthoredH.toDouble())
+        val hasSharedVideoHub = videoHubManifestJson.isNotBlank()
+        val videoHubSetupBlock = if (hasSharedVideoHub) {
+            val safeManifest = videoHubManifestJson
+                .replace("</", "<\\/")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029")
+            """
+${StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT}
+window.__piVideoHub = window.__piCreateVideoHub($safeManifest, { maxCanvasDim: ${maxVideoCanvasDim.coerceIn(128, 4096)} });
+"""
+        } else {
+            ""
+        }
         val iframes = buildString(layout.batchSize * 280) {
             for (i in 0 until layout.batchSize) {
                 val srcAttr = if (i == 0) """src="$safeUrl"""" else """data-src="$safeUrl""""
@@ -312,13 +336,16 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
 <body>
 <div id="__pi_atlas_grid">$iframes</div>
 <script>
+$videoHubSetupBlock
 (function(){
   var __piTileCount = ${layout.batchSize};
   var __piPendingTimer = null;
   var __piActiveBatchSeq = 0;
   var __piWaitStarted = false;
+  var __piHubWarmReady = !window.__piVideoHub;
   window.__piStudioAssetsReady = false;
   window.__piStudioSeekPending = 0;
+  window.__piBatchUnchanged = 0;
   window.__hfStartupError = '';
   window.__piBatchError = '';
 
@@ -374,6 +401,9 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
   window.__piStudioWaitReady = function(){
     if (window.__piStudioAssetsReady || __piWaitStarted) return;
     __piWaitStarted = true;
+    if (window.__piVideoHub && typeof window.__piVideoHub.warmup === 'function') {
+      window.__piVideoHub.warmup().then(function(){ __piHubWarmReady = true; }, function(){ __piHubWarmReady = true; });
+    }
     var initialFrames = getFrames();
     if (initialFrames.length < __piTileCount) {
       window.__hfStartupError = 'Atlas iframe count mismatch: ' + initialFrames.length + '/' + __piTileCount;
@@ -383,7 +413,7 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
     function pollAllTiles(){
       if (window.__piStudioAssetsReady || window.__hfStartupError) return;
       var frames = getFrames();
-      var allReady = true;
+      var allReady = __piHubWarmReady;
       for (var i = 0; i < frames.length; i++) {
         var cw = null;
         try { cw = frames[i].contentWindow; } catch(e) { window.__hfStartupError = 'Atlas iframe access error: ' + e; return; }
@@ -427,7 +457,6 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
         pending--;
         if (pending <= 0) startTilesWhenLoaded();
       }
-      // Mount sibling tiles first while tile 0 still holds strong MemoryCache refs to decoded images.
       for (var j = 1; j < frames.length; j++) {
         var fr = frames[j];
         var nextSrc = fr.getAttribute('data-src') || tile0Src;
@@ -437,8 +466,6 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
         fr.src = nextSrc;
       }
       if (reloadTile0 && frames[0] && frames[0].parentNode && tile0Src) {
-        // Clone+replace triggers a normal navigation (NOT reload() revalidation) so tile 0 also
-        // initializes against the exact same warm Blink MemoryCache as tiles 1..N-1.
         var fr0 = frames[0];
         var fresh0 = fr0.cloneNode(false);
         pending++;
@@ -525,8 +552,6 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
         __piPendingTimer = setTimeout(check, 2);
       } else {
         if (mySeq !== __piActiveBatchSeq) return;
-        // Write per-tile sequence stamps ONLY after all async tile work (image decode / waitUntil)
-        // settles so the GPU stamp verifier never latches a half-decoded intermediate frame.
         applyBatchStamp(frames, mySeq);
         window.__piStudioSeekPending = 0;
       }
@@ -534,15 +559,10 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
     check();
   }
 
-  window.__piStudioSeekBatch = function(timesArr, forceRepaint, batchSeq){
-    window.__piBatchError = '';
-    var seq = Number(batchSeq) || 0;
-    __piActiveBatchSeq = seq;
-    var frames = getFrames();
+  function runTileSeeksSync(frames, timesArr, forceRepaint, seq, forceChanged){
     var anyAsync = false;
-    var allUnchanged = true;
+    var allUnchanged = !forceChanged && !forceRepaint;
     var count = frames.length;
-    var tilePayloads = [];
     var fallbackT = (Array.isArray(timesArr) && timesArr.length > 0) ? Number(timesArr[timesArr.length - 1]) : 0;
     for (var i = 0; i < count; i++) {
       var t = (Array.isArray(timesArr) && i < timesArr.length) ? Number(timesArr[i]) : fallbackT;
@@ -550,14 +570,11 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
         var cw = frames[i].contentWindow;
         if (!cw || typeof cw.__piStudioSeek !== 'function') {
           window.__piBatchError = 'Tile ' + i + ' missing __piStudioSeek';
+          window.__piBatchUnchanged = 0;
           window.__piStudioSeekPending = 0;
           return '0';
         }
-        var raw = String(cw.__piStudioSeek(t, Boolean(forceRepaint)));
-        var vIdx = raw.indexOf('|V:');
-        var statusPart = vIdx >= 0 ? raw.substring(0, vIdx) : raw;
-        var payload = vIdx >= 0 ? raw.substring(vIdx + 3) : '';
-        tilePayloads.push(payload);
+        var statusPart = String(cw.__piStudioSeek(t, Boolean(forceRepaint)));
         if (statusPart === '2') {
           anyAsync = true;
           allUnchanged = false;
@@ -566,43 +583,57 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
         }
       } catch(e) {
         window.__piBatchError = 'Tile ' + i + ' seek error: ' + String(e && e.message || e);
+        window.__piBatchUnchanged = 0;
         window.__piStudioSeekPending = 0;
         return '0';
       }
     }
-    var vfxSuffix = '';
-    for (var pi = 0; pi < tilePayloads.length; pi++) { if (tilePayloads[pi]) { vfxSuffix = '|VB:' + tilePayloads.join(';'); break; } }
     if (anyAsync) {
+      window.__piBatchUnchanged = 0;
       window.__piStudioSeekPending = 1;
       watchPendingTiles(frames, seq);
-      return '2' + vfxSuffix;
+      return '2';
     }
-    window.__piStudioSeekPending = 0;
     if (!allUnchanged) {
-      // Every tile receives a fresh opaque stamp color in the same synchronous turn as the DOM
-      // update, guaranteeing a real Blink paint damage rect in every tile iframe.
       applyBatchStamp(frames, seq);
-      return '1' + vfxSuffix;
+      window.__piBatchUnchanged = 0;
+      window.__piStudioSeekPending = 0;
+      return '1';
     }
-    return '3' + vfxSuffix;
-  };
+    window.__piBatchUnchanged = 1;
+    window.__piStudioSeekPending = 0;
+    return '3';
+  }
 
-  window.__piStudioReadBatchVideoFx = function(){
+  window.__piStudioSeekBatch = function(timesArr, forceRepaint, batchSeq){
+    window.__piBatchError = '';
+    window.__piBatchUnchanged = 0;
+    var seq = Number(batchSeq) || 0;
+    __piActiveBatchSeq = seq;
     var frames = getFrames();
-    var out = [];
-    var hasAny = false;
-    for (var i = 0; i < frames.length; i++) {
-      var p = '';
-      try {
-        var cw = frames[i].contentWindow;
-        if (cw && typeof cw.__piExtractVideoGpuState === 'function') {
-          p = cw.__piExtractVideoGpuState() || '';
-        }
-      } catch(_){}
-      if (p) hasAny = true;
-      out.push(p);
+    if (window.__piVideoHub && typeof window.__piVideoHub.hasClips === 'function' && window.__piVideoHub.hasClips()) {
+      window.__piStudioSeekPending = 1;
+      var fallbackT = (Array.isArray(timesArr) && timesArr.length > 0) ? Number(timesArr[timesArr.length - 1]) : 0;
+      for (var ti = 0; ti < frames.length; ti++) {
+        try {
+          var tcw = frames[ti].contentWindow;
+          var tt = (Array.isArray(timesArr) && ti < timesArr.length) ? Number(timesArr[ti]) : fallbackT;
+          if (tcw && typeof tcw.__piSyncTimedClipsOnly === 'function') {
+            tcw.__piSyncTimedClipsOnly(tt);
+          }
+        } catch(_){}
+      }
+      window.__piVideoHub.seekBatch(frames, timesArr).then(function(anyVideoChanged){
+        if (seq !== __piActiveBatchSeq) return;
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint));
+      }, function(err){
+        if (seq !== __piActiveBatchSeq) return;
+        window.__piBatchError = String(err && err.message || err || 'video batch seek failed');
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, true);
+      });
+      return '2';
     }
-    return hasAny ? out.join(';') : '';
+    return runTileSeeksSync(frames, timesArr, forceRepaint, seq, false);
   };
 
   window.__piStudioSeek = function(ms, forceRepaint){
@@ -619,12 +650,6 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
     /**
      * Same-origin single-frame scaled viewport host used ONLY when `renderW != authoredW` or
      * `renderH != authoredH` (e.g. 720p `preview` of a 1080p page, or 4K upscale of a 1080p page).
-     *
-     * Mounting the inner document inside an `authoredW × authoredH` iframe guarantees CSS `100vw`,
-     * `100vh`, `vmin`/`vmax`, `@media`, `position:fixed`, and JS `window.innerWidth`/`innerHeight`
-     * resolve to the true authored dimensions (zero double-scaling), while Blink scales the single
-     * iframe cleanly by `(renderW/authoredW, renderH/authoredH)` into the output WebView with zero
-     * extra processes, zero extra GL passes, and target-resolution DOM rasterization.
      */
     internal fun buildScaledViewportHostHtml(
         authoredW: Int,
@@ -740,10 +765,7 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
   window.__piStudioSeek = function(ms, forceRepaint){
     var w = getCw();
     if (!w || typeof w.__piStudioSeek !== 'function') return '1';
-    var res = String(w.__piStudioSeek(ms, forceRepaint));
-    var vIdx = res.indexOf('|V:');
-    var head = vIdx >= 0 ? res.slice(0, vIdx) : res;
-    var tail = vIdx >= 0 ? res.slice(vIdx) : '';
+    var head = String(w.__piStudioSeek(ms, forceRepaint));
     var p = head.split(':');
     if (p.length >= 3) {
       var t = parseInt(p[1], 10);
@@ -754,7 +776,7 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
         head = p[0] + ':' + st + ':' + sb;
       }
     }
-    return head + tail;
+    return head;
   };
 
   window.__piStudioNudgeCompositor = function(){
@@ -764,23 +786,11 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
     } catch(_){}
   };
 
-  window.__piExtractVideoGpuState = function(){
+  window.__piDisposeVideoHub = function(){
     try {
       var w = getCw();
-      return (w && typeof w.__piExtractVideoGpuState === 'function') ? (w.__piExtractVideoGpuState() || '') : '';
-    } catch(_) { return ''; }
-  };
-  window.__piExtractAllVideoGpuStates = function(){
-    try {
-      var w = getCw();
-      return (w && typeof w.__piExtractAllVideoGpuStates === 'function') ? (w.__piExtractAllVideoGpuStates() || '') : '';
-    } catch(_) { return ''; }
-  };
-  window.__piPresampleAllVideoStates = function(timesCsv){
-    try {
-      var w = getCw();
-      return (w && typeof w.__piPresampleAllVideoStates === 'function') ? (w.__piPresampleAllVideoStates(timesCsv) || '') : '';
-    } catch(_) { return ''; }
+      if (w && w.__piVideoHub && typeof w.__piVideoHub.dispose === 'function') w.__piVideoHub.dispose();
+    } catch(_){}
   };
 })();
 </script>
