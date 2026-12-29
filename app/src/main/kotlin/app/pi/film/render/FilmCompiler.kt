@@ -484,7 +484,7 @@ data class FilmRenderPlan(
                 t.stabilizeStrength > 0f || t.deflickerStrength > 0f || t.denoiseStrength > 0f ||
                     t.slowMotionMode != null || t.motionBlurStrength > 0f || t.reverse
             } }) return true
-        if (layers.any { !it.colorGrade.isIdentity() }) return true
+        if (layers.any { !it.colorGrade.isIdentity() || it.clip.style.orEmpty().contains("--of-lut") || it.clip.style.orEmpty().contains("--color-") }) return true
         if (layers.any { it.kind != FilmClipKind.PAGE && app.pi.film.treat.FilmFillParser.parse(it.clip.style) != null }) return true
         if (layers.any { clip ->
                 val t = app.pi.film.treat.FilmTreatPlanner.parse(clip.clip)

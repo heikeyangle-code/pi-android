@@ -1265,7 +1265,12 @@ internal object StudioMedia3Pipeline {
                                     .build(),
                             )
                         }
-                        appendColorEffects(videoEffects, layer.colorGrade)
+                        val colorResolved = app.pi.film.color.FilmColorPipeline.resolve(projectDir, c)
+                        if (colorResolved != null) {
+                            videoEffects.add(app.pi.film.color.FilmColorLutGlEffect(colorResolved.baked))
+                        } else {
+                            appendColorEffects(videoEffects, layer.colorGrade)
+                        }
                         val cssFilter = app.pi.film.treat.FilmCssFilterParser.parse(c.style)
                         if (useFill) {
                             // Fill composite: foreground finish + CSS filter, background blur/color, one layer.
