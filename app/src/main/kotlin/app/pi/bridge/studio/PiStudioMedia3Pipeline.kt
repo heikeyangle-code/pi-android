@@ -1398,23 +1398,41 @@ internal object StudioMedia3Pipeline {
             compositorSpansByInputId.add(0, listOf(MultiLayerSpan(0L, totalDurMs, null, 1f)))
         }
 
-        // Backmost opaque canvas guarantees deterministic background below transparent bottom HTML layers.
-        val bgEdited = EditedMediaItem.Builder(
-            MediaItem.Builder()
-                .setUri(Uri.fromFile(bgPng))
-                .setImageDurationMs(totalDurMs)
-                .build(),
-        )
-            .setFrameRate(plan.fps)
-            .setRemoveAudio(true)
-            .setEffects(Effects(emptyList(), listOf(fullCanvasPresentation)))
-        if (previewOnly) bgEdited.setDurationUs(totalDurMs * 1000L)
-        sequences.add(
-            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                .addItem(bgEdited.build())
-                .build(),
-        )
-        compositorSpansByInputId.add(null)
+        // Backmost opaque canvas guarantees deterministic background below transparent bottom HTML layers,
+        // gaps and faded/positioned clips. A single full-frame opaque clip covering the whole film (with only
+        // GL effects such as grade/finish/CSS filter/fill) needs none: it renders as ONE sequence on the
+        // Media3 single-input fast path instead of a 2-sequence compositor pass.
+        val videoLikeLayers = plan.layers.filter {
+            it.kind != app.pi.film.doc.FilmClipKind.SOUND && it.kind != app.pi.film.doc.FilmClipKind.PAGE
+        }
+        val hasPageStack = !previewOnly && plan.layerGroups.any { it.kind == app.pi.film.render.FilmLayerGroupKind.PAGE_STACK }
+        val singleFullCover = !hasPageStack && captionHtml == null && videoLikeLayers.size == 1 && run {
+            val l = videoLikeLayers[0]
+            val c = l.clip
+            val fill = app.pi.film.treat.FilmFillParser.parse(c.style)
+            val placement = app.pi.film.render.FilmCompiler.parseClipPlacement(c, plan.width, plan.height)
+            val hasFade = c.overrides.firstOrNull { it.isClipLevel }?.fade != null
+            c.atSec <= 0.001 && l.durationSec >= plan.totalDurationSec - 0.02 &&
+                !hasFade && (fill != null || placement.isFullFrameOpaque())
+        }
+        if (!singleFullCover) {
+            val bgEdited = EditedMediaItem.Builder(
+                MediaItem.Builder()
+                    .setUri(Uri.fromFile(bgPng))
+                    .setImageDurationMs(totalDurMs)
+                    .build(),
+            )
+                .setFrameRate(plan.fps)
+                .setRemoveAudio(true)
+                .setEffects(Effects(emptyList(), listOf(fullCanvasPresentation)))
+            if (previewOnly) bgEdited.setDurationUs(totalDurMs * 1000L)
+            sequences.add(
+                EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                    .addItem(bgEdited.build())
+                    .build(),
+            )
+            compositorSpansByInputId.add(null)
+        }
 
         // Resolve speech/active ducking windows only when at least one clip asks for duckDb > 0.
         val needsDuck = plan.audioClips.any { it.duckDb != null && it.duckDb > 0.0 }

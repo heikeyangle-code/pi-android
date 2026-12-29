@@ -1217,8 +1217,12 @@ object PiStudioEngine {
                     hasHtmlGraphics = plan.requiredWebViewLayers > 0,
                     sourceKind = "openfilm_multilayer",
                 )
+                val usesWebViewLayers = plan.requiredWebViewLayers > 0 || plan.captionFiles.isNotEmpty()
                 val execPlan = StudioSmartPlanner.ExecutionPlan(
-                    tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                    // Tier 2 only when WebView/OES layers (HTML pages or captions) are actually composited;
+                    // pure GL effect films stay Tier 1 (Media3 hardware + GPU effect chain).
+                    tier = if (usesWebViewLayers) StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES
+                    else StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
                     passthrough = StudioSmartPlanner.PassthroughDecision(
                         canTransmuxVideo = false,
                         canTransmuxAudio = false,
