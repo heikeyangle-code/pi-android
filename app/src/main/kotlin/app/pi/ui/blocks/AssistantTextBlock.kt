@@ -97,6 +97,32 @@ fun AssistantTextBlock(
                     streaming = item.streaming,
                 )
             }
+            val filmRefs = remember(item.text) { app.pi.film.doc.FilmRef.extractAll(item.text) }
+            if (filmRefs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (ref in filmRefs) {
+                        app.pi.ui.film.FilmRefChip(
+                            ref = ref,
+                            onClick = { r ->
+                                val curDir = app.pi.ui.film.FilmEditorSessionHolder.state.value.projectDir
+                                if (!curDir.isNullOrBlank()) {
+                                    app.pi.ui.film.FilmEditorSessionHolder.openProject(
+                                        projectDir = curDir,
+                                        initialRef = r,
+                                        expand = true,
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }

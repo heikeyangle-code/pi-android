@@ -1381,7 +1381,21 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		if (flags.dryRun || flags["dry-run"]) body.dryRun = true;
 		if (flags.preview) body.preview = true;
 		if (flags.includeHtml || flags["include-html"]) body.includeHtml = true;
-		if (sub === "init" || sub === "inspect" || sub === "apply" || sub === "mix" || sub === "export") {
+		if (flags.times !== undefined || flags.timesSec !== undefined) {
+			const raw = String(flags.times ?? flags.timesSec);
+			body.timesSec = raw.split(",").map((v) => Number(v)).filter((v) => Number.isFinite(v));
+		}
+		if (flags.t !== undefined) body.t = Number(flags.t);
+		if (flags.count !== undefined) body.count = Number(flags.count);
+		if (flags.audio !== undefined) body.audio = flags.audio !== "false";
+		if (flags.entryId !== undefined || flags["entry-id"] !== undefined) {
+			body.entryId = String(flags.entryId ?? flags["entry-id"]);
+		}
+		if (flags.id !== undefined) body.id = String(flags.id);
+		if (flags.name !== undefined) body.name = String(flags.name);
+		if (flags.clip !== undefined) body.clip = String(flags.clip);
+		if (flags.color !== undefined) body.color = String(flags.color);
+		if (sub === "init" || sub === "inspect" || sub === "apply" || sub === "mix" || sub === "export" || sub === "look" || sub === "probe" || sub === "diff") {
 			console.log(JSON.stringify(await call(`/app/film/${sub}`, body), null, 2));
 			return;
 		}

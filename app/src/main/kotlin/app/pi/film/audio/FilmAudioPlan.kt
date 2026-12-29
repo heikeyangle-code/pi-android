@@ -51,6 +51,7 @@ data class ResolvedAudioClip(
     val inSec: Double,
     val outSec: Double?,
     val speed: Double,
+    val speedCurve: List<app.pi.film.doc.SpeedPoint> = emptyList(),
     val reverse: Boolean,
     val gainLinear: Double,
     val fadeInSec: Double,
@@ -62,6 +63,59 @@ data class ResolvedAudioClip(
     val streamTrack: Int?,
     val warnings: List<String>,
 )
+
+/** Upstream `AUDIO_VOICES` pitch/formant table (clip-audio.mjs). */
+object FilmAudioVoices {
+    private val PRESETS: Map<String, Pair<Double, Double>> = mapOf(
+        "deep" to (-3.0 to -2.0),
+        "man" to (-5.0 to -3.0),
+        "woman" to (5.0 to 2.5),
+        "child" to (7.0 to 4.0),
+        "elder" to (-1.5 to -1.0),
+        "chipmunk" to (12.0 to 8.0),
+        "giant" to (-8.0 to -6.0),
+        "monster" to (-9.0 to -6.0),
+        "robot" to (0.0 to 0.0),
+        "mecha" to (0.0 to -5.0),
+        "alien" to (3.0 to 4.0),
+        "ghost" to (0.0 to 2.0),
+        "whisper" to (0.0 to 0.0),
+        "tremble" to (0.0 to 0.0),
+        "crowd" to (0.0 to 0.0),
+    )
+
+    /** Effective pitch in semitones: clip's own `pitch`, else its `voice` preset's. */
+    fun pitchOf(audio: FilmAudioOverride?): Double {
+        if (audio == null) return 0.0
+        audio.pitch?.let { return it.coerceIn(-24.0, 24.0) }
+        return audio.voice?.let { PRESETS[it]?.first } ?: 0.0
+    }
+
+    fun formantOf(audio: FilmAudioOverride?): Double {
+        if (audio == null) return 0.0
+        audio.formant?.let { return it.coerceIn(-24.0, 24.0) }
+        return audio.voice?.let { PRESETS[it]?.second } ?: 0.0
+    }
+
+    fun pitchFactor(audio: FilmAudioOverride?): Float {
+        val semis = pitchOf(audio)
+        if (kotlin.math.abs(semis) < 0.01) return 1f
+        return Math.pow(2.0, semis / 12.0).toFloat().coerceIn(0.25f, 4f)
+    }
+
+    /** Resolves a clip's `audioRepair` override to an existing WAV file (null when missing or mismatched). */
+    fun audioRepairFile(clip: FilmClip, projectDir: java.io.File): java.io.File? {
+        val raw = clip.overrides.firstOrNull { it.isClipLevel }?.audioRepairJson ?: return null
+        val obj = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return null
+        val src = obj.optString("src", "").ifBlank { return null }
+        val source = obj.optString("source", "").ifBlank { return null }
+        if (source != clip.src) return null
+        val stream = obj.optInt("stream", 1)
+        if (stream != (clip.fragment.track ?: 1)) return null
+        val file = if (src.startsWith("/")) java.io.File(src) else java.io.File(projectDir, src)
+        return file.takeIf { it.isFile }
+    }
+}
 
 data class MixPlan(
     val targetVoiceLufs: Double = -16.0,
@@ -83,10 +137,12 @@ object FilmAudioPlan {
                 if (clip.kind != FilmClipKind.VIDEO && clip.kind != FilmClipKind.SOUND) continue
                 val clipOv = clip.overrides.firstOrNull { it.isClipLevel }
                 val audio = clipOv?.audio
-                val voiceCleanAmt = clipOv?.voiceCleanJson
-                    ?.let { raw -> Regex("\"amount\"\\s*:\\s*([0-9.]+)").find(raw)?.groupValues?.get(1)?.toDoubleOrNull() }
-                    ?.coerceIn(0.0, 1.0)
-                    ?: 0.0
+                val voiceCleanAmt = clipOv?.voiceCleanJson?.let { raw ->
+                    val t = raw.trim()
+                    val direct = t.toDoubleOrNull()
+                    if (direct != null) direct.coerceIn(0.0, 1.0)
+                    else Regex("\"amount\"\\s*:\\s*([0-9.]+)").find(t)?.groupValues?.get(1)?.toDoubleOrNull()?.coerceIn(0.0, 1.0)
+                } ?: 0.0
                 val warnings = ArrayList<String>()
                 if (audio?.denoise != null && audio.denoise > 0.0) {
                     warnings.add("denoise=${audio.denoise} scheduled via DSP/RNNoise fallback if native model absent")
@@ -106,6 +162,7 @@ object FilmAudioPlan {
                         inSec = clip.fragment.startSec ?: 0.0,
                         outSec = clip.fragment.endSec,
                         speed = clip.speed,
+                        speedCurve = clip.speedCurve,
                         reverse = clip.reverse,
                         gainLinear = clip.effectiveVolume,
                         fadeInSec = clipOv?.fade?.first ?: 0.0,

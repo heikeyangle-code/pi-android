@@ -1,6 +1,7 @@
 package app.pi.film.render
 
 import app.pi.film.audio.FilmAudioPlan
+import app.pi.film.audio.SpeedCurveMath
 import app.pi.film.color.FilmColorGrade
 import app.pi.film.doc.FilmClip
 import app.pi.film.doc.FilmClipKind
@@ -12,90 +13,365 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * Generates deterministic JavaScript injected into OpenFilm `<iframe>` scene pages so
- * `window.filmHost`, seeded `Math.random`, and non-destructive `overrides` work identically
- * on Android WebView OES and desktop OpenFilm.
+ * Faithful port of OpenFilm's host runtime for scene pages:
+ * - `HOST_FLAG` + `FILM_CLOCK` + `FONT_GRID` from `plugins/film/lib/host.mjs` (exact clock/seed/
+ *   rAF/Date/Canvas font-grid virtualization; `filmHost.time/progress/progressed/settle`).
+ * - `override()` / `restore()` / `wordsNodes()` / `splitInto()` / `dress()` / `keyframesIn()`
+ *   from `plugins/film/lib/overrides.mjs` (touched/restore, runs, split with shuffle/dress,
+ *   independent `translate`/`scale`/`rotate` properties, film `@keyframes` injection).
  */
 object FilmOverridesRuntime {
 
-    fun buildFilmHostBootstrapJs(previewMode: Boolean = false): String = """
-(function() {
-  if (window.filmHost && window.filmHost.version === '0.1') return;
-  window.__piFilmPreviewMode = ${if (previewMode) "true" else "false"};
-  var _curTime = 0;
-  var _curSample = 0;
-  var _lastProgress = Date.now();
-  function seededRandom(seed) {
-    var x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-    return x - Math.floor(x);
+    /** Exact upstream FILM_CLOCK from `plugins/film/lib/host.mjs`. */
+    private const val FILM_CLOCK_JS = """(()=>{const H=window.filmHost;if(!H||H.time)return;const around=window.parent,P=performance,now=P.now.bind(P),D=Date,raf=window.requestAnimationFrame.bind(window),EPOCH=D.UTC(2026,0,1);let v=null,seed=0x2545f491,said=0;H.now=now;P.now=()=>v==null?now():v;
+let firstCalendarRead;
+function calendarTime(){
+  if(v!=null)return EPOCH+v;
+  const elapsed=now();
+  firstCalendarRead??=elapsed;
+  return EPOCH+Math.floor(elapsed-firstCalendarRead);
+}
+function FilmDate(...a){const d=a.length?new D(...a):new D(calendarTime());return new.target?d:d.toString()}FilmDate.prototype=D.prototype;FilmDate.now=calendarTime;FilmDate.parse=D.parse;FilmDate.UTC=D.UTC;window.Date=FilmDate;window.requestAnimationFrame=(cb)=>{if(around!==window)H.frameRequested=true;return raf((ts)=>cb(v==null?ts:v))};Math.random=()=>{seed=seed+0x6d2b79f5|0;let x=Math.imul(seed^seed>>>15,1|seed);x=x+Math.imul(x^x>>>7,61|x)^x;return((x^x>>>14)>>>0)/4294967296};const mine=new WeakSet();H.time=(t,sample=0)=>{v=t*1000;seed=(Math.round(t*1e6)^0x2545f491^Math.imul(sample|0,0x9e3779b9))|0;said=0};H.progress=()=>{said++;try{if(around!==window)around.filmHost?.progress?.()}catch{}};H.progressed=()=>said;H.settle=(t)=>{for(const a of document.getAnimations?.()??[]){if(typeof CSSTransition!=='undefined'&&a instanceof CSSTransition){a.finish();continue}if(!mine.has(a)){if(a.playState==='paused'||a.playState==='idle')continue;mine.add(a)}a.pause();a.currentTime=t*1000}}})();"""
+
+    /** Exact upstream FONT_GRID from `plugins/film/lib/host.mjs` (1/32 px canvas font grid). */
+    private const val FONT_GRID_JS = """(()=>{const SIZE=/^((?:[^"'(),\/]*?\s)?)\+?((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px(?=[\s\/"'])/i;for(const C of[self.CanvasRenderingContext2D,self.OffscreenCanvasRenderingContext2D]){const d=C&&Object.getOwnPropertyDescriptor(C.prototype,'font');if(!d||!d.set||d.set.__film)continue;const set=function(v){const s=String(v),m=SIZE.exec(s);d.set.call(this,m&&m[2]>=1?m[1]+Math.round(m[2]*32)/32+'px'+s.slice(m[0].length):s)};set.__film=true;Object.defineProperty(C.prototype,'font',{configurable:true,enumerable:true,get:d.get,set})}})();"""
+
+    /** Port of `plugins/film/lib/overrides.mjs` (override/restore/wordsNodes/splitInto/dress/keyframesIn). */
+    private const val OVERRIDES_JS = """(function(){
+try {
+  if (window.CSS && window.CSS.registerProperty) {
+    var reg=function(name, syntax, initialValue){ try { window.CSS.registerProperty({name:name, syntax:syntax, inherits:false, initialValue:initialValue}); } catch(e){} };
+    var effects={blur:['<length>','0px'],brightness:['<percentage>','100%'],contrast:['<percentage>','100%'],saturate:['<percentage>','100%'],hue:['<angle>','0deg'],grayscale:['<percentage>','0%'],invert:['<percentage>','0%'],glow:['<length>','0px'],trim:['<number>','100'],z:['<length>','0px'],rx:['<angle>','0deg'],ry:['<angle>','0deg'],ax:['<length>','0px'],ay:['<length>','0px']};
+    Object.keys(effects).forEach(function(k){ reg('--fx-'+k, effects[k][0], effects[k][1]); });
+    var finish=['sharpen','clarity','grain','vignette'];
+    finish.forEach(function(f){ for (var n=1;n<=9;n++) reg('--of-'+f+(n>1?'-'+n:''), '<number>', '0'); });
+    var mask=['x','y','w','h','rotate','feather','radius'];
+    mask.forEach(function(m){ reg('--mask-'+m, '<number> | none', 'none'); });
   }
-  var _origRandom = Math.random.bind(Math);
-  var _rngIdx = 0;
-  Math.random = function() {
-    if (window.__piFilmDeterministicRng) {
-      return seededRandom((_curTime * 1000.0) + (_curSample * 997.0) + (_rngIdx++));
-    }
-    return _origRandom();
-  };
-  window.filmHost = {
-    version: '0.1',
-    name: 'pi-android',
-    now: function() { return _curTime; },
-    time: function(t, sample) {
-      _curTime = Number(t) || 0;
-      _curSample = Number(sample) || 0;
-      _rngIdx = 0;
-      window.__piFilmDeterministicRng = true;
-    },
-    progress: function() { _lastProgress = Date.now(); },
-    settle: function(t) {
-      _curTime = Number(t) || 0;
-      return Promise.resolve();
-    },
-    lastProgressMs: function() { return _lastProgress; }
-  };
-  window.__piApplyFilmOverrides = function(sec) {
-    var list = window.__piFilmOverrides;
-    if (!Array.isArray(list) || list.length === 0) return;
-    for (var i = 0; i < list.length; i++) {
-      var ov = list[i];
-      if (!ov || !ov.at) continue;
-      var nodes = document.querySelectorAll(ov.at);
-      var target = (typeof ov.n === 'number') ? nodes[ov.n] : nodes[0];
-      if (!target) continue;
-      if (typeof ov.text === 'string') {
-        target.textContent = ov.text;
+} catch(e){}
+window.__piWaitFilmVideos = function(timeoutMs) {
+  try {
+    var vids=Array.from(document.querySelectorAll('video'));
+    if (!vids.length) return null;
+    var waits=[];
+    vids.forEach(function(v){
+      try {
+        if (v.paused===false) v.pause();
+        var cs=window.getComputedStyle ? window.getComputedStyle(v) : null;
+        if (cs && (cs.display==='none' || cs.visibility==='hidden' || cs.opacity==='0')) return;
+        if (v.readyState < 1) return;
+        if (!v.seeking) return;
+        waits.push(new Promise(function(res){
+          var done=false;
+          var fin=function(){ if (done) return; done=true; try { v.removeEventListener('seeked', fin); } catch(e){} res(); };
+          try { v.addEventListener('seeked', fin); } catch(e){}
+          setTimeout(fin, timeoutMs || 1000);
+        }));
+      } catch(e){}
+    });
+    if (!waits.length) return null;
+    return Promise.all(waits).then(function(){
+      return new Promise(function(res){
+        try { requestAnimationFrame(function(){ res(); }); } catch(e){ res(); }
+      });
+    });
+  } catch(e){ return null; }
+};
+var PART='data-film-part', RUN='data-film-run';
+var touched=new Map(), found=[];
+function keyframesIn(list, keyframes) {
+  var names=new Set();
+  for (var i=0;i<list.length;i++) {
+    var o=list[i];
+    if (!o||o.at===undefined) continue;
+    var anims=[o.style&&o.style.animation, o.split&&o.split.animation];
+    for (var j=0;j<anims.length;j++) {
+      var anim=anims[j];
+      if (typeof anim==='string') {
+        var entries=anim.split(',');
+        for (var k=0;k<entries.length;k++) names.add(entries[k].trim().split(/\s+/)[0]);
       }
-      if (ov.style && typeof ov.style === 'object') {
-        var keys = Object.keys(ov.style);
-        for (var k = 0; k < keys.length; k++) {
-          var prop = keys[k];
-          var val = ov.style[prop];
-          if (prop.indexOf('--') === 0) {
-            target.style.setProperty(prop, String(val));
-          } else {
-            var cssProp = prop.replace(/([A-Z])/g, '-$1').toLowerCase();
-            target.style.setProperty(cssProp, String(val));
+    }
+  }
+  var parts=[];
+  names.forEach(function(n){ if (keyframes && keyframes[n]!=null) parts.push('@keyframes '+n+' { '+keyframes[n]+' }'); });
+  var text=parts.join('\n');
+  var tag=document.querySelector('style[data-film-keyframes]');
+  if (!text) { if (tag) tag.remove(); return; }
+  if (!tag) {
+    tag=document.createElement('style');
+    tag.setAttribute('data-film-keyframes','');
+    (document.head||document.documentElement).appendChild(tag);
+  }
+  if (tag.textContent!==text) tag.textContent=text;
+}
+function cssValue(prop, v) {
+  return (typeof v==='number' && !/opacity|z-index|font-weight|line-height|flex/.test(prop)) ? v+'px' : String(v);
+}
+function wordsNodes(text, runs) {
+  var chars=Array.from(String(text));
+  var marks=new Set([0, chars.length]);
+  var looks=[];
+  (runs||[]).forEach(function(r){
+    if (!r || !r.style || typeof r.style!=='object') return;
+    var from=Math.max(0, Math.min(chars.length, Math.trunc(Number(r.from)||0)));
+    var to=Math.max(from, Math.min(chars.length, Math.trunc(Number(r.to)||0)));
+    if (to<=from) return;
+    looks.push({from:from, to:to, style:r.style});
+    marks.add(from); marks.add(to);
+  });
+  var cuts=Array.from(marks).sort(function(a,b){return a-b;});
+  var out=[];
+  for (var i=0;i+1<cuts.length;i++) {
+    var a=cuts[i], b=cuts[i+1];
+    var look=null;
+    for (var li=looks.length-1;li>=0;li--) { if (looks[li].from<=a && b<=looks[li].to) { look=looks[li]; break; } }
+    var chunk=chars.slice(a,b).join('');
+    var lines=chunk.split('\n');
+    for (var k=0;k<lines.length;k++) {
+      if (k) out.push(document.createElement('br'));
+      var line=lines[k];
+      if (!look) { out.push(document.createTextNode(line)); continue; }
+      if (!line) continue;
+      var span=document.createElement('span');
+      span.setAttribute(RUN,'');
+      Object.keys(look.style).forEach(function(key){
+        var prop=key.indexOf('--')===0 ? key : key.replace(/([A-Z])/g, function(ch){return '-'+ch.toLowerCase();});
+        span.style.setProperty(prop, key.indexOf('--')===0 ? String(look.style[key]) : cssValue(prop, look.style[key]), 'important');
+      });
+      span.textContent=line;
+      out.push(span);
+    }
+  }
+  return out.reduce(function(all, n){
+    var last=all[all.length-1];
+    if (n.nodeType===3 && last && last.nodeType===3) last.data+=n.data; else all.push(n);
+    return all;
+  }, []);
+}
+function shuffled(n) {
+  var out=[]; for (var i=0;i<n;i++) out.push(i);
+  var seed=0x2545f491 ^ n;
+  for (var j=n-1;j>0;j--) {
+    seed=(Math.imul(seed ^ (seed>>>15), 0x2c1b3c6d) + 0x297a2d39)|0;
+    var k=((seed>>>0) % (j+1));
+    var tmp=out[j]; out[j]=out[k]; out[k]=tmp;
+  }
+  return out;
+}
+function dress(el, parts) {
+  var styleOf=function(n){ return el.ownerDocument.defaultView && el.ownerDocument.defaultView.getComputedStyle ? el.ownerDocument.defaultView.getComputedStyle(n) : null; };
+  var css=styleOf(el);
+  if (!css || !parts.length) return;
+  parts.forEach(function(span){
+    var line=null;
+    var cands=[el, span.parentElement];
+    for (var i=0;i<cands.length;i++) {
+      var s=styleOf(cands[i]);
+      var dl=s && s.textDecorationLine;
+      if (dl && dl!=='none') { line=dl; break; }
+    }
+    if (line) span.style.textDecorationLine=line;
+  });
+  if (!css.backgroundImage || css.backgroundImage==='none' || !/text/.test(css.webkitBackgroundClip || css.backgroundClip || '')) return;
+  var w=el.offsetWidth, h=el.offsetHeight;
+  var at=parts.map(function(span){
+    return span.offsetParent===el ? [span.offsetLeft, span.offsetTop] : [span.offsetLeft-el.offsetLeft, span.offsetTop-el.offsetTop];
+  });
+  parts.forEach(function(span, i){
+    span.style.background=css.backgroundImage+' '+(-at[i][0])+'px '+(-at[i][1])+'px / '+w+'px '+h+'px';
+    span.style.webkitBackgroundClip='text';
+    span.style.backgroundClip='text';
+  });
+}
+function splitInto(el, split) {
+  var doc=el.ownerDocument;
+  el.querySelectorAll('['+PART+']').forEach(function(old){ old.replaceWith.apply(old, Array.from(old.childNodes)); });
+  el.normalize();
+  var texts=[];
+  (function walk(n){
+    Array.from(n.childNodes).forEach(function(ch){
+      if (ch.nodeType===3) texts.push(ch);
+      else if (ch.nodeType===1) walk(ch);
+    });
+  })(el);
+  var parts=[];
+  texts.forEach(function(node){
+    var pieces;
+    if (split.by==='char') pieces=Array.from(node.data).map(function(ch){ return /\s/.test(ch) ? {space:ch} : {word:ch}; });
+    else pieces=node.data.split(/(\s+)/).filter(Boolean).map(function(w){ return /^\s+${"$"}/.test(w) ? {space:w} : {word:w}; });
+    var nodes=pieces.map(function(p){
+      if (p.space) return doc.createTextNode(p.space);
+      var span=doc.createElement('span');
+      span.setAttribute(PART,'');
+      span.style.display='inline-block';
+      span.textContent=p.word;
+      parts.push(span);
+      return span;
+    });
+    node.replaceWith.apply(node, nodes);
+  });
+  dress(el, parts);
+  var turns=parts.map(function(_, i){ return i; });
+  if (split.by==='line') {
+    var tops=[];
+    turns=parts.map(function(span){
+      var top=Math.round(span.offsetTop);
+      var k=-1;
+      for (var i=0;i<tops.length;i++) if (Math.abs(tops[i]-top)<2) { k=i; break; }
+      if (k<0) { tops.push(top); k=tops.length-1; }
+      return k;
+    });
+  }
+  var n=Math.max.apply(null, turns.concat([0]))+1;
+  var order=shuffled(n);
+  function orderOf(k) {
+    if (split.order==='reverse') return n-1-k;
+    if (split.order==='center') return Math.round(Math.abs(k-(n-1)/2));
+    if (split.order==='random') return order[k];
+    return k;
+  }
+  parts.forEach(function(span, i){
+    span.style.animation=split.animation;
+    span.style.animationDelay=(Math.round(((split.start||0)+orderOf(turns[i])*split.stagger)*1000)/1000)+'s';
+  });
+}
+function linesOf(el) {
+  return Array.from(el.childNodes).map(function(n){
+    return n.nodeType===3 ? n.data : n.localName==='br' ? '\n' : (n.hasAttribute && n.hasAttribute(RUN)) ? n.textContent : '';
+  }).join('');
+}
+function restoreAll() {
+  touched.forEach(function(saved, el){
+    saved.props.forEach(function(v, prop){
+      if (v[0]) el.style.setProperty(prop, v[0], v[1]); else el.style.removeProperty(prop);
+    });
+    if (saved.nodes) el.replaceChildren.apply(el, saved.nodes);
+    else if (saved.texts) saved.texts.forEach(function(t){ t[0].data=t[1]; });
+    if (saved.split) {
+      el.querySelectorAll('['+PART+']').forEach(function(part){ part.replaceWith.apply(part, Array.from(part.childNodes)); });
+      el.normalize();
+    }
+  });
+  touched=new Map();
+  found=[];
+}
+window.__piFilmOverrideFound = function(){ return found; };
+window.__piApplyFilmOverrides = function(sec, keyframes) {
+  var list=window.__piFilmOverrides;
+  restoreAll();
+  if (!Array.isArray(list) || list.length===0) return;
+  keyframesIn(list, keyframes || window.__piFilmKeyframes || null);
+  found=list.map(function(){ return false; });
+  function touch(el, prop) {
+    var saved=touched.get(el);
+    if (!saved) { saved={props:new Map(), texts:null, nodes:null, split:null}; touched.set(el, saved); }
+    if (!saved.props.has(prop)) saved.props.set(prop, [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+    return saved;
+  }
+  function set(el, prop, value, priority) {
+    touch(el, prop);
+    el.style.setProperty(prop, value, priority || '');
+  }
+  function placeable(el) {
+    var saved=touch(el, 'translate');
+    if (saved.placeable) return;
+    var cs=window.getComputedStyle ? window.getComputedStyle(el) : null;
+    if (cs && cs.display==='inline') set(el, 'display', 'inline-block', 'important');
+    saved.placeable=true;
+  }
+  for (var i=0;i<list.length;i++) {
+    var o=list[i];
+    if (!o || o.at===undefined) continue;
+    var nodes=[];
+    try { nodes=Array.from(document.querySelectorAll(o.at)); } catch(e) { continue; }
+    if (o.n) nodes=nodes.slice(o.n-1, o.n);
+    if (nodes.length) found[i]=true;
+    for (var ni=0;ni<nodes.length;ni++) {
+      var el=nodes[ni];
+      var splitKey=o.split ? JSON.stringify([o.split, o.text!=null ? o.text : null, o.runs||null]) : null;
+      var curSaved=touched.get(el);
+      var done=splitKey!=null && curSaved && curSaved.split===splitKey;
+      if (o.t || o.s!=null || o.r!=null) placeable(el);
+      if (o.t) set(el, 'translate', o.t[0]+'px '+o.t[1]+'px');
+      if (o.s!=null) set(el, 'scale', Array.isArray(o.s) ? o.s[0]+' '+o.s[1] : String(o.s));
+      if (o.r!=null) set(el, 'rotate', o.r+'deg');
+      if (o.style && typeof o.style==='object') {
+        Object.keys(o.style).forEach(function(k){
+          var v=o.style[k];
+          if (k.indexOf('--')===0) { set(el, k, String(v), 'important'); return; }
+          var prop=k.replace(/[A-Z]/g, function(ch){return '-'+ch.toLowerCase();});
+          set(el, prop, cssValue(prop, v), 'important');
+        });
+      }
+      if (o.text!=null && !done) {
+        var saved=touch(el, 'translate');
+        var onlyWords=true;
+        var kids=Array.from(el.children);
+        for (var ci=0;ci<kids.length;ci++) {
+          var ch=kids[ci];
+          if (!(ch.localName==='br' || (ch.hasAttribute && ch.hasAttribute(RUN)))) { onlyWords=false; break; }
+        }
+        if (onlyWords) {
+          if (!saved.nodes) saved.nodes=Array.from(el.childNodes);
+          var runs=Array.isArray(o.runs) && o.runs.length ? JSON.stringify(o.runs) : null;
+          if (linesOf(el)!==o.text || (saved.runs||null)!==runs) {
+            el.replaceChildren.apply(el, wordsNodes(o.text, runs ? o.runs : null));
+            saved.runs=runs;
           }
+        } else {
+          var parts=Array.from(el.childNodes).filter(function(n){ return n.nodeType===3 && n.data.trim(); });
+          if (!saved.texts) saved.texts=parts.map(function(n){ return [n, n.data]; });
+          parts.forEach(function(n, k){ n.data = k ? '' : o.text; });
         }
       }
-      var transforms = [];
-      if (Array.isArray(ov.t) && ov.t.length === 2) {
-        transforms.push('translate(' + ov.t[0] + 'px, ' + ov.t[1] + 'px)');
-      }
-      if (typeof ov.s === 'number' && ov.s !== 1) {
-        transforms.push('scale(' + ov.s + ')');
-      }
-      if (typeof ov.r === 'number' && ov.r !== 0) {
-        transforms.push('rotate(' + ov.r + 'deg)');
-      }
-      if (transforms.length > 0) {
-        target.style.transform = transforms.join(' ');
+      if (o.split && !done) {
+        var s2=touch(el, 'translate');
+        if (!s2.nodes) s2.nodes=Array.from(el.childNodes);
+        splitInto(el, o.split);
+        s2.split=splitKey;
       }
     }
-  };
-})();
-""".trimIndent()
+  }
+};
+})();"""
+
+    fun buildFilmHostBootstrapJs(previewMode: Boolean = false, loop: Boolean = false, keyframesJson: String = "null"): String = buildString {
+        // Upstream HOST_FLAG: filmHost declared before any page script, then FILM_CLOCK + FONT_GRID.
+        append("window.filmHost={version:'0.1',name:'pi-android'};")
+        append(FILM_CLOCK_JS)
+        append(FONT_GRID_JS)
+        append("window.__piFilmPreviewMode=").append(if (previewMode) "true" else "false").append(';')
+        append("window.__piFilmLoop=").append(if (loop) "true" else "false").append(';')
+        append("window.__piFilmKeyframes=").append(keyframesJson).append(';')
+        append(OVERRIDES_JS)
+    }
+
+    /** Extracts `@keyframes name { body }` from film.html `<style>` into a JSON object map. */
+    fun extractKeyframesJson(headCss: String): String {
+        if (!headCss.contains("@keyframes", ignoreCase = true)) return "null"
+        val obj = org.json.JSONObject()
+        val regex = Regex("@keyframes\\s+([A-Za-z0-9_-]+)\\s*\\{", RegexOption.IGNORE_CASE)
+        var searchFrom = 0
+        while (true) {
+            val m = regex.find(headCss, searchFrom) ?: break
+            val name = m.groupValues[1]
+            var depth = 1
+            var i = m.range.last + 1
+            val start = i
+            while (i < headCss.length && depth > 0) {
+                when (headCss[i]) {
+                    '{' -> depth++
+                    '}' -> depth--
+                }
+                i++
+            }
+            val body = headCss.substring(start, (i - 1).coerceAtLeast(start)).trim()
+            obj.put(name, body)
+            searchFrom = i
+        }
+        return if (obj.length() == 0) "null" else obj.toString()
+    }
 
     fun buildOverridesJson(overrides: List<FilmOverride>): String {
         val arr = buildJsonArray {
@@ -108,12 +384,25 @@ object FilmOverridesRuntime {
                     ov.translate?.let { (x, y) ->
                         put("t", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(x)); add(kotlinx.serialization.json.JsonPrimitive(y)) })
                     }
-                    ov.scale?.let { put("s", it) }
+                    ov.scale?.let { sx ->
+                        if (ov.scaleY != null) {
+                            put("s", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(sx)); add(kotlinx.serialization.json.JsonPrimitive(ov.scaleY)) })
+                        } else {
+                            put("s", sx)
+                        }
+                    }
                     ov.rotateDeg?.let { put("r", it) }
+                    ov.lock?.let { put("lock", it) }
                     if (ov.style.isNotEmpty()) {
                         put("style", buildJsonObject {
                             for ((k, v) in ov.style) put(k, v)
                         })
+                    }
+                    ov.runsJson?.let { raw ->
+                        runCatching { put("runs", kotlinx.serialization.json.Json.parseToJsonElement(raw)) }
+                    }
+                    ov.splitJson?.let { raw ->
+                        runCatching { put("split", kotlinx.serialization.json.Json.parseToJsonElement(raw)) }
                     }
                 })
             }
@@ -173,6 +462,7 @@ data class FilmRenderPlan(
     val captionFiles: List<String>,
     val warnings: List<String>,
     val requiredWebViewLayers: Int,
+    val headCss: String = "",
 ) {
     /**
      * Returns true when this plan must use `PiStudioMedia3Pipeline.buildMultiLayerComposition()`
@@ -188,7 +478,26 @@ data class FilmRenderPlan(
             tier == FilmExecutionTier.M3_PREPASS_AND_COMPOSITE
         ) return true
         if (layers.any { it.kind == FilmClipKind.PAGE }) return true
+        if (layers.any { it.clip.speedCurve.size >= 2 || it.clip.reverse }) return true
+        if (layers.any { app.pi.film.treat.FilmTreatPlanner.parse(it.clip).let { t ->
+                t.stabilizeStrength > 0f || t.deflickerStrength > 0f || t.denoiseStrength > 0f ||
+                    t.slowMotionMode != null || t.motionBlurStrength > 0f || t.reverse
+            } }) return true
         if (layers.any { !it.colorGrade.isIdentity() }) return true
+        if (layers.any { clip ->
+                val t = app.pi.film.treat.FilmTreatPlanner.parse(clip.clip)
+                t.sharpen > 0f || kotlin.math.abs(t.clarity) > 1e-4f || t.grain > 0f ||
+                    kotlin.math.abs(t.vignette) > 1e-4f || t.flipX || t.flipY
+            }) return true
+        if (layers.any { clip ->
+                val f = app.pi.film.treat.FilmCssFilterParser.parse(clip.clip.style)
+                kotlin.math.abs(f.brightness - 1f) > 1e-4f || kotlin.math.abs(f.contrast - 1f) > 1e-4f ||
+                    kotlin.math.abs(f.saturate - 1f) > 1e-4f || f.grayscale > 1e-4f || f.sepia > 1e-4f ||
+                    kotlin.math.abs(f.hueRotateDeg) > 1e-3f || f.invert > 1e-4f
+            }) return true
+        if (headCss.contains("@keyframes", ignoreCase = true) &&
+            layers.any { app.pi.film.render.FilmKeyframesParser.parseAnimation(it.clip.style) != null }
+        ) return true
         if (layers.any {
                 (it.kind == FilmClipKind.VIDEO || it.kind == FilmClipKind.STILL) &&
                     !FilmCompiler.parseClipPlacement(it.clip, width, height).isFullFrameOpaque()
@@ -290,6 +599,8 @@ data class FilmClipPlacement(
     val height: Float = 1f,
     val alpha: Float = 1f,
     val coverFit: Boolean = false,
+    val rotateDeg: Float = 0f,
+    val zIndex: Int = 0,
 ) {
     fun isFullFrameOpaque(): Boolean =
         kotlin.math.abs(x) < 1e-3f &&
@@ -297,16 +608,41 @@ data class FilmClipPlacement(
             kotlin.math.abs(width - 1f) < 1e-3f &&
             kotlin.math.abs(height - 1f) < 1e-3f &&
             alpha >= 0.999f &&
-            !coverFit
+            !coverFit && kotlin.math.abs(rotateDeg) < 0.01f
 }
 
 object FilmCompiler {
 
+    /** Reads a page's own `window.film = { width, height }` from its HTML (null when it sets none). */
+    fun pageOwnSize(projectDir: File?, clip: FilmClip): Pair<Int, Int>? {
+        val file = if (clip.src.startsWith("/")) File(clip.src) else projectDir?.let { File(it, clip.src) } ?: return null
+        val html = runCatching { if (file.isFile) file.readText(Charsets.UTF_8) else null }.getOrNull() ?: return null
+        val idx = html.indexOf("window.film")
+        if (idx < 0) return null
+        val window = html.substring(idx, (idx + 2000).coerceAtMost(html.length))
+        val w = Regex("""\bwidth\s*:\s*(\d+)""").find(window)?.groupValues?.get(1)?.toIntOrNull()
+        val h = Regex("""\bheight\s*:\s*(\d+)""").find(window)?.groupValues?.get(1)?.toIntOrNull()
+        return if (w != null && h != null && w > 0 && h > 0) w to h else null
+    }
+
+    /** A page's laid-out size: its own width×height, else its clip `size`, else the stage (film-doc.mjs). */
+    fun pageAuthoredSize(projectDir: File?, clip: FilmClip, stageWidth: Int, stageHeight: Int): Pair<Int, Int> {
+        pageOwnSize(projectDir, clip)?.let { return it }
+        clip.size?.let { return it.width to it.height }
+        return stageWidth to stageHeight
+    }
+
     /**
-     * Parses normalized stage placement (left/top/width/height in `%` or `px`, `opacity`,
-     * `object-fit: cover`, and clip-level override `t`/`s`) for `<video>` / `<img>` clips.
+     * Mirrors OpenFilm `film-doc.mjs` `pictureRect`: where a clip's picture lands on the stage.
+     * - A video or still is its box (stage without one; with one side the other follows `own`).
+     * - A page is fitted whole inside its box and centered; without a box it is `own` size, centered.
      */
-    fun parseClipPlacement(clip: FilmClip, stageWidth: Int, stageHeight: Int): FilmClipPlacement {
+    fun parseClipPlacement(
+        clip: FilmClip,
+        stageWidth: Int,
+        stageHeight: Int,
+        ownSize: Pair<Int, Int>? = null,
+    ): FilmClipPlacement {
         val sw = stageWidth.coerceAtLeast(1).toFloat()
         val sh = stageHeight.coerceAtLeast(1).toFloat()
         val props = HashMap<String, String>()
@@ -322,41 +658,96 @@ object FilmCompiler {
             if (raw.isNullOrBlank()) return null
             val s = raw.trim().lowercase()
             return when {
-                s.endsWith("%") -> s.dropLast(1).trim().toFloatOrNull()?.div(100f)
-                s.endsWith("px") -> s.dropLast(2).trim().toFloatOrNull()?.div(refPx)
-                else -> s.toFloatOrNull()?.div(refPx)
+                s.endsWith("%") -> s.dropLast(1).trim().toFloatOrNull()?.div(100f)?.times(refPx)
+                s.endsWith("px") -> s.dropLast(2).trim().toFloatOrNull()
+                else -> s.toFloatOrNull()
             }
         }
-        var x = parseAxis(props["left"], sw) ?: 0f
-        var y = parseAxis(props["top"], sh) ?: 0f
-        var w = (parseAxis(props["width"], sw) ?: 1f).coerceIn(0.02f, 4f)
-        var h = (parseAxis(props["height"], sh) ?: 1f).coerceIn(0.02f, 4f)
-        val alpha = props["opacity"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+        val own = ownSize?.takeIf { it.first > 0 && it.second > 0 }?.let { it.first.toFloat() to it.second.toFloat() }
+            ?: clip.size?.let { it.width.toFloat() to it.height.toFloat() }
+            ?: (sw to sh)
+        val ow = own.first
+        val oh = own.second
+
+        val left = parseAxis(props["left"], sw)
+        val top = parseAxis(props["top"], sh)
+        val width = parseAxis(props["width"], sw)
+        val height = parseAxis(props["height"], sh)
+        val hasBox = left != null || top != null || width != null || height != null
+
+        var boxX: Float
+        var boxY: Float
+        var boxW: Float
+        var boxH: Float
+        if (!hasBox) {
+            if (clip.kind == FilmClipKind.PAGE) {
+                boxX = (sw - ow) / 2f
+                boxY = (sh - oh) / 2f
+                boxW = ow
+                boxH = oh
+            } else {
+                boxX = 0f
+                boxY = 0f
+                boxW = sw
+                boxH = sh
+            }
+        } else {
+            boxX = left ?: 0f
+            boxY = top ?: 0f
+            boxW = width ?: if (height != null) height * ow / oh else ow
+            boxH = height ?: if (width != null) width * oh / ow else oh
+        }
+
+        var x: Float
+        var y: Float
+        var w: Float
+        var h: Float
+        if (clip.kind == FilmClipKind.PAGE) {
+            val k = minOf(boxW / ow, boxH / oh)
+            w = ow * k
+            h = oh * k
+            x = boxX + (boxW - w) / 2f
+            y = boxY + (boxH - h) / 2f
+        } else {
+            x = boxX
+            y = boxY
+            w = boxW
+            h = boxH
+        }
+
+        var alpha = props["opacity"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
         val coverFit = props["object-fit"]?.equals("cover", ignoreCase = true) == true
+        val rotate = props["rotate"]?.removeSuffix("deg")?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
 
         val ov = clip.overrides.firstOrNull { it.isClipLevel }
+        var extraRotate = 0f
         if (ov != null) {
             ov.translate?.let { (dx, dy) ->
-                x += (dx.toFloat() / sw)
-                y += (dy.toFloat() / sh)
+                x += dx.toFloat()
+                y += dy.toFloat()
             }
-            ov.scale?.let { sc ->
-                val sf = sc.toFloat().coerceIn(0.05f, 8f)
+            if (ov.scale != null || ov.scaleY != null) {
+                val sx = (ov.scale ?: 1.0).toFloat().coerceIn(0.05f, 8f)
+                val sy = (ov.scaleY ?: ov.scale ?: 1.0).toFloat().coerceIn(0.05f, 8f)
                 val cx = x + w * 0.5f
                 val cy = y + h * 0.5f
-                w *= sf
-                h *= sf
+                w *= sx
+                h *= sy
                 x = cx - w * 0.5f
                 y = cy - h * 0.5f
             }
+            ov.rotateDeg?.let { extraRotate = it.toFloat() }
+            ov.style["opacity"]?.toFloatOrNull()?.let { alpha = it.coerceIn(0f, 1f) }
         }
+
         return FilmClipPlacement(
-            x = x.coerceIn(-2f, 2f),
-            y = y.coerceIn(-2f, 2f),
-            width = w.coerceIn(0.02f, 4f),
-            height = h.coerceIn(0.02f, 4f),
+            x = x / sw,
+            y = y / sh,
+            width = w / sw,
+            height = h / sh,
             alpha = alpha,
             coverFit = coverFit,
+            rotateDeg = rotate + extraRotate,
         )
     }
 
@@ -381,33 +772,57 @@ object FilmCompiler {
         var totalDur = 0.0
         var needsPrepass = false
 
+        fun sourceEndSec(clip: FilmClip): Double {
+            val inSec = clip.fragment.startSec ?: 0.0
+            return when {
+                clip.fragment.endSec != null -> clip.fragment.endSec!!.coerceAtLeast(inSec)
+                mediaDurationsSec[clip.src] != null -> mediaDurationsSec[clip.src]!!.coerceAtLeast(inSec)
+                clip.kind == FilmClipKind.STILL || clip.kind == FilmClipKind.PAGE -> inSec + 3.0
+                else -> inSec + 3.0
+            }
+        }
+        fun filmDurationSec(clip: FilmClip): Double {
+            val inSec = clip.fragment.startSec ?: 0.0
+            val outSec = sourceEndSec(clip)
+            if (clip.speedCurve.size >= 2) {
+                return SpeedCurveMath.sourceToFilmDuration(clip.speedCurve, inSec, outSec).coerceAtLeast(0.05)
+            }
+            val effSpeed = clip.speed.coerceIn(FilmProtocol.SPEED_MIN, FilmProtocol.SPEED_MAX)
+            return ((outSec - inSec) / effSpeed).coerceAtLeast(0.05)
+        }
+
+        // SPEC 0.1: disabled clips still count toward the film's end; hidden tracks keep their timing.
         for (track in doc.tracks) {
-            if (track.hidden) continue
             if (track.captionTrack != null) {
                 captions.add(track.captionTrack.src)
                 continue
             }
             for (clip in track.clips) {
-                if (clip.disabled) continue
-                val inSec = clip.fragment.startSec ?: 0.0
-                val srcLen = when {
-                    clip.fragment.endSec != null -> (clip.fragment.endSec - inSec).coerceAtLeast(0.05)
-                    mediaDurationsSec[clip.src] != null -> (mediaDurationsSec[clip.src]!! - inSec).coerceAtLeast(0.05)
-                    else -> 3.0
-                }
-                val effSpeed = clip.speed.coerceIn(FilmProtocol.SPEED_MIN, FilmProtocol.SPEED_MAX)
-                val filmDur = srcLen / effSpeed
+                val filmDur = filmDurationSec(clip)
                 if (clip.atSec + filmDur > totalDur) totalDur = clip.atSec + filmDur
+            }
+        }
+
+        for (track in doc.tracks) {
+            if (track.hidden) continue
+            if (track.captionTrack != null) continue
+            for (clip in track.clips) {
+                if (clip.disabled) continue
+                val filmDur = filmDurationSec(clip)
                 if (clip.kind == FilmClipKind.SOUND) continue
 
                 val grade = FilmColorGrade.fromCssStyle(clip.style)
                 val treat = app.pi.film.treat.FilmTreatPlanner.parse(clip)
                 if (clip.reverse && clip.kind == FilmClipKind.VIDEO) {
                     needsPrepass = true
-                    warnings.add("Clip '${clip.id}' uses reverse; M3 reversed proxy pass scheduled before composite.")
+                    warnings.add("Clip '${clip.id}' uses reverse; reversed proxy pass scheduled before composite.")
                 }
-                if (treat.stabilizeStrength > 0f || treat.deflickerStrength > 0f) {
+                if (treat.stabilizeStrength > 0f || treat.deflickerStrength > 0f || treat.denoiseStrength > 0f ||
+                    treat.slowMotionMode != null || treat.motionBlurStrength > 0f) {
                     needsPrepass = true
+                }
+                if (clip.speedCurve.size >= 2) {
+                    warnings.add("Clip '${clip.id}' uses speed-curve; smooth speed provider applied.")
                 }
                 layers.add(
                     FilmLayerSpec(
@@ -468,13 +883,14 @@ object FilmCompiler {
         val tier = when {
             needsPrepass -> FilmExecutionTier.M3_PREPASS_AND_COMPOSITE
             pageGroups.size > 1 || hasHtmlBelowVideo -> FilmExecutionTier.M2_MULTILAYER_COMPOSITOR
-            pageGroups.isEmpty() && !hasGrading && !hasMultipleVideo && audioClips.isEmpty() && layers.all { kotlin.math.abs(it.clip.speed - 1.0) < 1e-3 } -> FilmExecutionTier.M0_PASSTHROUGH
+            pageGroups.isEmpty() && !hasGrading && !hasMultipleVideo && audioClips.isEmpty() &&
+                layers.all { kotlin.math.abs(it.clip.speed - 1.0) < 1e-3 && it.clip.speedCurve.isEmpty() && !it.clip.reverse } -> FilmExecutionTier.M0_PASSTHROUGH
             else -> FilmExecutionTier.M1_HARDWARE_COMPOSITE
         }
 
-        val maxConcurrentWebViews = pageGroups.size
+        val maxConcurrentWebViews = sortedLayers.count { it.kind == FilmClipKind.PAGE }
         if (maxConcurrentWebViews > 3) {
-            warnings.add("Detected $maxConcurrentWebViews interleaved HTML sandwich layers; static-promoting outer layers to cap live WebViews cleanly.")
+            warnings.add("Detected $maxConcurrentWebViews live HTML page layers; WebView count is capped by memory on device.")
         }
 
         return FilmRenderPlan(
@@ -489,6 +905,7 @@ object FilmCompiler {
             captionFiles = captions,
             warnings = warnings,
             requiredWebViewLayers = maxConcurrentWebViews,
+            headCss = doc.headCss,
         )
     }
 }

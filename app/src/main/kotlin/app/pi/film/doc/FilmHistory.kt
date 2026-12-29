@@ -53,9 +53,9 @@ class FilmHistoryStore(private val projectDir: File) {
         val now = System.currentTimeMillis()
         val id = "${now}_${rev.take(8)}"
         val entryDir = File(historyDir, id).apply { mkdirs() }
-        File(entryDir, FilmProtocol.FILM_FILE).writeText(filmHtml, Charsets.UTF_8)
-        markersJson?.let { File(entryDir, FilmProtocol.MARKERS_FILE).writeText(it, Charsets.UTF_8) }
-        aiJson?.let { File(entryDir, FilmProtocol.AI_STATE_FILE).writeText(it, Charsets.UTF_8) }
+        writeAtomic(File(entryDir, FilmProtocol.FILM_FILE), filmHtml)
+        markersJson?.let { writeAtomic(File(entryDir, FilmProtocol.MARKERS_FILE), it) }
+        aiJson?.let { writeAtomic(File(entryDir, FilmProtocol.AI_STATE_FILE), it) }
 
         val entry = FilmHistoryEntry(
             id = id,
@@ -68,6 +68,11 @@ class FilmHistoryStore(private val projectDir: File) {
         )
         val all = (listOf(entry) + list().filterNot { it.id == id }).take(maxEntries)
         writeIndex(all)
+        // Prune snapshot folders no longer referenced by the index.
+        val keep = all.map { it.id }.toSet()
+        historyDir.listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name !in keep) runCatching { child.deleteRecursively() }
+        }
         return entry
     }
 
@@ -91,7 +96,7 @@ class FilmHistoryStore(private val projectDir: File) {
                 summary = "Automatic safety snapshot before restoring $entryId",
             )
         }
-        liveFilm.writeText(targetHtml, Charsets.UTF_8)
+        writeAtomic(liveFilm, targetHtml)
         val snapMarkers = File(historyDir, "$entryId/${FilmProtocol.MARKERS_FILE}")
         if (snapMarkers.isFile) {
             val dst = File(projectDir, "${FilmProtocol.STATE_DIR}/${FilmProtocol.MARKERS_FILE}")
@@ -105,6 +110,16 @@ class FilmHistoryStore(private val projectDir: File) {
             snapAi.copyTo(dst, overwrite = true)
         }
         return FilmDocParser.parse(targetHtml)
+    }
+
+    private fun writeAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
     }
 
     private fun writeIndex(entries: List<FilmHistoryEntry>) {

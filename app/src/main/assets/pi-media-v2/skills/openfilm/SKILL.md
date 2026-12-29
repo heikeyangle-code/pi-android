@@ -30,12 +30,15 @@ Pi Android runs OpenFilm **natively inside the App** using the Jetpack Media3 1.
 | --- | --- |
 | `openfilm init` | `film(action="init", projectDir, width, height)` / `pimedia film init <dir>` |
 | `openfilm film inspect` | `film(action="inspect", projectDir)` / `pimedia film inspect <dir>` |
+| `openfilm film look [t...]` | `film(action="look", projectDir, timesSec=[...])` / `pimedia film look <dir> --times 1.2,3.5` |
+| media / loudness / speech probe | `film(action="probe", projectDir)` / `pimedia film probe <dir>` |
+| what changed since a version | `film(action="diff", projectDir, entryId="<id>")` / `pimedia film diff <dir> --entry-id <id>` |
 | Edit `film.html` | `film(action="apply", projectDir, baseRev, ops=[...])` / `pimedia film apply <dir> --ops '[...]'` |
 | Version history / undo | `film(action="history", projectDir, subAction="list"\|"restore")` / `pimedia film history <dir>` |
 | Timeline markers | `film(action="markers", projectDir, subAction="list"\|"add"\|"remove")` / `pimedia film markers <dir>` |
 | `openfilm sound mix` | `film(action="mix", projectDir, targetLufs=-16, duckDb=10)` / `pimedia film mix <dir>` |
 | `openfilm film render` | `film(action="render", projectDir, fps=30, quality="balanced")` / `pimedia film render <dir>` |
-| Export NLE / Subtitles | `film(action="export", projectDir, format="jianying"\|"fcpxml"\|"otio"\|"srt"\|"vtt")` |
+| Export NLE / Subtitles | `film(action="export", projectDir, format="xmeml"\|"fcpxml"\|"otio"\|"jianying"\|"srt"\|"vtt")` |
 
 ## Exact `film apply` Ops Schema
 
@@ -53,11 +56,18 @@ Pass `ops: [{ "op": "<name>", ... }]` with `baseRev` from `inspect`:
 - `set_human_lock`: `{ clipId, property: "*", reason? }`
 - `approve_scene`: `{ clipId, approved?, note? }`
 
+## Seeing and checking the film (AI eyes)
+
+- `film(action="look", projectDir, timesSec=[...])` renders the **composed** film frame(s) at those moments (video/still/HTML layers, placement, fades, color grade, captions) as PNGs plus a contact sheet — returns them as inline images. Omit `timesSec` for a whole-film 12-frame sheet.
+- `film(action="probe", projectDir)` reports each clip's media facts (duration/width/height/hasAudio), loudness (LUFS/dBTP), and speech/silence ranges for timing decisions.
+- `film(action="diff", projectDir, entryId="...")` shows exactly what changed vs a history snapshot (clips added/removed/modified, affected time ranges).
+- After every edit batch: `look` the touched moments, then `diff` to confirm only intended clips changed.
+
 ## Honest Android Differences (vs Desktop OpenFilm References)
 
-- `pimedia film look` and `film render --loudness` are **not implemented** on Android; use `media_library` / `pimedia still` for frame inspection and `pimedia film mix --target-lufs -14` for loudness normalization.
+- `film render --loudness` is not a render flag; normalize with `film(action="mix", targetLufs=-14)` first (or `pimedia film mix --target-lufs -14`).
 - Hardware-rendered clip FX: `--color-*` (ACEScct), `--of-lut` (`.cube`/`.ctf`/`.clf`), `--of-stabilize`, `--of-deflicker`, and audio DSP (`enhance`, `denoise`, `dereverb`, `place`, `wet`, `eq`, `channels`, `balance`, `voiceClean`, `duck`, `volume` keyframes).
-- Preserved verbatim for desktop compatibility but **not yet hardware-rendered on Android**: `--of-cutout`, `--of-denoise`, `--of-erase`, `--of-sharpen`, `--of-vignette`, `--of-grain`.
+- Preserved verbatim for desktop compatibility but **not yet hardware-rendered on Android**: `--of-cutout`, `--of-erase`, `--of-sharpen`, `--of-vignette`, `--of-grain`, `--of-place`, `--of-fill`, `--of-flip`, `--of-motion-blur`, `--of-slow-motion`, `--of-denoise` (denoise is parsed but not yet applied in export).
 
 ## Bundled Upstream References (Complete & Preserved)
 

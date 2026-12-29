@@ -1355,13 +1355,18 @@ export default async function (pi: ExtensionAPI) {
 			outputPath: Type.Optional(Type.String()),
 			jobId: Type.Optional(Type.String()),
 			status: Type.Optional(Type.String()),
+			frames: Type.Optional(Type.Array(Type.Any())),
+			sheet: Type.Optional(Type.String()),
+			clips: Type.Optional(Type.Array(Type.Any())),
+			empty: Type.Optional(Type.Boolean()),
 		},
 		{ additionalProperties: true },
 	);
 
 	const FilmParams = Type.Object({
-		action: StringEnum(["init", "inspect", "apply", "history", "restore", "markers", "mix", "render", "export"], {
-			description: "Director action to execute on the OpenFilm film.html project.",
+		action: StringEnum(["init", "inspect", "apply", "history", "restore", "markers", "mix", "render", "export", "look", "probe", "diff"], {
+			description:
+				"Director action. Read: inspect, look (render composed frames/contact sheet to see the film), probe (media/loudness/VAD), diff (compare against a history snapshot). Write: apply (atomic ops), markers, mix, history/restore. Deliver: render (MP4), export (xmeml/fcpxml/otio/jianying/srt/vtt).",
 		}),
 		projectDir: Type.String({ description: "Project folder containing film.html (relative paths resolve against cwd)." }),
 		baseRev: Type.Optional(Type.String({ description: "Optimistic concurrency revision from inspect (returns REV_CONFLICT on mismatch)." })),
@@ -1386,12 +1391,16 @@ export default async function (pi: ExtensionAPI) {
 		backgroundColor: Type.Optional(Type.String({ description: "render: canvas background hex color (default #000000)." })),
 		preview: Type.Optional(Type.Boolean({ description: "Use fast preview profile for render." })),
 		format: Type.Optional(
-			StringEnum(["fcpxml", "otio", "jianying", "srt", "vtt"], {
-				description: "Export format for action='export'.",
+			StringEnum(["xmeml", "fcpxml", "otio", "jianying", "srt", "vtt"], {
+				description: "Export format for action='export'. xmeml = Premiere Pro / DaVinci Resolve XML.",
 			}),
 		),
 		outputPath: Type.Optional(Type.String({ description: "Optional explicit output path for render/export." })),
-		entryId: Type.Optional(Type.String({ description: "History snapshot id for action='restore'." })),
+		entryId: Type.Optional(Type.String({ description: "History snapshot id for action='restore' or diff." })),
+		timesSec: Type.Optional(Type.Array(Type.Number(), { description: "look: exact film times in seconds to render. Omit for a whole-film contact sheet." })),
+		count: Type.Optional(Type.Number({ description: "look: number of evenly spaced frames when timesSec/t are omitted (default 12)." })),
+		inlineImage: Type.Optional(Type.Boolean({ description: "look: return rendered frames as inline images the model can see (default true)." })),
+		audio: Type.Optional(Type.Boolean({ description: "probe: include per-clip loudness/speech/silence analysis (default true)." })),
 		subAction: Type.Optional(
 			StringEnum(["list", "add", "set", "remove", "delete", "restore"], {
 				description: "Sub-operation for action='history' or action='markers'.",
@@ -1411,13 +1420,14 @@ export default async function (pi: ExtensionAPI) {
 		name: "film",
 		label: "Film Director",
 		description:
-			"Edit, inspect, review, mix, render, and export OpenFilm Protocol 0.1 projects (film.html + .openfilm/{markers.json,ai.json,history/}). Actions: init, inspect, apply, history, restore, markers, mix, render, export. Supports M0-M3 multi-layer HTML/video compositing, ACEScct color/CTF/LUT, audio DSP (VoiceClean, VoiceEnhance, STFT Clean, 15 Place presets, EQ), GPU stabilize/deflicker, and respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) with baseRev optimistic concurrency.",
+			"Edit, see, review, mix, render, and export OpenFilm Protocol 0.1 projects (film.html + .openfilm/{markers.json,ai.json,history/}). Read: inspect, look (composed frames/contact sheet), probe (media/loudness/VAD), diff (vs snapshot). Write: apply (atomic ops), markers, mix, history/restore. Deliver: render (MP4), export (xmeml for Premiere/Resolve, fcpxml, otio, jianying draft, srt/vtt). Supports M0-M3 multi-layer HTML/video compositing, ACEScct color/CTF/LUT, audio DSP (VoiceClean, VoiceEnhance, STFT Clean, 15 Place presets, EQ), GPU stabilize/deflicker, speed-curve, reverse, captions, and respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) with baseRev optimistic concurrency.",
 		promptSnippet:
-			"Collaborative OpenFilm film.html Director tool (init/inspect/apply/history/restore/markers/mix/render/export).",
+			"Collaborative OpenFilm film.html Director tool (inspect/look/probe/diff/apply/history/markers/mix/render/export).",
 		promptGuidelines: [
 			'Always run film(action="inspect", projectDir) before film(action="apply") and pass baseRev to avoid overwriting user edits.',
+			'Before finalizing a change, call film(action="look", timesSec=[...]) to actually see the composed frames; use probe for loudness/speech timing and diff to review what changed.',
 			"Store visual/text/audio tweaks in clip overrides via ops; never mutate locked tracks or human-locked properties.",
-			"Emit structured references like film.html#t=1.2,3.4&xywh=0.1,0.2,0.4,0.3&clip=id when referring to specific shots.",
+			"Emit structured references like film.html#t=1.2,3.4&xywh=640,200,320,180&clip=id when referring to specific shots.",
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -1442,6 +1452,12 @@ export default async function (pi: ExtensionAPI) {
 			if (Array.isArray(d.affectedClipIds) && typeof d.rev === "string") {
 				const tag = d.dryRun === true ? "[dryRun] " : "";
 				summary = theme.fg("success", `${tag}rev ${d.rev.slice(0, 7)} · ${d.affectedClipIds.length} clip(s)`);
+			} else if (Array.isArray(d.frames) && d.frames.length > 0) {
+				summary = theme.fg("success", `${d.frames.length} frame(s)${typeof d.sheet === "string" ? " · sheet" : ""}`);
+			} else if (Array.isArray(d.clips) && typeof d.durationSec === "number") {
+				summary = theme.fg("success", `${d.clips.length} clip(s) · ${Number(d.durationSec).toFixed(1)}s`);
+			} else if (d.empty === true || Array.isArray(d.changes)) {
+				summary = theme.fg("success", d.empty === true ? "no changes" : `${(d.changes as unknown[]).length} change(s)`);
 			} else if (Array.isArray(d.files) && d.files.length > 0) {
 				summary = theme.fg("success", `exported ${d.files.length} file(s) → ${String(d.files[0])}`);
 			} else if (typeof d.outputPath === "string" || typeof d.path === "string") {
@@ -1468,7 +1484,26 @@ export default async function (pi: ExtensionAPI) {
 				endpoint = "/app/film/history";
 				body.subAction = "restore";
 			}
-			const started = await bridgeCall<Record<string, unknown>>(endpoint, body, signal, action === "render" ? 30_000 : 15_000);
+			const started = await bridgeCall<Record<string, unknown>>(endpoint, body, signal, action === "render" || action === "look" ? 120_000 : 15_000);
+			if (action === "look") {
+				const payload = started;
+				const images: InlineImageContent[] = [];
+				if (params.inlineImage !== false) {
+					const paths: string[] = [];
+					if (typeof payload.sheet === "string") paths.push(payload.sheet);
+					if (Array.isArray(payload.frames)) {
+						for (const fr of (payload.frames as Array<Record<string, unknown>>).slice(0, 4)) {
+							const hp = typeof fr?.hostPath === "string" ? fr.hostPath : (typeof fr?.path === "string" ? fr.path : undefined);
+							if (hp) paths.push(hp);
+						}
+					}
+					if (paths.length > 0) {
+						const loaded = await collectInlineImages(paths, 4);
+						images.push(...loaded.images);
+					}
+				}
+				return buildResultWithImages(payload, images, "film");
+			}
 			if (action === "render" && typeof started.jobId === "string" && (started.status === "queued" || started.status === "running")) {
 				const done = await waitForJob(started.jobId, {
 					signal,

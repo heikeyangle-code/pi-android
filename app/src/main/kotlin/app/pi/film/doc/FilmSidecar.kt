@@ -15,7 +15,8 @@ data class FilmMarker(
     val t: Double,
     val clip: String? = null,
     val name: String? = null,
-    val color: String = "#F59E0B",
+    /** OpenFilm named marker color: blue | green | yellow | orange | red | purple. */
+    val color: String = "orange",
 )
 
 /**
@@ -78,10 +79,13 @@ object FilmSidecarStore {
         }.getOrDefault(emptyList())
     }
 
+    fun encodeMarkers(markers: List<FilmMarker>): String = json.encodeToString(markers)
+
+    fun encodeAiState(state: FilmAiState): String = json.encodeToString(state)
+
     fun saveMarkers(projectDir: File, markers: List<FilmMarker>) {
         val file = File(projectDir, "${FilmProtocol.STATE_DIR}/${FilmProtocol.MARKERS_FILE}")
-        file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(markers), Charsets.UTF_8)
+        writeAtomic(file, json.encodeToString(markers))
     }
 
     fun loadAiState(projectDir: File): FilmAiState {
@@ -94,8 +98,17 @@ object FilmSidecarStore {
 
     fun saveAiState(projectDir: File, state: FilmAiState) {
         val file = File(projectDir, "${FilmProtocol.STATE_DIR}/${FilmProtocol.AI_STATE_FILE}")
+        writeAtomic(file, json.encodeToString(state))
+    }
+
+    private fun writeAtomic(file: File, text: String) {
         file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(state), Charsets.UTF_8)
+        val tmp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
     }
 }
 
@@ -210,6 +223,8 @@ data class FilmRef(
             REF_REGEX.findAll(text).mapNotNull { parse(it.groupValues[1]) }.toList()
 
         private fun fmt2(v: Double): String = "%.2f".format(Locale.US, v).trimEnd('0').trimEnd('.')
-        private fun fmt3(v: Float): String = "%.3f".format(Locale.US, v).trimEnd('0').trimEnd('.')
+        private fun fmt3(v: Float): String =
+            if (kotlin.math.abs(v - kotlin.math.round(v)) < 1e-4f) kotlin.math.round(v).toInt().toString()
+            else "%.3f".format(Locale.US, v).trimEnd('0').trimEnd('.')
     }
 }

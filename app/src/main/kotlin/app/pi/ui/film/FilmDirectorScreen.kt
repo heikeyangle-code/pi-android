@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -81,6 +83,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -97,6 +100,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.Size as Media3Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -106,6 +110,7 @@ import app.pi.film.doc.FilmClip
 import app.pi.film.doc.FilmClipKind
 import app.pi.film.doc.FilmOp
 import app.pi.film.doc.FilmTrack
+import app.pi.film.render.FilmCompiler
 import app.pi.film.render.FilmOverridesRuntime
 import app.pi.i18n.tr
 import app.pi.ui.components.PiIcon
@@ -113,7 +118,9 @@ import app.pi.ui.components.PiIconSize
 import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiTactile
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
@@ -531,6 +538,8 @@ internal fun FilmDirectorScreen(
 
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(UnstableApi::class)
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(UnstableApi::class, androidx.media3.common.util.ExperimentalApi::class)
 @Composable
 private fun ScreeningCanvas(
     state: FilmEditorUiState,
@@ -539,225 +548,126 @@ private fun ScreeningCanvas(
 ) {
     val context = LocalContext.current
     val currentState by rememberUpdatedState(state)
+    val projectDir = state.projectDir
+    val doc = state.doc
+
+    // Compiled render plan shared with the export compiler (multi-track video/still/audio).
+    val plan = remember(doc, state.rev, state.mediaDurationsSec) {
+        doc?.let { FilmCompiler.compile(it, mediaDurationsSec = state.mediaDurationsSec) }
+    }
+    val planKey = remember(plan) {
+        plan?.let { "${it.width}x${it.height}|${it.totalDurationSec}|${it.layerGroups.size}|${it.layers.size}|${it.tier}|${it.captionFiles.size}" } ?: ""
+    }
+    val previewSize = remember(plan) {
+        val w = 720
+        val h = (((plan?.height ?: 1080).toDouble() * w / (plan?.width ?: 1920).coerceAtLeast(1)).roundToInt()).coerceIn(64, 1280)
+        Media3Size(if (w % 2 == 0) w else w - 1, if (h % 2 == 0) h else h - 1)
+    }
+
+    val compositionPlayer = remember(context) {
+        androidx.media3.transformer.CompositionPlayer.Builder(context.applicationContext).build()
+    }
+    var compositionReady by remember { mutableStateOf(false) }
+    val surfaceSizeRef = remember { arrayOf(previewSize.width, previewSize.height) }
+
+    DisposableEffect(compositionPlayer) {
+        onDispose {
+            runCatching { compositionPlayer.release() }
+        }
+    }
+
+    // Build preview composition off the main thread whenever the compiled plan changes.
+    LaunchedEffect(planKey, projectDir) {
+        val p = plan
+        val dir = projectDir
+        if (p == null || dir == null) {
+            compositionReady = false
+            return@LaunchedEffect
+        }
+        compositionReady = false
+        val comp = withContext(Dispatchers.IO) {
+            runCatching {
+                app.pi.bridge.studio.StudioMedia3Pipeline.buildMultiLayerComposition(
+                    context = context.applicationContext,
+                    plan = p,
+                    projectDir = File(dir),
+                    outputWidth = previewSize.width,
+                    outputHeight = previewSize.height,
+                    backgroundColorArgb = android.graphics.Color.BLACK,
+                    previewOnly = true,
+                )
+            }.getOrNull()
+        }
+        if (comp != null) {
+            val startMs = (currentState.playheadSec * 1000.0).toLong().coerceAtLeast(0L)
+            runCatching {
+                compositionPlayer.setComposition(comp, startMs)
+                compositionPlayer.prepare()
+                compositionReady = true
+            }
+        }
+    }
+
+    // Play / pause driven by state.
+    LaunchedEffect(state.isPlaying, compositionReady) {
+        if (!compositionReady) return@LaunchedEffect
+        if (state.isPlaying) {
+            runCatching { compositionPlayer.setScrubbingModeEnabled(false) }
+            compositionPlayer.play()
+        } else {
+            compositionPlayer.pause()
+        }
+    }
+
+    // Paused / scrubbing seek -> exact frame at the playhead.
+    LaunchedEffect(state.playheadSec, state.isScrubbing, state.isPlaying, compositionReady) {
+        if (!compositionReady) return@LaunchedEffect
+        val ms = (state.playheadSec * 1000.0).toLong().coerceAtLeast(0L)
+        if (state.isScrubbing) {
+            runCatching { compositionPlayer.setScrubbingModeEnabled(true) }
+            runCatching { compositionPlayer.seekTo(ms) }
+        } else if (!state.isPlaying) {
+            runCatching { compositionPlayer.setScrubbingModeEnabled(true) }
+            runCatching { compositionPlayer.seekTo(ms) }
+        }
+    }
+
+    // Real-time playback clock: read CompositionPlayer position, handle A/B loop and end of film.
+    LaunchedEffect(state.isPlaying, compositionReady) {
+        if (!compositionReady || !state.isPlaying) return@LaunchedEffect
+        while (currentState.isPlaying) {
+            delay(33L)
+            val st = currentState
+            val posMs = runCatching { compositionPlayer.currentPosition }.getOrDefault(0L)
+            val posSec = posMs / 1000.0
+            val rStart = st.rangeStartSec
+            val rEnd = st.rangeEndSec
+            if (st.abLoopEnabled && rStart != null && rEnd != null && rEnd > rStart && posSec >= rEnd - 0.03) {
+                runCatching { compositionPlayer.seekTo((rStart * 1000.0).toLong().coerceAtLeast(0L)) }
+                FilmEditorSessionHolder.setPlayheadFromPlayer(rStart)
+            } else if (rStart != null && rEnd != null && rEnd > rStart && posSec > rEnd + 0.05) {
+                // Non-looping range: pause at range end for review.
+                runCatching { compositionPlayer.pause() }
+                FilmEditorSessionHolder.setPlayheadFromPlayer(rEnd)
+                FilmEditorSessionHolder.stopPlayback()
+                break
+            } else {
+                FilmEditorSessionHolder.setPlayheadFromPlayer(posSec)
+            }
+        }
+        runCatching { compositionPlayer.pause() }
+    }
+
+    // Paused scrub still: bitmap fallback for empty/HTML-only films.
     val activeVideo = remember(state.doc, state.playheadSec, state.mediaDurationsSec) {
         state.activeVideoClipAt(state.playheadSec)
     }
-    val activePage = remember(state.doc, state.playheadSec, state.mediaDurationsSec) {
-        state.activePageClipAt(state.playheadSec)
-    }
-    val videoFile = remember(activeVideo?.src, state.projectDir) {
-        val dir = state.projectDir
-        val src = activeVideo?.src
-        if (dir != null && src != null) {
-            (if (src.startsWith("/")) File(src) else File(dir, src)).takeIf { it.isFile }
-        } else null
-    }
-    val videoGrade = if (state.liveGradeOverride != null && state.selectedClipId == activeVideo?.id) {
-        state.liveGradeOverride
-    } else {
-        remember(activeVideo?.style) { FilmColorGrade.fromCssStyle(activeVideo?.style) }
-    }
-    val pageGrade = if (state.liveGradeOverride != null && state.selectedClipId == activePage?.id) {
-        state.liveGradeOverride
-    } else {
-        remember(activePage?.style) { FilmColorGrade.fromCssStyle(activePage?.style) }
-    }
-    val videoColorMatrix = remember(videoGrade) {
-        if (videoGrade.isIdentity()) null else buildColorMatrixValues(videoGrade)
-    }
-    val pageColorMatrix = remember(pageGrade) {
-        if (pageGrade.isIdentity()) null else buildColorMatrixValues(pageGrade)
-    }
-    val liveColorFilter = remember(videoColorMatrix) {
-        videoColorMatrix?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
-    }
-
-    // Real Media3 hardware ExoPlayer for smooth 60fps video + audio playback.
-    val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            repeatMode = ExoPlayer.REPEAT_MODE_OFF
-        }
-    }
-    var videoAspectRatio by remember { mutableFloatStateOf(0f) }
-    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
-
-    DisposableEffect(exoPlayer) {
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    val par = videoSize.pixelWidthHeightRatio.takeIf { it > 0f } ?: 1f
-                    videoAspectRatio = (videoSize.width.toFloat() * par) / videoSize.height.toFloat()
-                }
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.clearVideoTextureView(textureViewRef)
-            exoPlayer.release()
-        }
-    }
-
-    // Load active <video> clip into ExoPlayer when file changes.
-    var loadedPath by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(videoFile?.absolutePath, activeVideo?.id) {
-        val path = videoFile?.absolutePath
-        if (path == null) {
-            exoPlayer.pause()
-            loadedPath = null
-            return@LaunchedEffect
-        }
-        if (loadedPath != path) {
-            loadedPath = path
-            exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
-            exoPlayer.prepare()
-        }
-        val clip = activeVideo ?: return@LaunchedEffect
-        val srcSec = (clip.fragment.startSec ?: 0.0) + (currentState.playheadSec - clip.atSec).coerceAtLeast(0.0) * clip.speed
-        exoPlayer.seekTo((srcSec * 1000.0).toLong().coerceAtLeast(0L))
-    }
-
-    // Sync mute/volume/speed with active clip & track flags.
-    val activeVideoTrackMuted = remember(state.doc, activeVideo?.id) {
-        val id = activeVideo?.id ?: return@remember false
-        state.doc?.findClip(id)?.first?.muted == true
-    }
-    LaunchedEffect(activeVideo?.speed, activeVideo?.effectiveVolume, activeVideoTrackMuted) {
-        val clip = activeVideo ?: return@LaunchedEffect
-        exoPlayer.playbackParameters = PlaybackParameters(clip.speed.toFloat().coerceIn(0.25f, 4f))
-        exoPlayer.volume = if (activeVideoTrackMuted) 0f else clip.effectiveVolume.toFloat().coerceIn(0f, 1f)
-    }
-
-    // Real 60fps clock loop driven directly by ExoPlayer.currentPosition (or fallback clock on pure HTML/still).
-    LaunchedEffect(state.isPlaying, videoFile?.absolutePath) {
-        if (!state.isPlaying) {
-            exoPlayer.pause()
-            return@LaunchedEffect
-        }
-        if (videoFile != null) {
-            val clip = currentState.activeVideoClipAt(currentState.playheadSec)
-            if (clip != null) {
-                val srcMs = (((clip.fragment.startSec ?: 0.0) + (currentState.playheadSec - clip.atSec).coerceAtLeast(0.0) * clip.speed) * 1000.0).toLong()
-                exoPlayer.seekTo(srcMs.coerceAtLeast(0L))
-            }
-            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
-            exoPlayer.play()
-        }
-        var lastTickMs = System.currentTimeMillis()
-        while (currentState.isPlaying) {
-            delay(33L)
-            val nowMs = System.currentTimeMillis()
-            val dtSec = (nowMs - lastTickMs) / 1000.0
-            lastTickMs = nowMs
-            val st = currentState
-            val vc = st.activeVideoClipAt(st.playheadSec)
-            if (vc != null && loadedPath != null) {
-                val srcSec = exoPlayer.currentPosition / 1000.0
-                val filmSec = vc.atSec + (srcSec - (vc.fragment.startSec ?: 0.0)) / vc.speed.coerceAtLeast(0.1)
-                val rStart = st.rangeStartSec
-                val rEnd = st.rangeEndSec
-                if (st.abLoopEnabled && rStart != null && rEnd != null && rEnd > rStart && filmSec >= rEnd - 0.04) {
-                    val restartSrcMs = (((vc.fragment.startSec ?: 0.0) + (rStart - vc.atSec).coerceAtLeast(0.0) * vc.speed) * 1000.0).toLong()
-                    exoPlayer.seekTo(restartSrcMs.coerceAtLeast(0L))
-                    FilmEditorSessionHolder.setPlayheadFromPlayer(rStart)
-                } else {
-                    FilmEditorSessionHolder.setPlayheadFromPlayer(filmSec)
-                }
-            } else {
-                FilmEditorSessionHolder.setPlayheadFromPlayer(st.playheadSec + dtSec)
-            }
-        }
-        exoPlayer.pause()
-    }
-
-    // Seek ExoPlayer whenever user scrubs while paused.
-    LaunchedEffect(state.playheadSec, state.isScrubbing, state.isPlaying, loadedPath) {
-        if (state.isPlaying || loadedPath == null) return@LaunchedEffect
-        val clip = activeVideo ?: return@LaunchedEffect
-        val targetMs = (((clip.fragment.startSec ?: 0.0) + (state.playheadSec - clip.atSec).coerceAtLeast(0.0) * clip.speed) * 1000.0).toLong().coerceAtLeast(0L)
-        exoPlayer.setSeekParameters(if (state.isScrubbing) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
-        exoPlayer.seekTo(targetMs)
-    }
-
-    // Apply live GPU color filter directly onto TextureView on Android 12+ (API 31+).
-    LaunchedEffect(videoColorMatrix, textureViewRef) {
-        val tv = textureViewRef ?: return@LaunchedEffect
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            tv.setRenderEffect(
-                videoColorMatrix?.let {
-                    RenderEffect.createColorFilterEffect(AndroidColorMatrixColorFilter(it))
-                },
-            )
-        }
+    val activePages = remember(state.doc, state.playheadSec, state.mediaDurationsSec) {
+        state.activePageClipsAt(state.playheadSec)
     }
 
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragCurrent by remember { mutableStateOf<Offset?>(null) }
-
-    // Lazy transparent WebView for live HTML <iframe> overlay preview.
-    val pageHtmlFile = remember(activePage?.src, state.projectDir) {
-        val dir = state.projectDir
-        val src = activePage?.src
-        if (dir != null && src != null) {
-            (if (src.startsWith("/")) File(src) else File(dir, src)).takeIf { it.isFile }
-        } else null
-    }
-    var overlayWebView by remember { mutableStateOf<WebView?>(null) }
-    var loadedOverlaySrc by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(pageColorMatrix, overlayWebView) {
-        val wv = overlayWebView ?: return@LaunchedEffect
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            wv.setRenderEffect(
-                pageColorMatrix?.let {
-                    RenderEffect.createColorFilterEffect(AndroidColorMatrixColorFilter(it))
-                },
-            )
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            overlayWebView?.let { wv ->
-                runCatching { wv.destroy() }
-            }
-            overlayWebView = null
-        }
-    }
-
-    // Seek active HTML overlay frame smoothly (approx 15fps during playback, instant on scrub).
-    LaunchedEffect(activePage?.id, pageHtmlFile?.absolutePath, state.playheadSec) {
-        val wv = overlayWebView ?: return@LaunchedEffect
-        val page = activePage
-        val file = pageHtmlFile
-        if (page == null || file == null) {
-            wv.visibility = View.INVISIBLE
-            return@LaunchedEffect
-        }
-        wv.visibility = View.VISIBLE
-        if (loadedOverlaySrc != file.absolutePath) {
-            loadedOverlaySrc = file.absolutePath
-            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@LaunchedEffect
-            val bootstrap = FilmOverridesRuntime.buildFilmHostBootstrapJs(previewMode = true)
-            val ovJson = FilmOverridesRuntime.buildOverridesJson(page.overrides)
-            val injected = if (raw.contains("</head>", ignoreCase = true)) {
-                raw.replaceFirst(
-                    Regex("</head>", RegexOption.IGNORE_CASE),
-                    "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script></head>",
-                )
-            } else {
-                "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script>$raw"
-            }
-            val baseUrl = "file://${file.parentFile?.absolutePath ?: state.projectDir}/"
-            wv.loadDataWithBaseURL(baseUrl, injected, "text/html", "UTF-8", null)
-        } else {
-            val localSec = (page.fragment.startSec ?: 0.0) + (state.playheadSec - page.atSec).coerceAtLeast(0.0) * page.speed
-            wv.evaluateJavascript(
-                "try{if(window.__piApplyFilmOverrides)window.__piApplyFilmOverrides($localSec);if(window.film&&typeof window.film.frame==='function')window.film.frame($localSec);else if(typeof window.__piSeek==='function')window.__piSeek($localSec);}catch(e){}",
-                null,
-            )
-        }
-    }
 
     Box(
         modifier = modifier
@@ -804,32 +714,44 @@ private fun ScreeningCanvas(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val stageAspect = when {
-            videoAspectRatio > 0.2f -> videoAspectRatio.coerceIn(0.4f, 2.6f)
-            state.doc != null && state.doc.stage.height > 0 ->
-                (state.doc.stage.width.toFloat() / state.doc.stage.height.toFloat()).coerceIn(0.4f, 2.6f)
-            else -> 16f / 9f
-        }
+        val stageAspect = if (doc != null && doc.stage.height > 0) {
+            (doc.stage.width.toFloat() / doc.stage.height.toFloat()).coerceIn(0.3f, 3.0f)
+        } else 16f / 9f
 
-        // Aspect-matched inner preview stage (so portrait videos don't drown in black voids).
+        // Aspect-matched inner preview stage (so portrait films don't drown in black voids).
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .aspectRatio(stageAspect, matchHeightConstraintsFirst = true),
             contentAlignment = Alignment.Center,
         ) {
-            if (videoFile != null) {
+            if (compositionReady) {
                 AndroidView(
                     factory = { ctx ->
-                        TextureView(ctx).also { tv ->
-                            textureViewRef = tv
-                            exoPlayer.setVideoTextureView(tv)
-                        }
-                    },
-                    update = { tv ->
-                        if (textureViewRef !== tv) {
-                            textureViewRef = tv
-                            exoPlayer.setVideoTextureView(tv)
+                        android.view.SurfaceView(ctx).also { sv ->
+                            sv.holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                                    runCatching {
+                                        compositionPlayer.setVideoSurface(
+                                            holder.surface,
+                                            Media3Size(surfaceSizeRef[0], surfaceSizeRef[1]),
+                                        )
+                                    }
+                                }
+
+                                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+                                    if (width > 0 && height > 0) {
+                                        runCatching {
+                                            compositionPlayer.setVideoSurface(
+                                                holder.surface,
+                                                Media3Size(surfaceSizeRef[0], surfaceSizeRef[1]),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) = Unit
+                            })
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -839,7 +761,6 @@ private fun ScreeningCanvas(
                     bitmap = state.scrubPreviewBitmap.asImageBitmap(),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    colorFilter = liveColorFilter,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -865,29 +786,16 @@ private fun ScreeningCanvas(
                 }
             }
 
-            // Live transparent HTML <iframe> overlay layer (lazy WebView allocation).
-            if (pageHtmlFile != null) {
-                AndroidView(
-                    factory = { ctx ->
-                        PiWebViewBootstrap.ensureWholeDocumentDraw()
-                        WebView(ctx).apply {
-                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = true
-                            settings.useWideViewPort = false
-                            settings.loadWithOverviewMode = false
-                            settings.textZoom = 100
-                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                            webViewClient = WebViewClient()
-                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                            isClickable = false
-                            isFocusable = false
-                            overlayWebView = this
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+            // Live HTML <iframe> overlay layers (bottom track first, top track last).
+            for ((track, page) in activePages) {
+                key(page.id) {
+                    PagePreviewLayer(
+                        page = page,
+                        trackIndex = track.index,
+                        state = state,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
@@ -933,7 +841,7 @@ private fun ScreeningCanvas(
         }
 
         // Subtle layer badge top-left when an HTML layer is live.
-        if (pageHtmlFile != null) {
+        if (activePages.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -944,7 +852,7 @@ private fun ScreeningCanvas(
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = "HTML · ${activePage?.id ?: "page"}",
+                    text = "HTML · ${activePages.last().second.id}",
                     color = Color(0xFFD8CCFF),
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
@@ -999,6 +907,160 @@ private fun ScreeningCanvas(
     }
 }
 
+/**
+ * One live HTML `<iframe>` scene page overlaid on the preview stage. Loads the page with the
+ * OpenFilm `filmHost` prelude + overrides runtime and seeks deterministically to the playhead.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun PagePreviewLayer(
+    page: FilmClip,
+    trackIndex: Int,
+    state: FilmEditorUiState,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val pageFile = remember(page.src, state.projectDir) {
+        val dir = state.projectDir
+        if (dir != null) {
+            (if (page.src.startsWith("/")) File(page.src) else File(dir, page.src)).takeIf { it.isFile }
+        } else null
+    }
+    val stageW = state.doc?.stage?.width ?: 1920
+    val stageH = state.doc?.stage?.height ?: 1080
+    val pageSize = remember(page.src, page.size, state.projectDir, stageW, stageH) {
+        FilmCompiler.pageAuthoredSize(state.projectDir?.let { File(it) }, page, stageW, stageH)
+    }
+    val placement = remember(page.style, page.overrides, pageSize, stageW, stageH) {
+        FilmCompiler.parseClipPlacement(page, stageW, stageH, ownSize = pageSize)
+    }
+    val keyframesMap = remember(state.doc?.headCss) {
+        app.pi.film.render.FilmKeyframesParser.parseAll(state.doc?.headCss.orEmpty())
+    }
+    val animState = remember(page.style, state.doc?.headCss, state.playheadSec) {
+        app.pi.film.render.FilmKeyframesParser.stateForClip(
+            page, keyframesMap, state.playheadSec, stageW.toFloat(), stageH.toFloat(),
+        )
+    }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var loadedSrc by remember { mutableStateOf<String?>(null) }
+    var pageReady by remember { mutableStateOf(false) }
+    var appliedRev by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(page.id) {
+        onDispose {
+            webView?.let { wv -> runCatching { wv.destroy() } }
+            webView = null
+            loadedSrc = null
+            pageReady = false
+            appliedRev = null
+        }
+    }
+
+    // Reload page when source file, overrides, or project rev changed.
+    LaunchedEffect(pageFile?.absolutePath, page.overrides, state.rev, webView) {
+        val wv = webView ?: return@LaunchedEffect
+        val file = pageFile ?: run {
+            wv.visibility = View.INVISIBLE
+            return@LaunchedEffect
+        }
+        val revKey = "${file.absolutePath}|${page.overrides.hashCode()}|${state.doc?.headCss?.hashCode()}"
+        if (appliedRev == revKey) return@LaunchedEffect
+        appliedRev = revKey
+        pageReady = false
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@LaunchedEffect
+        val bootstrap = FilmOverridesRuntime.buildFilmHostBootstrapJs(
+            previewMode = true,
+            loop = page.loopsPage,
+            keyframesJson = FilmOverridesRuntime.extractKeyframesJson(state.doc?.headCss.orEmpty()),
+        )
+        val ovJson = FilmOverridesRuntime.buildOverridesJson(page.overrides)
+        val headInject = "<meta name=\"viewport\" content=\"width=${pageSize.first}, height=${pageSize.second}\">" +
+            "<style>html,body{margin:0;padding:0;background:transparent!important;}${state.doc?.headCss.orEmpty().replace("</style", "")}</style>" +
+            "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script>"
+        val headMatch = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE).find(raw)
+        val injected = if (headMatch != null) {
+            val idx = headMatch.range.last + 1
+            raw.substring(0, idx) + headInject + raw.substring(idx)
+        } else if (raw.contains("<html", ignoreCase = true)) {
+            raw.replaceFirst(Regex("<html\\b[^>]*>", RegexOption.IGNORE_CASE), "<head>$headInject</head>")
+        } else {
+            headInject + raw
+        }
+        wv.visibility = View.VISIBLE
+        val baseUrl = "file://${file.parentFile?.absolutePath ?: state.projectDir}/"
+        wv.loadDataWithBaseURL(baseUrl, injected, "text/html", "UTF-8", null)
+    }
+
+    // Seek the page to the film playhead (transformed by clip in-point, speed curve, reverse, loop).
+    LaunchedEffect(pageReady, state.playheadSec) {
+        val wv = webView ?: return@LaunchedEffect
+        if (!pageReady) return@LaunchedEffect
+        val inSec = page.fragment.startSec ?: 0.0
+        val outSec = page.fragment.endSec ?: state.mediaDurationsSec[page.src] ?: (inSec + 3.0)
+        val filmOffset = (state.playheadSec - page.atSec).coerceAtLeast(0.0)
+        var localSec = if (page.speedCurve.size >= 2) {
+            app.pi.film.audio.SpeedCurveMath.filmOffsetToSource(filmOffset, inSec, outSec, page.speed, page.speedCurve) - inSec
+        } else {
+            filmOffset * page.speed
+        }
+        if (page.loopsPage && outSec > inSec) {
+            val dur = outSec - inSec
+            localSec = ((localSec % dur) + dur) % dur
+        }
+        val totalSec = inSec + localSec
+        wv.evaluateJavascript(
+            "try{if(window.filmHost&&window.filmHost.time)window.filmHost.time($totalSec,0);" +
+                "if(window.film&&typeof window.film.frame==='function'){" +
+                "if(window.film.frameReadsOverrides&&window.__piApplyFilmOverrides)window.__piApplyFilmOverrides($totalSec,window.__piFilmKeyframes);" +
+                "var __r=window.film.frame($totalSec,{sample:0,samples:1,preview:true});" +
+                "var __done=function(){try{if(window.__piApplyFilmOverrides)window.__piApplyFilmOverrides($totalSec,window.__piFilmKeyframes);if(window.filmHost&&window.filmHost.settle)window.filmHost.settle($totalSec);if(window.__piWaitFilmVideos)window.__piWaitFilmVideos(800);}catch(e){}};" +
+                "if(__r&&typeof __r.then==='function')__r.then(__done,__done);else __done();}" +
+                "else{if(window.__piApplyFilmOverrides)window.__piApplyFilmOverrides($totalSec,window.__piFilmKeyframes);if(typeof window.__piSeek==='function')window.__piSeek($totalSec*1000);}}catch(e){}",
+            null,
+        )
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PiWebViewBootstrap.ensureWholeDocumentDraw()
+            WebView(ctx).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = true
+                @Suppress("DEPRECATION")
+                settings.allowFileAccessFromFileURLs = true
+                @Suppress("DEPRECATION")
+                settings.allowUniversalAccessFromFileURLs = true
+                settings.useWideViewPort = false
+                settings.loadWithOverviewMode = false
+                settings.textZoom = 100
+                settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        pageReady = true
+                    }
+                }
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                isClickable = false
+                isFocusable = false
+                webView = this
+            }
+        },
+        modifier = modifier.graphicsLayer {
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+            scaleX = placement.width * animState.scaleX
+            scaleY = placement.height * animState.scaleY
+            translationX = (placement.x + animState.translateX / stageW) * size.width
+            translationY = (placement.y + animState.translateY / stageH) * size.height
+            alpha = (placement.alpha * animState.opacity).coerceIn(0f, 1f)
+            rotationZ = placement.rotateDeg + animState.rotateDeg
+        },
+    )
+}
+
 @Composable
 private fun SemanticTimelineRuler(
     state: FilmEditorUiState,
@@ -1009,33 +1071,17 @@ private fun SemanticTimelineRuler(
     val latestPlayhead by rememberUpdatedState(state.playheadSec)
     val rulerHeight = 18.dp
     val density = LocalDensity.current
+    var lanesSize by remember { mutableStateOf(IntSize.Zero) }
+    var dragClipId by remember { mutableStateOf<String?>(null) }
+    var dragMode by remember { mutableStateOf(0) } // 0 move, -1 trim start, 1 trim end, 2 scrub
+    var dragAccumSec by remember { mutableStateOf(0f) }
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(StudioColors.Dock)
             .border(0.5.dp, StudioColors.Hairline, RoundedCornerShape(12.dp))
-            .padding(horizontal = 8.dp, vertical = 5.dp)
-            .pointerInput(dur) {
-                detectTapGestures { pos ->
-                    if (size.width > 0) {
-                        FilmEditorSessionHolder.seekTo((pos.x / size.width) * dur, dragging = false)
-                    }
-                }
-            }
-            .pointerInput(dur) {
-                detectDragGestures(
-                    onDragStart = { pos ->
-                        if (size.width > 0) FilmEditorSessionHolder.seekTo((pos.x / size.width) * dur, dragging = true)
-                    },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        if (size.width > 0) FilmEditorSessionHolder.seekTo((change.position.x / size.width) * dur, dragging = true)
-                    },
-                    onDragEnd = { FilmEditorSessionHolder.seekTo(latestPlayhead, dragging = false) },
-                    onDragCancel = { FilmEditorSessionHolder.seekTo(latestPlayhead, dragging = false) },
-                )
-            },
+            .padding(horizontal = 8.dp, vertical = 5.dp),
     ) {
         // Time ruler ticks row.
         Box(modifier = Modifier.fillMaxWidth().height(rulerHeight)) {
@@ -1074,7 +1120,133 @@ private fun SemanticTimelineRuler(
         }
 
         // Lanes with real filmstrip thumbnails, waveforms & playhead overlay.
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .onSizeChanged { lanesSize = it }
+                .pointerInput(tracks, dur, lanesSize) {
+                    val w = lanesSize.width.toFloat().coerceAtLeast(1f)
+                    val h = lanesSize.height.toFloat().coerceAtLeast(1f)
+                    val count = max(tracks.size, 1)
+                    val gapPx = with(density) { 4.dp.toPx() }
+                    val laneH = ((h - gapPx * (count - 1)) / count).coerceAtLeast(18f)
+                    detectTapGestures { pos ->
+                        val ti = (pos.y / (laneH + gapPx)).toInt().coerceIn(0, max(tracks.size - 1, 0))
+                        val track = tracks.getOrNull(ti)
+                        if (track == null) {
+                            FilmEditorSessionHolder.seekTo((pos.x / w) * dur, dragging = false)
+                            return@detectTapGestures
+                        }
+                        val tSec = (pos.x / w) * dur
+                        val hit = track.clips.firstOrNull { c ->
+                            val s = c.atSec
+                            val e = s + state.clipDurationSec(c)
+                            tSec >= s - 0.05 && tSec <= e + 0.05
+                        }
+                        if (hit != null) {
+                            FilmEditorSessionHolder.selectClip(hit.id, track.index)
+                        } else {
+                            FilmEditorSessionHolder.seekTo(tSec.coerceAtLeast(0.0), dragging = false)
+                        }
+                    }
+                }
+                .pointerInput(tracks, dur, lanesSize) {
+                    val w = lanesSize.width.toFloat().coerceAtLeast(1f)
+                    val h = lanesSize.height.toFloat().coerceAtLeast(1f)
+                    val count = max(tracks.size, 1)
+                    val gapPx = with(density) { 4.dp.toPx() }
+                    val laneH = ((h - gapPx * (count - 1)) / count).coerceAtLeast(18f)
+                    val edgePx = with(density) { 14.dp.toPx() }
+                    detectDragGestures(
+                        onDragStart = { pos ->
+                            dragAccumSec = 0f
+                            val ti = (pos.y / (laneH + gapPx)).toInt().coerceIn(0, max(tracks.size - 1, 0))
+                            val track = tracks.getOrNull(ti)
+                            val tSec = (pos.x / w) * dur
+                            val hit = track?.clips?.firstOrNull { c ->
+                                val s = c.atSec
+                                val e = s + state.clipDurationSec(c)
+                                tSec >= s - 0.05 && tSec <= e + 0.05
+                            }
+                            if (hit != null && track != null) {
+                                val sPx = (hit.atSec / dur * w).toFloat()
+                                val ePx = ((hit.atSec + state.clipDurationSec(hit)) / dur * w).toFloat()
+                                dragClipId = hit.id
+                                dragMode = when {
+                                    pos.x - sPx <= edgePx -> -1
+                                    ePx - pos.x <= edgePx -> 1
+                                    else -> 0
+                                }
+                                FilmEditorSessionHolder.selectClip(hit.id, track.index)
+                            } else {
+                                dragClipId = null
+                                dragMode = 2
+                                FilmEditorSessionHolder.seekTo(tSec.coerceAtLeast(0.0), dragging = true)
+                            }
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            if (dragMode == 2) {
+                                val tSec = (change.position.x / w) * dur
+                                FilmEditorSessionHolder.seekTo(tSec.coerceAtLeast(0.0), dragging = true)
+                            } else if (dragClipId != null) {
+                                dragAccumSec += (dragAmount.x / w) * dur
+                            }
+                        },
+                        onDragEnd = {
+                            val id = dragClipId
+                            val clip = id?.let { state.doc?.findClip(it)?.second }
+                            if (clip != null && abs(dragAccumSec) > 0.01f) {
+                                val delta = dragAccumSec
+                                when (dragMode) {
+                                    -1 -> {
+                                        val inBase = clip.fragment.startSec ?: 0.0
+                                        val speed = clip.speed.coerceAtLeast(0.1)
+                                        val maxNeg = min(inBase / speed, clip.atSec)
+                                        val d = delta.coerceAtLeast(-maxNeg)
+                                        FilmEditorSessionHolder.applyUserOp(
+                                            FilmOp.TrimClip(
+                                                clipId = clip.id,
+                                                inSec = (inBase + d * speed).coerceAtLeast(0.0),
+                                                atSec = (clip.atSec + d).coerceAtLeast(0.0),
+                                            ),
+                                            "Trim in ${clip.id}",
+                                        )
+                                    }
+                                    1 -> {
+                                        val inBase = clip.fragment.startSec ?: 0.0
+                                        val speed = clip.speed.coerceAtLeast(0.1)
+                                        val outBase = clip.fragment.endSec ?: (inBase + state.clipDurationSec(clip) * speed)
+                                        val newOut = (outBase + delta * speed).coerceAtLeast(inBase + 0.05)
+                                        FilmEditorSessionHolder.applyUserOp(
+                                            FilmOp.TrimClip(clipId = clip.id, outSec = newOut),
+                                            "Trim out ${clip.id}",
+                                        )
+                                    }
+                                    else -> {
+                                        val newAt = (clip.atSec + delta).coerceAtLeast(0.0)
+                                        FilmEditorSessionHolder.applyUserOp(
+                                            FilmOp.MoveClip(clipId = clip.id, newAtSec = newAt),
+                                            "Move ${clip.id}",
+                                        )
+                                    }
+                                }
+                            } else if (dragMode == 2) {
+                                FilmEditorSessionHolder.seekTo(state.playheadSec, dragging = false)
+                            }
+                            dragClipId = null
+                            dragMode = 0
+                            dragAccumSec = 0f
+                        },
+                        onDragCancel = {
+                            dragClipId = null
+                            dragMode = 0
+                            dragAccumSec = 0f
+                        },
+                    )
+                }
+        ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -1210,21 +1382,37 @@ private fun CutPanel(state: FilmEditorUiState) {
                 fontSize = 11.5.sp,
                 modifier = Modifier.weight(1f),
             )
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(StudioColors.CardElevated)
-                    .border(0.5.dp, StudioColors.HairlineStrong, RoundedCornerShape(8.dp))
-                    .clickable {
-                        PiTactile.tick(view)
-                        picker.launch(arrayOf("video/*", "image/*", "audio/*"))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioColors.CardElevated)
+                        .border(0.5.dp, StudioColors.HairlineStrong, RoundedCornerShape(8.dp))
+                        .clickable {
+                            PiTactile.tick(view)
+                            FilmEditorSessionHolder.applyUserOp(FilmOp.AddTrack(), "Add track")
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                    Text(tr("+ 轨道", "+ Track"), color = StudioColors.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioColors.CardElevated)
+                        .border(0.5.dp, StudioColors.HairlineStrong, RoundedCornerShape(8.dp))
+                        .clickable {
+                            PiTactile.tick(view)
+                            picker.launch(arrayOf("video/*", "image/*", "audio/*"))
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PiIcon(PiIcons.Add, size = PiIconSize.Inline, tint = StudioColors.Text, contentDescription = null)
+                        Text(tr("导入媒体", "Import"), color = StudioColors.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PiIcon(PiIcons.Add, size = PiIconSize.Inline, tint = StudioColors.Text, contentDescription = null)
-                Text(tr("导入媒体", "Import"), color = StudioColors.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
 
@@ -1293,6 +1481,13 @@ private fun CutPanel(state: FilmEditorUiState) {
                         PiTactile.confirm(view)
                         FilmEditorSessionHolder.applyUserOp(FilmOp.RemoveClip(clip.id), "Delete clip")
                     },
+                    onDuplicateClip = { clip ->
+                        PiTactile.tick(view)
+                        FilmEditorSessionHolder.duplicateClip(clip.id)
+                    },
+                    onMoveTrackUp = { FilmEditorSessionHolder.moveTrack(track.index, -1) },
+                    onMoveTrackDown = { FilmEditorSessionHolder.moveTrack(track.index, 1) },
+                    onDeleteTrack = { FilmEditorSessionHolder.deleteTrack(track.index) },
                 )
             }
         }
@@ -1311,6 +1506,10 @@ private fun TrackCard(
     onToggleClipDisabled: (FilmClip) -> Unit,
     onSetSpeed: (FilmClip, Double) -> Unit,
     onRemoveClip: (FilmClip) -> Unit,
+    onDuplicateClip: (FilmClip) -> Unit = {},
+    onMoveTrackUp: () -> Unit = {},
+    onMoveTrackDown: () -> Unit = {},
+    onDeleteTrack: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -1339,6 +1538,29 @@ private fun TrackCard(
             MiniIconToggle(if (track.locked) PiIcons.Verified else PiIcons.Key, track.locked, StudioColors.Warn, onToggleLock)
             MiniIconToggle(if (track.muted) PiIcons.VolumeOff else PiIcons.VolumeUp, track.muted, StudioColors.Danger, onToggleMute)
             MiniIconToggle(if (track.hidden) PiIcons.VisibilityOff else PiIcons.Visibility, track.hidden, StudioColors.Muted, onToggleHidden)
+            if (!track.locked) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(StudioColors.Bg.copy(alpha = 0.8f))
+                        .clickable(onClick = onMoveTrackUp)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) { Text("↑", color = StudioColors.Muted, fontSize = 11.sp) }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(StudioColors.Bg.copy(alpha = 0.8f))
+                        .clickable(onClick = onMoveTrackDown)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) { Text("↓", color = StudioColors.Muted, fontSize = 11.sp) }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0x22EF4444))
+                        .clickable(onClick = onDeleteTrack)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) { PiIcon(PiIcons.Delete, size = PiIconSize.Inline, tint = StudioColors.Danger, contentDescription = tr("删除轨道", "Delete track")) }
+            }
         }
         for (clip in track.clips) {
             val selected = clip.id == selectedClipId
@@ -1405,6 +1627,14 @@ private fun TrackCard(
                             for (spd in listOf(0.5, 1.0, 1.5, 2.0)) {
                                 ChipToggle(label = "${spd}x", active = abs(clip.speed - spd) < 0.05) { onSetSpeed(clip, spd) }
                             }
+                            if (clip.kind == FilmClipKind.VIDEO) {
+                                ChipToggle(tr("倒放", "Reverse"), clip.reverse) {
+                                    FilmEditorSessionHolder.applyUserOp(
+                                        FilmOp.UpdateClipAttrs(clip.id, reverse = !clip.reverse),
+                                        if (clip.reverse) "Disable reverse" else "Enable reverse",
+                                    )
+                                }
+                            }
                         }
                         if (clip.kind == FilmClipKind.VIDEO) {
                             val stabOn = clip.style?.contains("--of-stabilize", ignoreCase = true) == true
@@ -1415,6 +1645,9 @@ private fun TrackCard(
                             ChipToggle(tr("去频闪", "Deflicker"), deflickOn) {
                                 FilmEditorSessionHolder.toggleSelectedTreat(deflicker = !deflickOn)
                             }
+                        }
+                        ChipToggle(tr("复制", "Duplicate"), false) {
+                            onDuplicateClip(clip)
                         }
                         ChipToggle(if (clip.disabled) tr("启用", "Enable") else tr("禁用", "Disable"), clip.disabled) {
                             onToggleClipDisabled(clip)
@@ -1673,8 +1906,23 @@ private fun CaptionsPanel(state: FilmEditorUiState) {
     var draftText by remember { mutableStateOf("") }
 
     if (state.cues.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
             Text(tr("暂无 WebVTT 字幕轨", "No WebVTT caption cues yet"), color = StudioColors.Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(StudioColors.CardElevated)
+                    .border(0.5.dp, StudioColors.HairlineStrong, RoundedCornerShape(9.dp))
+                    .clickable { FilmEditorSessionHolder.addCaptionTrack() }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(tr("新建字幕轨", "Add caption track"), color = StudioColors.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
         }
         return
     }
@@ -1854,7 +2102,11 @@ private fun ExportPanel(
                 ExportChip(tr("剪映草稿", "Jianying"), Modifier.weight(1f)) { onExport("jianying") }
                 ExportChip("FCPXML", Modifier.weight(1f)) { onExport("fcpxml") }
                 ExportChip("OTIO", Modifier.weight(1f)) { onExport("otio") }
+                ExportChip("PR/达芬奇 XML", Modifier.weight(1f)) { onExport("xmeml") }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ExportChip("SRT", Modifier.weight(1f)) { onExport("srt") }
+                ExportChip("VTT", Modifier.weight(1f)) { onExport("vtt") }
             }
         }
         item {

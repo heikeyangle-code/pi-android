@@ -1,5 +1,7 @@
 package app.pi.film.doc
 
+import app.pi.film.audio.SpeedCurveMath
+
 /**
  * Immutable editing operations shared by Compose Director UI, local bridge `/app/film/apply`,
  * CLI `pimedia film`, and the built-in Pi `film` tool.
@@ -227,7 +229,6 @@ object FilmOpEngine {
         }
 
         fun checkClipMutable(clipId: String, property: String?, opName: String): FilmOpError? {
-            if (actor == FilmOpActor.USER) return null
             val trackIdx = workingTracks.indexOfFirst { t -> t.clips.any { it.id == clipId } }
             if (trackIdx >= 0 && workingTracks[trackIdx].locked) {
                 return FilmOpError("TRACK_LOCKED", "Track $trackIdx is locked by the user.", opName, clipId)
@@ -248,6 +249,67 @@ object FilmOpEngine {
                 )
             }
             return null
+        }
+
+        fun clipExplicitEnd(c: FilmClip): Double? = c.fragment.endSec
+
+        fun clipDurationForOverlap(c: FilmClip): Double? {
+            val end = c.fragment.endSec ?: return null
+            val inSec = c.fragment.startSec ?: 0.0
+            if (end <= inSec) return 0.0
+            return if (c.speedCurve.size >= 2) {
+                SpeedCurveMath.sourceToFilmDuration(c.speedCurve, inSec, end)
+            } else {
+                (end - inSec) / c.speed.coerceIn(FilmProtocol.SPEED_MIN, FilmProtocol.SPEED_MAX)
+            }
+        }
+
+        fun overlapsOnTrack(track: FilmTrack, candidate: FilmClip, ignoreClipId: String? = null): FilmClip? {
+            val candDur = clipDurationForOverlap(candidate) ?: return null
+            val candStart = candidate.atSec
+            val candEnd = candStart + candDur
+            for (other in track.clips) {
+                if (other.id == candidate.id || other.id == ignoreClipId) continue
+                val otherDur = clipDurationForOverlap(other) ?: continue
+                val otherStart = other.atSec
+                val otherEnd = otherStart + otherDur
+                if (candStart < otherEnd - 0.001 && otherStart < candEnd - 0.001) return other
+            }
+            return null
+        }
+
+        fun mergeAudioOverride(existing: FilmAudioOverride?, incoming: FilmAudioOverride?): FilmAudioOverride? {
+            if (existing == null) return incoming
+            if (incoming == null) return existing
+            return existing.copy(
+                channels = incoming.channels ?: existing.channels,
+                denoise = incoming.denoise ?: existing.denoise,
+                dereverb = incoming.dereverb ?: existing.dereverb,
+                enhance = incoming.enhance ?: existing.enhance,
+                voice = incoming.voice ?: existing.voice,
+                pitch = incoming.pitch ?: existing.pitch,
+                formant = incoming.formant ?: existing.formant,
+                eq = incoming.eq ?: existing.eq,
+                place = incoming.place ?: existing.place,
+                wet = incoming.wet ?: existing.wet,
+                balance = incoming.balance ?: existing.balance,
+                preservesPitch = incoming.preservesPitch ?: existing.preservesPitch,
+                duck = incoming.duck ?: existing.duck,
+                extrasJson = existing.extrasJson + incoming.extrasJson,
+            )
+        }
+
+        fun mergeClipLevelOverride(existing: FilmOverride?, incoming: FilmOverride): FilmOverride {
+            if (existing == null) return incoming
+            return existing.copy(
+                lock = incoming.lock ?: existing.lock,
+                fade = incoming.fade ?: existing.fade,
+                volumeKeys = incoming.volumeKeys ?: existing.volumeKeys,
+                audio = mergeAudioOverride(existing.audio, incoming.audio),
+                voiceCleanJson = incoming.voiceCleanJson ?: existing.voiceCleanJson,
+                audioRepairJson = incoming.audioRepairJson ?: existing.audioRepairJson,
+                extrasJson = existing.extrasJson + incoming.extrasJson,
+            )
         }
 
         fun updateClipInPlace(clipId: String, transform: (FilmClip) -> FilmClip): Boolean {
@@ -299,7 +361,7 @@ object FilmOpEngine {
                 is FilmOp.RemoveTrack -> {
                     val t = workingTracks.getOrNull(op.trackIndex)
                         ?: return fail(FilmOpError("TRACK_NOT_FOUND", "Track ${op.trackIndex} not found.", op.opName))
-                    if (actor == FilmOpActor.AGENT && t.locked) {
+                    if (t.locked) {
                         return fail(FilmOpError("TRACK_LOCKED", "Cannot remove locked track ${op.trackIndex}.", op.opName))
                     }
                     t.clips.forEach { clip ->
@@ -313,8 +375,8 @@ object FilmOpEngine {
                 is FilmOp.SetTrackFlags -> {
                     val t = workingTracks.getOrNull(op.trackIndex)
                         ?: return fail(FilmOpError("TRACK_NOT_FOUND", "Track ${op.trackIndex} not found.", op.opName))
-                    if (actor == FilmOpActor.AGENT && op.locked == false && t.locked && !allowTrackUnlockByAgent) {
-                        return fail(FilmOpError("TRACK_LOCKED", "Agent cannot unlock track ${op.trackIndex}.", op.opName))
+                    if (actor == FilmOpActor.AGENT && t.locked && (op.hidden != null || op.muted != null || op.locked != null) && !allowTrackUnlockByAgent) {
+                        return fail(FilmOpError("TRACK_LOCKED", "Agent cannot modify locked track ${op.trackIndex}.", op.opName))
                     }
                     workingTracks[op.trackIndex] = t.copy(
                         hidden = op.hidden ?: t.hidden,
@@ -328,16 +390,20 @@ object FilmOpEngine {
                     if (op.fromIndex !in workingTracks.indices || op.toIndex !in workingTracks.indices) {
                         return fail(FilmOpError("TRACK_NOT_FOUND", "Invalid track indices ${op.fromIndex} -> ${op.toIndex}.", op.opName))
                     }
-                    val moved = workingTracks.removeAt(op.fromIndex)
-                    if (actor == FilmOpActor.AGENT && moved.locked) {
+                    val moved = workingTracks[op.fromIndex]
+                    if (moved.locked) {
                         return fail(FilmOpError("TRACK_LOCKED", "Cannot reorder locked track ${op.fromIndex}.", op.opName))
                     }
+                    workingTracks.removeAt(op.fromIndex)
                     workingTracks.add(op.toIndex, moved)
                     reindexTracks()
                 }
 
                 is FilmOp.AddClip -> {
                     var ti = op.trackIndex
+                    if (ti < 0) {
+                        return fail(FilmOpError("INVALID_TRACK", "Track index must be >= 0.", op.opName, op.clip.id))
+                    }
                     if (ti !in workingTracks.indices) {
                         if (!op.ensureTrack) {
                             return fail(FilmOpError("TRACK_NOT_FOUND", "Track $ti not found.", op.opName, op.clip.id))
@@ -347,8 +413,11 @@ object FilmOpEngine {
                         }
                     }
                     val track = workingTracks[ti]
-                    if (actor == FilmOpActor.AGENT && track.locked) {
+                    if (track.locked) {
                         return fail(FilmOpError("TRACK_LOCKED", "Track $ti is locked.", op.opName, op.clip.id))
+                    }
+                    overlapsOnTrack(track, op.clip)?.let { other ->
+                        return fail(FilmOpError("TRACK_OVERLAP", "Clip '${op.clip.id}' overlaps '${other.id}' on track $ti.", op.opName, op.clip.id))
                     }
                     if (track.isCaptionTrack) {
                         return fail(FilmOpError("MIXED_CAPTION_TRACK", "Cannot add clip to caption track $ti.", op.opName, op.clip.id))
@@ -381,13 +450,19 @@ object FilmOpEngine {
                     if (dstTi !in workingTracks.indices) {
                         return fail(FilmOpError("TRACK_NOT_FOUND", "Target track $dstTi not found.", op.opName, op.clipId))
                     }
-                    if (actor == FilmOpActor.AGENT && workingTracks[dstTi].locked) {
+                    if (workingTracks[dstTi].locked) {
                         return fail(FilmOpError("TRACK_LOCKED", "Target track $dstTi is locked.", op.opName, op.clipId))
+                    }
+                    if (workingTracks[srcTi].locked) {
+                        return fail(FilmOpError("TRACK_LOCKED", "Source track $srcTi is locked.", op.opName, op.clipId))
                     }
                     if (workingTracks[dstTi].isCaptionTrack) {
                         return fail(FilmOpError("MIXED_CAPTION_TRACK", "Cannot move clip into caption track.", op.opName, op.clipId))
                     }
                     val moved = srcClip.copy(atSec = op.newAtSec)
+                    overlapsOnTrack(workingTracks[dstTi], moved, ignoreClipId = op.clipId)?.let { other ->
+                        return fail(FilmOpError("TRACK_OVERLAP", "Clip '${op.clipId}' would overlap '${other.id}' on track $dstTi.", op.opName, op.clipId))
+                    }
                     if (dstTi == srcTi) {
                         workingTracks[srcTi] = workingTracks[srcTi].copy(
                             clips = workingTracks[srcTi].clips.map { if (it.id == op.clipId) moved else it }.sortedBy { it.atSec },
@@ -408,10 +483,22 @@ object FilmOpEngine {
                     if (newIn != null && newOut != null && newOut < newIn) {
                         return fail(FilmOpError("INVALID_TRIM", "outSec ($newOut) < inSec ($newIn).", op.opName, op.clipId))
                     }
+                    val trimTrackIdx = workingTracks.indexOfFirst { t -> t.clips.any { it.id == op.clipId } }
+                    val trimmedCandidate = existing.copy(
+                        atSec = (op.atSec ?: existing.atSec).coerceAtLeast(0.0),
+                        fragment = existing.fragment.copy(startSec = newIn?.coerceAtLeast(0.0), endSec = newOut?.coerceAtLeast(0.0)),
+                    )
+                    if (trimTrackIdx >= 0) {
+                        overlapsOnTrack(workingTracks[trimTrackIdx], trimmedCandidate, ignoreClipId = op.clipId)?.let { other ->
+                            return fail(FilmOpError("TRACK_OVERLAP", "Trimmed clip '${op.clipId}' would overlap '${other.id}'.", op.opName, op.clipId))
+                        }
+                    }
                     updateClipInPlace(op.clipId) { c ->
+                        val nextFrag = c.fragment.copy(startSec = newIn?.coerceAtLeast(0.0), endSec = newOut?.coerceAtLeast(0.0))
                         c.copy(
                             atSec = (op.atSec ?: c.atSec).coerceAtLeast(0.0),
-                            fragment = c.fragment.copy(startSec = newIn?.coerceAtLeast(0.0), endSec = newOut?.coerceAtLeast(0.0)),
+                            fragment = nextFrag,
+                            rawSrcAttr = if (nextFrag != c.fragment) null else c.rawSrcAttr,
                         )
                     }
                 }
@@ -427,8 +514,17 @@ object FilmOpEngine {
                         return fail(FilmOpError("INVALID_SPLIT", "Split point must be after clip start.", op.opName, op.clipId))
                     }
                     val srcStart = clip.fragment.startSec ?: 0.0
-                    val srcSplit = srcStart + offsetFilm * clip.speed
                     val srcEnd = clip.fragment.endSec
+                    val hasCurve = clip.speedCurve.size >= 2
+                    val estimatedEnd = srcEnd ?: (srcStart + offsetFilm * clip.speed.coerceAtLeast(FilmProtocol.SPEED_MIN))
+                    val srcSplit = if (hasCurve) {
+                        SpeedCurveMath.filmOffsetToSource(offsetFilm, srcStart, estimatedEnd, clip.speed, clip.speedCurve)
+                    } else {
+                        srcStart + offsetFilm * clip.speed
+                    }
+                    if (srcSplit <= srcStart + 0.005) {
+                        return fail(FilmOpError("INVALID_SPLIT", "Split point is too close to clip start.", op.opName, op.clipId))
+                    }
                     if (srcEnd != null && srcSplit >= srcEnd - 0.01) {
                         return fail(FilmOpError("INVALID_SPLIT", "Split point must be before clip end.", op.opName, op.clipId))
                     }
@@ -438,11 +534,23 @@ object FilmOpEngine {
                         while ("${clip.id}-$idx" in existingIds) idx++
                         "${clip.id}-$idx"
                     }
-                    val first = clip.copy(fragment = clip.fragment.copy(startSec = srcStart, endSec = srcSplit))
+                    val firstSpeed = if (hasCurve) {
+                        SpeedCurveMath.averageSpeed(clip.speedCurve, srcStart, srcSplit, clip.speed)
+                    } else clip.speed
+                    val secondSpeed = if (hasCurve) {
+                        SpeedCurveMath.averageSpeed(clip.speedCurve, srcSplit, estimatedEnd, clip.speed)
+                    } else clip.speed
+                    val first = clip.copy(
+                        speed = firstSpeed,
+                        fragment = clip.fragment.copy(startSec = srcStart, endSec = srcSplit),
+                        rawSrcAttr = null,
+                    )
                     val second = clip.copy(
                         id = secondId,
                         atSec = op.splitAtFilmSec,
+                        speed = secondSpeed,
                         fragment = clip.fragment.copy(startSec = srcSplit, endSec = srcEnd),
+                        rawSrcAttr = null,
                         span = null,
                     )
                     workingTracks[ti] = track.copy(
@@ -454,13 +562,17 @@ object FilmOpEngine {
                 }
 
                 is FilmOp.UpdateClipAttrs -> {
-                    val prop = when {
-                        op.speed != null || op.speedCurve != null -> "speed"
-                        op.volume != null || op.muted != null -> "volume"
-                        op.style != null -> "style"
-                        else -> null
+                    val props = ArrayList<String>(4)
+                    if (op.speed != null || op.speedCurve != null) props.add("speed")
+                    if (op.reverse != null) props.add("reverse")
+                    if (op.volume != null || op.muted != null) props.add("volume")
+                    if (op.disabled != null) props.add("disabled")
+                    if (op.style != null || op.className != null) props.add("style")
+                    if (op.soundRole != null || op.extraAttrs.isNotEmpty()) props.add("attrs")
+                    if (props.isEmpty()) props.add(null.toString())
+                    for (prop in props) {
+                        checkClipMutable(op.clipId, prop, op.opName)?.let { return fail(it) }
                     }
-                    checkClipMutable(op.clipId, prop, op.opName)?.let { return fail(it) }
                     val existing = workingTracks.flatMap { it.clips }.firstOrNull { it.id == op.clipId }
                         ?: return fail(FilmOpError("CLIP_NOT_FOUND", "Clip '${op.clipId}' not found.", op.opName, op.clipId))
                     if (op.reverse == true && (existing.kind == FilmClipKind.PAGE || existing.kind == FilmClipKind.STILL)) {
@@ -489,8 +601,15 @@ object FilmOpEngine {
                 is FilmOp.SetOverride -> {
                     checkClipMutable(op.clipId, "override:${op.override.at ?: "*"}", op.opName)?.let { return fail(it) }
                     val ok = updateClipInPlace(op.clipId) { c ->
-                        val kept = c.overrides.filterNot { it.at == op.override.at && it.n == op.override.n }
-                        c.copy(overrides = kept + op.override, rawOverridesAttr = null)
+                        if (op.override.isClipLevel) {
+                            val existingClipLevel = c.overrides.firstOrNull { it.isClipLevel }
+                            val merged = mergeClipLevelOverride(existingClipLevel, op.override)
+                            val kept = c.overrides.filterNot { it.isClipLevel }
+                            c.copy(overrides = kept + merged, rawOverridesAttr = null)
+                        } else {
+                            val kept = c.overrides.filterNot { it.at == op.override.at && it.n == op.override.n }
+                            c.copy(overrides = kept + op.override, rawOverridesAttr = null)
+                        }
                     }
                     if (!ok) return fail(FilmOpError("CLIP_NOT_FOUND", "Clip '${op.clipId}' not found.", op.opName, op.clipId))
                 }
@@ -568,7 +687,7 @@ object FilmOpEngine {
         } else if (workingDoc.rawHtml.isNotBlank() && workingDoc.stage == workingStage && workingDoc.tracks.size == workingTracks.size && affected.size == 1 && ops.size == 1) {
             val onlyClipId = affected.first()
             val updatedClip = workingTracks.flatMap { it.clips }.firstOrNull { it.id == onlyClipId }
-            if (updatedClip != null) {
+            if (updatedClip != null && workingDoc.findClip(onlyClipId) != null) {
                 FilmDocWriter.patchClip(workingDoc, onlyClipId, updatedClip)
             } else {
                 FilmDocWriter.patchTracks(workingDoc, workingTracks)

@@ -31,8 +31,8 @@ object FilmDocParser {
 
     private val TRACK_CORE_ATTRS = setOf("hidden", "muted", "locked")
     private val CAPTION_CORE_ATTRS = setOf("src", "kind", "srclang", "label")
-    private val KEPT_ATTR_RE = Regex("^(alt|title|lang|dir|data-[a-z0-9-]+|aria-[a-z]+)$")
-    private val KEPT_TRACK_ATTR_RE = Regex("^(id|class|title|lang|dir|data-[a-z0-9-]+|aria-[a-z]+)$")
+    private val KEPT_ATTR_RE = Regex("^(alt|title|lang|dir|data-[a-z0-9-]+|aria-[a-z-]+)$")
+    private val KEPT_TRACK_ATTR_RE = Regex("^(id|class|title|lang|dir|data-[a-z0-9-]+|aria-[a-z-]+)$")
     private val STYLE_KEY_RE = Regex("^(?:[a-zA-Z]{1,40}|--[A-Za-z0-9_-]{1,60})$")
     private val SIZE_RE = Regex("^(\\d+)x(\\d+)$", RegexOption.IGNORE_CASE)
     private val KNOWN_UNIMPLEMENTED_OF_PROPS = listOf("--of-cutout", "--of-denoise", "--of-erase")
@@ -71,7 +71,7 @@ object FilmDocParser {
                     } else if (tok.text.isNotBlank() && inBody && activeTrackTag == null) {
                         issues.add(
                             FilmIssue(
-                                severity = FilmIssueSeverity.WARNING,
+                                severity = FilmIssueSeverity.ERROR,
                                 code = "stray-body-text",
                                 message = "Ignoring unexpected text outside <section> tracks: \"${tok.text.trim().take(40)}\"",
                                 line = tok.line,
@@ -212,12 +212,16 @@ object FilmDocParser {
                             }
                         }
                         else -> {
-                            if (inBody && activeTrackTag != null) {
+                            if (inBody) {
                                 issues.add(
                                     FilmIssue(
-                                        severity = FilmIssueSeverity.WARNING,
+                                        severity = FilmIssueSeverity.ERROR,
                                         code = "unknown-element",
-                                        message = "Unexpected element <${tok.rawName}> inside <section>.",
+                                        message = if (activeTrackTag != null) {
+                                            "Unexpected element <${tok.rawName}> inside <section>."
+                                        } else {
+                                            "Unexpected element <${tok.rawName}> in <body>; only <section> tracks are allowed."
+                                        },
                                         line = tok.line,
                                         column = tok.col,
                                     ),
@@ -240,7 +244,7 @@ object FilmDocParser {
                             if (lastStillTagEnd < 0) {
                                 issues.add(
                                     FilmIssue(
-                                        severity = FilmIssueSeverity.WARNING,
+                                        severity = FilmIssueSeverity.INFO,
                                         code = "stray-img-end",
                                         message = "Unexpected </img> end tag.",
                                         line = tok.line,
@@ -322,6 +326,35 @@ object FilmDocParser {
             )
         }
 
+        // SPEC 0.1: a track's clips do not overlap (overlap <= 1 ms counts as touching).
+        for (track in tracks) {
+            val sorted = track.clips.sortedBy { it.atSec }
+            for (i in 0 until sorted.lastIndex) {
+                val a = sorted[i]
+                val b = sorted[i + 1]
+                val aEnd = a.fragment.endSec?.let { end ->
+                    val inSec = a.fragment.startSec ?: 0.0
+                    val srcDur = (end - inSec).coerceAtLeast(0.0)
+                    val filmDur = if (a.speedCurve.size >= 2) {
+                        app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(a.speedCurve, inSec, end)
+                    } else {
+                        srcDur / a.speed.coerceIn(FilmProtocol.SPEED_MIN, FilmProtocol.SPEED_MAX)
+                    }
+                    a.atSec + filmDur
+                }
+                if (aEnd != null && b.atSec < aEnd - 0.001) {
+                    issues.add(
+                        FilmIssue(
+                            severity = FilmIssueSeverity.ERROR,
+                            code = "overlapping-clips",
+                            message = "Clip '${b.id}' overlaps '${a.id}' on track ${track.index}.",
+                            line = b.line,
+                        ),
+                    )
+                }
+            }
+        }
+
         val bodyInnerSpan = if (bodyStartEnd != null && bodyEndStart != null && bodyEndStart >= bodyStartEnd) {
             TextSpan(bodyStartEnd, bodyEndStart)
         } else null
@@ -383,7 +416,7 @@ object FilmDocParser {
         if (kind != "captions" && kind != "subtitles") {
             issues.add(
                 FilmIssue(
-                    severity = FilmIssueSeverity.WARNING,
+                    severity = FilmIssueSeverity.ERROR,
                     code = "unexpected-track-kind",
                     message = "Expected kind='captions' or 'subtitles', got '$kind'.",
                     line = tok.line,
@@ -436,7 +469,7 @@ object FilmDocParser {
         if (!usedIds.add(clipId)) {
             issues.add(
                 FilmIssue(
-                    severity = FilmIssueSeverity.WARNING,
+                    severity = FilmIssueSeverity.ERROR,
                     code = "duplicate-clip-id",
                     message = "Duplicate clip id '$clipId'.",
                     line = tok.line,
@@ -555,6 +588,27 @@ object FilmDocParser {
             parseOverrides(rawOverrides, tok.line, tok.col, issues)
         } else emptyList()
 
+        // SPEC 0.1 (film-doc.mjs NOT_OF_KIND): attributes a kind of clip does not take are errors.
+        val forbidden = when (kind) {
+            FilmClipKind.PAGE -> listOf("volume", "muted", "speed-curve")
+            FilmClipKind.VIDEO -> listOf("size")
+            FilmClipKind.STILL -> listOf("volume", "muted", "speed", "speed-curve", "size")
+            FilmClipKind.SOUND -> listOf("style", "size")
+        }
+        for (attrName in forbidden) {
+            if (tok.attr(attrName) != null) {
+                issues.add(
+                    FilmIssue(
+                        severity = FilmIssueSeverity.ERROR,
+                        code = "attribute-not-of-kind",
+                        message = "<${tok.name}> does not take '$attrName'.",
+                        line = tok.line,
+                        column = tok.col,
+                    ),
+                )
+            }
+        }
+
         val coreAttrs = CLIP_CORE_ATTRS[kind].orEmpty()
         val extraAttrs = LinkedHashMap<String, String>()
         for (a in tok.attrs) {
@@ -562,7 +616,7 @@ object FilmDocParser {
                 if (!KEPT_ATTR_RE.matches(a.name)) {
                     issues.add(
                         FilmIssue(
-                            severity = FilmIssueSeverity.WARNING,
+                            severity = FilmIssueSeverity.ERROR,
                             code = "unknown-clip-attr",
                             message = "Preserving unknown attribute '${a.rawName}' on <${tok.name}>.",
                             line = a.line,
@@ -578,6 +632,7 @@ object FilmDocParser {
             id = clipId,
             kind = kind,
             src = srcPath,
+            rawSrcAttr = srcRaw,
             fragment = fragment,
             atSec = atSec,
             speed = speed,
@@ -686,20 +741,22 @@ object FilmDocParser {
             val at = obj["at"]?.asStringOrNull()
             val n = obj["n"]?.asIntOrNull()
             val tPair = parseDoublePair(obj["t"])
-            val s = obj["s"]?.asDoubleOrNull()
+            val sElement = obj["s"]
+            val sPair = parseDoublePair(sElement)
+            val s = sPair?.first ?: sElement?.asDoubleOrNull()
+            val sY = sPair?.second
             val r = obj["r"]?.asDoubleOrNull()
             val lock = obj["lock"]?.asBooleanOrNull()
             val text = obj["text"]?.asStringOrNull()
             val styleMap = LinkedHashMap<String, String>()
             (obj["style"] as? JsonObject)?.forEach { (k, v) ->
-                if (STYLE_KEY_RE.matches(k)) {
-                    styleMap[k] = v.asStringOrNull() ?: v.toString()
-                }
+                styleMap[k] = v.asStringOrNull() ?: v.toString()
             }
             val fadePair = parseDoublePair(obj["fade"])
             val volKeys = (obj["volume"] as? JsonArray)?.mapNotNull { kv ->
                 val pair = parseDoublePair(kv) ?: return@mapNotNull null
-                FilmVolumeKey(pair.first, pair.second)
+                val ease = (kv as? JsonArray)?.getOrNull(2)?.asStringOrNull()
+                FilmVolumeKey(pair.first, pair.second, ease)
             }?.takeIf { it.isNotEmpty() }
             val audio = (obj["audio"] as? JsonObject)?.let(::parseAudioOverride)
             val extras = LinkedHashMap<String, String>()
@@ -714,6 +771,7 @@ object FilmDocParser {
                     n = n,
                     translate = tPair,
                     scale = s,
+                    scaleY = sY,
                     rotateDeg = r,
                     style = styleMap,
                     lock = lock,
@@ -763,9 +821,13 @@ object FilmDocParser {
         return a to b
     }
 
+    /** Mirrors OpenFilm `clipIdFor`: file stem (Unicode letters kept), non [letter/digit/_/-] runs -> '-', dashes trimmed. */
     private fun defaultIdFromSrc(src: String, usedIds: Set<String>): String {
-        val base = src.substringAfterLast('/').substringBeforeLast('.').ifBlank { "clip" }
-            .replace(Regex("[^a-zA-Z0-9_-]"), "-")
+        val base = src.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("\\.[A-Za-z0-9]+$"), "")
+            .replace(Regex("[^\\p{L}\\p{N}_-]+"), "-")
+            .trim('-')
+            .ifBlank { "clip" }
         if (base !in usedIds) return base
         var idx = 2
         while ("$base-$idx" in usedIds) idx++

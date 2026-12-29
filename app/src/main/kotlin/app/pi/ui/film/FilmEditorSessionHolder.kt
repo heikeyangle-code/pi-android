@@ -94,14 +94,16 @@ data class FilmEditorUiState(
 
     fun clipDurationSec(clip: FilmClip): Double {
         val inSec = clip.fragment.startSec ?: 0.0
-        val srcLen = when {
-            clip.fragment.endSec != null -> (clip.fragment.endSec - inSec).coerceAtLeast(0.05)
-            mediaDurationsSec[clip.src] != null -> (mediaDurationsSec[clip.src]!! - inSec).coerceAtLeast(0.05)
-            clip.kind == FilmClipKind.STILL -> 3.0
-            clip.kind == FilmClipKind.PAGE -> 4.0
-            else -> 3.0
+        val outSec = when {
+            clip.fragment.endSec != null -> clip.fragment.endSec!!
+            mediaDurationsSec[clip.src] != null -> mediaDurationsSec[clip.src]!!
+            else -> inSec + 3.0
         }
-        return srcLen / clip.speed.coerceAtLeast(0.1)
+        if (outSec <= inSec) return 0.05
+        if (clip.speedCurve.size >= 2) {
+            return app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(clip.speedCurve, inSec, outSec).coerceAtLeast(0.05)
+        }
+        return ((outSec - inSec) / clip.speed.coerceAtLeast(0.1)).coerceAtLeast(0.05)
     }
 
     fun activeVideoClipAt(sec: Double): FilmClip? {
@@ -117,6 +119,21 @@ data class FilmEditorUiState(
         return null
     }
 
+    /** Active HTML page clips at [sec], bottom track first (top track last) for z-ordered overlay. */
+    fun activePageClipsAt(sec: Double): List<Pair<app.pi.film.doc.FilmTrack, FilmClip>> {
+        val d = doc ?: return emptyList()
+        val out = ArrayList<Pair<app.pi.film.doc.FilmTrack, FilmClip>>()
+        for (track in d.tracks.reversed()) {
+            if (track.hidden || track.isCaptionTrack) continue
+            for (clip in track.clips) {
+                if (clip.disabled || clip.kind != FilmClipKind.PAGE) continue
+                val dur = clipDurationSec(clip)
+                if (sec >= clip.atSec - 0.001 && sec < clip.atSec + dur + 0.001) out.add(track to clip)
+            }
+        }
+        return out
+    }
+
     fun activePageClipAt(sec: Double): FilmClip? {
         val d = doc ?: return null
         for (track in d.tracks) {
@@ -130,16 +147,19 @@ data class FilmEditorUiState(
         return null
     }
 
-    fun buildRef(): FilmRef = FilmRef(
-        path = projectDir?.let { "${File(it).name}/${FilmProtocol.FILM_FILE}" } ?: FilmProtocol.FILM_FILE,
-        startSec = rangeStartSec ?: playheadSec,
-        endSec = rangeEndSec,
-        boxX = selectedBox?.x,
-        boxY = selectedBox?.y,
-        boxW = selectedBox?.w,
-        boxH = selectedBox?.h,
-        clipId = selectedClipId,
-    )
+    fun buildRef(): FilmRef {
+        val stage = doc?.stage ?: app.pi.film.doc.FilmStage()
+        return FilmRef(
+            path = projectDir?.let { "${File(it).name}/${FilmProtocol.FILM_FILE}" } ?: FilmProtocol.FILM_FILE,
+            startSec = rangeStartSec ?: playheadSec,
+            endSec = rangeEndSec,
+            boxX = selectedBox?.let { it.x * stage.width },
+            boxY = selectedBox?.let { it.y * stage.height },
+            boxW = selectedBox?.let { it.w * stage.width },
+            boxH = selectedBox?.let { it.h * stage.height },
+            clipId = selectedClipId,
+        )
+    }
 }
 
 /**
@@ -283,8 +303,9 @@ object FilmEditorSessionHolder {
             if (latest.projectDir != null && latest.projectDir != abs) return@launch
 
             val nextRev = loaded.doc.contentRev()
-            if (keepPos && latest.rev == nextRev && latest.doc != null) {
-                // Identical content (e.g. our own write triggered FileObserver) — skip redundant reload.
+            if (keepPos && latest.rev == nextRev && latest.doc != null &&
+                latest.markers == loaded.markers && latest.history == loaded.history) {
+                // Identical film + sidecars (e.g. our own write triggered FileObserver) — skip redundant reload.
                 return@launch
             }
             val targetTime = if (keepPos) {
@@ -535,7 +556,15 @@ object FilmEditorSessionHolder {
             .toMutableList()
         fun setProp(name: String, enabled: Boolean) {
             parts.removeAll { it.startsWith("$name:", ignoreCase = true) }
-            if (enabled) parts.add("$name: 0.7")
+            if (enabled) {
+                val value = when (name) {
+                    "--of-stabilize" -> "50"
+                    "--of-deflicker" -> "on"
+                    "--of-denoise" -> "50"
+                    else -> "50"
+                }
+                parts.add("$name: $value")
+            }
         }
         stabilize?.let { setProp("--of-stabilize", it) }
         deflicker?.let { setProp("--of-deflicker", it) }
@@ -581,32 +610,43 @@ object FilmEditorSessionHolder {
     fun applyUserOps(ops: List<FilmOp>, label: String) {
         val st = _state.value
         val dirPath = st.projectDir ?: return
-        val doc = st.doc ?: return
+        if (st.doc == null) return
         scope.launch {
             val dir = File(dirPath)
             val result = withContext(Dispatchers.IO) {
+                val filmFile = File(dir, FilmProtocol.FILM_FILE)
+                // Always apply user edits on top of the latest on-disk film.html so an Agent
+                // edit to other clips is never clobbered by a stale UI snapshot.
+                val diskDoc = if (filmFile.isFile) {
+                    runCatching { FilmDocParser.parse(filmFile.readText(Charsets.UTF_8)) }.getOrNull()
+                } else null
+                val baseDoc = diskDoc ?: st.doc
+                val markers = FilmSidecarStore.loadMarkers(dir)
                 val ai = FilmSidecarStore.loadAiState(dir)
                 val res = FilmOpEngine.applyBatch(
-                    doc = doc,
+                    doc = baseDoc,
                     ops = ops,
                     actor = FilmOpActor.USER,
-                    markers = st.markers,
+                    markers = markers,
                     aiState = ai,
                 )
                 if (res.ok) {
-                    val diff = FilmDiff.diff(doc, res.doc)
+                    val diff = FilmDiff.diff(baseDoc, res.doc)
                     FilmHistoryStore(dir).record(
-                        filmHtml = doc.rawHtml,
+                        filmHtml = baseDoc.rawHtml,
                         actor = "user",
                         label = label,
                         affectedClipIds = res.affectedClipIds,
                         summary = diff.changes.joinToString("; ") { it.summary }.take(180),
+                        markersJson = FilmSidecarStore.encodeMarkers(markers),
+                        aiJson = FilmSidecarStore.encodeAiState(ai),
                     )
-                    File(dir, FilmProtocol.FILM_FILE).writeText(res.doc.rawHtml, Charsets.UTF_8)
+                    writeAtomic(filmFile, res.doc.rawHtml)
                     FilmSidecarStore.saveMarkers(dir, res.markers)
                     FilmSidecarStore.saveAiState(dir, res.aiState)
                     val hist = FilmHistoryStore(dir).list()
-                    val plan = FilmCompiler.compile(res.doc, mediaDurationsSec = st.mediaDurationsSec)
+                    val durations = st.mediaDurationsSec
+                    val plan = FilmCompiler.compile(res.doc, mediaDurationsSec = durations)
                     Triple(res, hist, plan)
                 } else {
                     Triple(res, st.history, null)
@@ -635,6 +675,16 @@ object FilmEditorSessionHolder {
         }
     }
 
+    private fun writeAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
     fun addMarkerAtPlayhead(name: String? = null) {
         val t = _state.value.playheadSec
         val clipId = _state.value.selectedClipId
@@ -645,6 +695,60 @@ object FilmEditorSessionHolder {
             name = name ?: "Pin @ ${FilmCaptions.formatTimecode(t)}",
         )
         applyUserOp(FilmOp.SetMarker(marker), "Add marker")
+    }
+
+    fun duplicateClip(clipId: String) {
+        val st = _state.value
+        val doc = st.doc ?: return
+        val (track, clip) = doc.findClip(clipId) ?: return
+        val existing = doc.allClips().map { it.id }.toSet()
+        var idx = 2
+        while ("${clip.id}-copy$idx" in existing || "${clip.id}-copy$idx" == clip.id) idx++
+        val newId = "${clip.id}-copy$idx"
+        val trackEnd = track.clips.maxOfOrNull { it.atSec + clipDurationSec(it) } ?: 0.0
+        val copy = clip.copy(
+            id = newId,
+            atSec = maxOf(trackEnd, clip.atSec + clipDurationSec(clip)),
+            span = null,
+            rawSrcAttr = null,
+        )
+        applyUserOp(FilmOp.AddClip(track.index, copy), "Duplicate ${clip.id}")
+    }
+
+    fun deleteTrack(trackIndex: Int) {
+        applyUserOp(FilmOp.RemoveTrack(trackIndex), "Remove track $trackIndex")
+    }
+
+    fun moveTrack(trackIndex: Int, delta: Int) {
+        val st = _state.value
+        val count = st.doc?.tracks?.size ?: return
+        val target = (trackIndex + delta).coerceIn(0, count - 1)
+        if (target == trackIndex) return
+        applyUserOp(FilmOp.ReorderTracks(trackIndex, target), "Move track $trackIndex")
+    }
+
+    fun addCaptionTrack() {
+        val st = _state.value
+        val dirPath = st.projectDir ?: return
+        val doc = st.doc ?: return
+        if (doc.tracks.any { it.captionTrack != null }) return
+        scope.launch {
+            val rel = "captions/subtitles.vtt"
+            withContext(Dispatchers.IO) {
+                val f = File(dirPath, rel)
+                if (!f.isFile) {
+                    f.parentFile?.mkdirs()
+                    writeAtomic(f, "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n字幕\n")
+                }
+            }
+            applyUserOp(
+                FilmOp.SetCaptionTrack(
+                    trackIndex = null,
+                    captionTrack = app.pi.film.doc.FilmCaptionTrack(src = rel, kind = "captions", label = "字幕"),
+                ),
+                "Add caption track",
+            )
+        }
     }
 
     fun splitSelectedAtPlayhead() {
@@ -784,8 +888,7 @@ object FilmEditorSessionHolder {
                 val capTrack = doc.tracks.firstOrNull { it.captionTrack != null }?.captionTrack ?: return@withContext
                 val vttFile = File(dirPath, capTrack.src)
                 val existingDoc = if (vttFile.isFile) FilmCaptions.parseVtt(vttFile.readText(Charsets.UTF_8)) else app.pi.film.audio.CaptionDocument(emptyList())
-                vttFile.parentFile?.mkdirs()
-                vttFile.writeText(FilmCaptions.formatVtt(existingDoc.copy(cues = updated)), Charsets.UTF_8)
+                writeAtomic(vttFile, FilmCaptions.formatVtt(existingDoc.copy(cues = updated)))
             }
         }
     }
@@ -799,26 +902,37 @@ object FilmEditorSessionHolder {
                 val dir = File(dirPath)
                 val outDir = File(dir, "exports").apply { mkdirs() }
                 when (format) {
+                    "xmeml", "xml", "premiere", "resolve", "davinci" -> {
+                        val f = File(outDir, "${st.projectName}.xml")
+                        f.writeText(FilmExporters.exportXmeml(doc, st.projectName, 30, File(dirPath)), Charsets.UTF_8)
+                        listOf(f.absolutePath)
+                    }
                     "fcpxml" -> {
                         val f = File(outDir, "${st.projectName}.fcpxml")
-                        f.writeText(FilmExporters.exportFcpxml(doc, st.projectName), Charsets.UTF_8)
+                        f.writeText(FilmExporters.exportFcpxml(doc, st.projectName, 30, File(dirPath)), Charsets.UTF_8)
                         listOf(f.absolutePath)
                     }
                     "otio" -> {
                         val f = File(outDir, "${st.projectName}.otio")
-                        f.writeText(FilmExporters.exportOtio(doc, st.projectName), Charsets.UTF_8)
+                        f.writeText(FilmExporters.exportOtio(doc, st.projectName, 30, File(dirPath)), Charsets.UTF_8)
                         listOf(f.absolutePath)
                     }
                     "jianying" -> {
                         val d = File(outDir, "${st.projectName}_jianying").apply { mkdirs() }
-                        val (c, m) = FilmExporters.exportJianyingDraft(doc, st.projectName)
+                        val (c, m) = FilmExporters.exportJianyingDraft(doc, st.projectName, 30, File(dirPath))
                         val f1 = File(d, "draft_content.json").apply { writeText(c, Charsets.UTF_8) }
+                        val f1Mac = File(d, "draft_info.json").apply { writeText(c, Charsets.UTF_8) }
                         val f2 = File(d, "draft_meta_info.json").apply { writeText(m, Charsets.UTF_8) }
-                        listOf(f1.absolutePath, f2.absolutePath)
+                        listOf(f1.absolutePath, f1Mac.absolutePath, f2.absolutePath)
                     }
                     "srt" -> {
                         val f = File(outDir, "${st.projectName}.srt")
                         f.writeText(FilmExporters.exportSrt(st.cues), Charsets.UTF_8)
+                        listOf(f.absolutePath)
+                    }
+                    "vtt" -> {
+                        val f = File(outDir, "${st.projectName}.vtt")
+                        f.writeText(FilmExporters.exportVtt(st.cues), Charsets.UTF_8)
                         listOf(f.absolutePath)
                     }
                     else -> emptyList()
@@ -928,7 +1042,23 @@ object FilmEditorSessionHolder {
             if (!immediate) delay(120L)
             val st = _state.value
             val dirPath = st.projectDir ?: return@launch
-            val activeClip = st.activeVideoClipAt(filmSec) ?: return@launch
+            val activeClip = st.activeVideoClipAt(filmSec) ?: run {
+                // Still-image clip fallback for scrub preview.
+                val still = st.doc?.tracks?.firstNotNullOfOrNull { tr ->
+                    if (tr.hidden || tr.isCaptionTrack) null else tr.clips.firstOrNull { c ->
+                        c.kind == FilmClipKind.STILL && !c.disabled && filmSec >= c.atSec - 0.02 && filmSec <= c.atSec + st.clipDurationSec(c) + 0.02
+                    }
+                }
+                if (still != null) {
+                    val f = if (still.src.startsWith("/")) File(still.src) else File(dirPath, still.src)
+                    val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                    if (bmp != null) {
+                        _state.update { it.copy(scrubPreviewBitmap = bmp) }
+                        refreshScopeIfNeeded(bmp)
+                    }
+                }
+                return@launch
+            }
 
             val srcOffsetSec = (activeClip.fragment.startSec ?: 0.0) + (filmSec - activeClip.atSec).coerceAtLeast(0.0) * activeClip.speed
             val bucketMs = (srcOffsetSec * 10.0).roundToLong() * 100L
@@ -971,21 +1101,31 @@ object FilmEditorSessionHolder {
     private fun probeMediaDurations(dir: File, doc: FilmDoc): Map<String, Double> {
         val out = LinkedHashMap<String, Double>()
         for (clip in doc.allClips()) {
-            if (clip.kind != FilmClipKind.VIDEO && clip.kind != FilmClipKind.SOUND) continue
             if (out.containsKey(clip.src)) continue
             val file = if (clip.src.startsWith("/")) File(clip.src) else File(dir, clip.src)
             if (!file.isFile) continue
-            val mmr = MediaMetadataRetriever()
-            try {
-                mmr.setDataSource(file.absolutePath)
-                val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                if (durMs != null && durMs > 0L) {
-                    out[clip.src] = durMs / 1000.0
+            when (clip.kind) {
+                FilmClipKind.PAGE -> {
+                    val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+                    Regex("duration\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.let {
+                        if (it > 0.0) out[clip.src] = it
+                    }
                 }
-            } catch (_: Exception) {
-                // ignore unreadable media
-            } finally {
-                runCatching { mmr.release() }
+                FilmClipKind.VIDEO, FilmClipKind.SOUND -> {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(file.absolutePath)
+                        val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        if (durMs != null && durMs > 0L) {
+                            out[clip.src] = durMs / 1000.0
+                        }
+                    } catch (_: Exception) {
+                        // ignore unreadable media
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                }
+                FilmClipKind.STILL -> Unit
             }
         }
         return out

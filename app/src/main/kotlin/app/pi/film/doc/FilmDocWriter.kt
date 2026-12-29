@@ -36,7 +36,8 @@ object FilmDocWriter {
         val tag = clip.kind.tagName
         val attrs = ArrayList<String>()
         if (clip.id.isNotBlank()) attrs.add("id=\"${FilmHtmlTokenizer.encodeAttrValue(clip.id)}\"")
-        attrs.add("src=\"${FilmHtmlTokenizer.encodeAttrValue(clip.srcWithFragment())}\"")
+        val rawSrc = clip.rawSrcAttr?.takeIf { rawSrcMatches(it, clip) }
+        attrs.add("src=\"${FilmHtmlTokenizer.encodeAttrValue(rawSrc ?: clip.srcWithFragment())}\"")
         if (clip.atSec > 1e-6) attrs.add("at=\"${MediaFragment.formatSec(clip.atSec)}\"")
         if (kotlin.math.abs(clip.speed - 1.0) > 1e-6) attrs.add("speed=\"${MediaFragment.formatSec(clip.speed)}\"")
         if (clip.speedCurve.size >= 2) {
@@ -68,6 +69,28 @@ object FilmDocWriter {
         } else {
             "$indent<$tag $joined></$tag>"
         }
+    }
+
+    /** True when [raw] still encodes exactly [clip.src] + [clip.fragment] (so exact frame-cut digits can be kept). */
+    private fun rawSrcMatches(raw: String, clip: FilmClip): Boolean {
+        val hash = raw.indexOf('#')
+        val pathPart = if (hash >= 0) raw.substring(0, hash) else raw
+        if (FilmClip.decodeSrcPath(pathPart) != clip.src) return false
+        if (hash < 0) return !clip.fragment.hasTime() && clip.fragment.track == null
+        val frag = raw.substring(hash + 1)
+        var s: Double? = null
+        var e: Double? = null
+        var tr: Int? = null
+        for (piece in frag.split('&')) {
+            if (piece.startsWith("t=")) {
+                val parts = piece.substring(2).split(',')
+                s = parts.getOrNull(0)?.trim()?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+                e = parts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+            } else if (piece.startsWith("track=")) {
+                tr = piece.substring(6).trim().toIntOrNull()
+            }
+        }
+        return s == clip.fragment.startSec && e == clip.fragment.endSec && tr == clip.fragment.track
     }
 
     fun formatCaptionTrack(track: FilmCaptionTrack, indent: String = "  "): String {
@@ -164,7 +187,13 @@ object FilmDocWriter {
                     ov.translate?.let { (x, y) ->
                         put("t", buildJsonArray { add(JsonPrimitive(round3(x))); add(JsonPrimitive(round3(y))) })
                     }
-                    ov.scale?.let { put("s", round4(it)) }
+                    ov.scale?.let { sx ->
+                        if (ov.scaleY != null) {
+                            put("s", buildJsonArray { add(JsonPrimitive(round4(sx))); add(JsonPrimitive(round4(ov.scaleY))) })
+                        } else {
+                            put("s", round4(sx))
+                        }
+                    }
                     ov.rotateDeg?.let { put("r", round3(it)) }
                     if (ov.style.isNotEmpty()) {
                         put("style", buildJsonObject {
@@ -181,7 +210,11 @@ object FilmDocWriter {
                     ov.volumeKeys?.takeIf { it.isNotEmpty() }?.let { keys ->
                         put("volume", buildJsonArray {
                             for (k in keys) {
-                                add(buildJsonArray { add(JsonPrimitive(round3(k.timeSec))); add(JsonPrimitive(round4(k.gain))) })
+                                add(buildJsonArray {
+                                    add(JsonPrimitive(round3(k.timeSec)))
+                                    add(JsonPrimitive(round4(k.gain)))
+                                    k.ease?.let { add(JsonPrimitive(it)) }
+                                })
                             }
                         })
                     }
@@ -221,13 +254,17 @@ object FilmDocWriter {
     }
 
     private fun insertViewportMeta(html: String, stage: FilmStage): String {
-        val headClose = html.indexOf("</head>", ignoreCase = true)
         val meta = "<meta name=\"viewport\" content=\"width=${stage.width}, height=${stage.height}\">\n"
-        return if (headClose >= 0) {
-            html.substring(0, headClose) + meta + html.substring(headClose)
-        } else {
-            createEmpty(stage.width, stage.height)
+        val headClose = html.indexOf("</head>", ignoreCase = true)
+        if (headClose >= 0) return html.substring(0, headClose) + meta + html.substring(headClose)
+        val headOpen = html.indexOf("<head", ignoreCase = true)
+        if (headOpen >= 0) {
+            val gt = html.indexOf('>', headOpen)
+            if (gt >= 0) return html.substring(0, gt + 1) + "\n" + meta + html.substring(gt + 1)
         }
+        val bodyOpen = html.indexOf("<body", ignoreCase = true)
+        if (bodyOpen >= 0) return html.substring(0, bodyOpen) + meta + html.substring(bodyOpen)
+        return meta + html
     }
 
     private fun replaceSpan(src: String, span: TextSpan, replacement: String): String {

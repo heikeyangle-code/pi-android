@@ -275,7 +275,8 @@ class FilmDirectorCoreTest {
         assertEquals(2, plan.layerGroups[0].layers.size)
         assertEquals(app.pi.film.render.FilmLayerGroupKind.VIDEO_OR_STILL, plan.layerGroups[1].kind)
         assertEquals(app.pi.film.render.FilmLayerGroupKind.PAGE_STACK, plan.layerGroups[2].kind)
-        assertEquals(2, plan.requiredWebViewLayers)
+        // Each live HTML page layer gets its own WebView pass (t1, t2, bg).
+        assertEquals(3, plan.requiredWebViewLayers)
 
         val bareClip = FilmRef.parse("demo/film.html#intro")
         assertNotNull(bareClip)
@@ -401,5 +402,171 @@ class FilmDirectorCoreTest {
         val bare = app.pi.film.color.FilmColorGrade.fromCssStyle("--of-lut: luts/warm.cube")
         assertEquals(listOf("luts/warm.cube"), bare.effectiveLutChain())
     }
-}
 
+    @Test
+    fun singleAddClipOpPersistsToFilmHtml() {
+        val doc = FilmDocParser.parse(sampleFilm)
+        val added = FilmClip(
+            id = "newclip",
+            kind = FilmClipKind.STILL,
+            src = "assets/pic.png",
+            fragment = MediaFragment(0.0, 3.0),
+            atSec = 4.0,
+        )
+        val res = FilmOpEngine.applyBatch(
+            doc = doc,
+            ops = listOf(FilmOp.AddClip(trackIndex = 1, clip = added)),
+            actor = FilmOpActor.USER,
+        )
+        assertTrue(res.ok)
+        assertNotNull(res.doc.findClip("newclip"))
+        assertTrue(res.doc.rawHtml.contains("id=\"newclip\""))
+        assertTrue(res.doc.rawHtml.contains("src=\"assets/pic.png#t=0,3\""))
+    }
+
+    @Test
+    fun clipLevelOverrideMergeKeepsExistingFields() {
+        val doc = FilmDocParser.parse(sampleFilm)
+        val r1 = FilmOpEngine.applyBatch(
+            doc = doc,
+            ops = listOf(FilmOp.SetOverride("open", FilmOverride(fade = 0.5 to 0.25))),
+            actor = FilmOpActor.USER,
+        )
+        assertTrue(r1.ok)
+        val r2 = FilmOpEngine.applyBatch(
+            doc = r1.doc,
+            ops = listOf(FilmOp.SetOverride("open", FilmOverride(audio = app.pi.film.doc.FilmAudioOverride(duck = 10.0)))),
+            actor = FilmOpActor.USER,
+        )
+        assertTrue(r2.ok)
+        val clipOv = r2.doc.findClip("open")!!.second.overrides.first { it.isClipLevel }
+        assertEquals(0.5, clipOv.fade!!.first, 1e-6)
+        assertEquals(0.25, clipOv.fade!!.second, 1e-6)
+        assertEquals(10.0, clipOv.audio!!.duck!!, 1e-6)
+    }
+
+    @Test
+    fun locksAlsoApplyToUserActor() {
+        val doc = FilmDocParser.parse(sampleFilm)
+        val res = FilmOpEngine.applyBatch(
+            doc = doc,
+            ops = listOf(FilmOp.MoveClip("title", 1.0)),
+            actor = FilmOpActor.USER,
+        )
+        assertFalse(res.ok)
+        assertEquals("TRACK_LOCKED", res.error?.code)
+    }
+
+    @Test
+    fun strictParserReportsErrorsForUnknownAndForbiddenAttributes() {
+        val html = """
+            <!doctype html><html><head><meta name="viewport" content="width=100, height=100"></head><body>
+            <section>
+              <video id="v" src="a.mp4" size="100x100"></video>
+            </section>
+            </body></html>
+        """.trimIndent()
+        val doc = FilmDocParser.parse(html)
+        assertTrue(doc.hasErrors)
+        assertTrue(doc.issues.any { it.code == "attribute-not-of-kind" })
+
+        val unknown = """
+            <!doctype html><html><head><meta name="viewport" content="width=100, height=100"></head><body>
+            <section><img id="p" src="a.png" bogus="1"></section>
+            </body></html>
+        """.trimIndent()
+        val doc2 = FilmDocParser.parse(unknown)
+        assertTrue(doc2.issues.any { it.code == "unknown-clip-attr" && it.severity == app.pi.film.doc.FilmIssueSeverity.ERROR })
+    }
+
+    @Test
+    fun treatPlannerMatchesUpstreamCssValues() {
+        val clip = FilmClip(
+            id = "v",
+            kind = FilmClipKind.VIDEO,
+            src = "a.mp4",
+            style = "left:0; --of-stabilize: 50; --of-deflicker: on; --of-denoise: 40; --of-slow-motion: flow; --of-motion-blur: 30",
+        )
+        val spec = app.pi.film.treat.FilmTreatPlanner.parse(clip)
+        assertEquals(50f, spec.stabilizeStrength, 1e-4f)
+        assertEquals(1f, spec.deflickerStrength, 1e-4f)
+        assertEquals(40f, spec.denoiseStrength, 1e-4f)
+        assertEquals("flow", spec.slowMotionMode)
+        assertEquals(30f, spec.motionBlurStrength, 1e-4f)
+
+        val off = app.pi.film.treat.FilmTreatPlanner.parse(
+            FilmClip(id = "v2", kind = FilmClipKind.VIDEO, src = "b.mp4", style = "left:0"),
+        )
+        assertEquals(0f, off.stabilizeStrength, 1e-4f)
+        assertEquals(0f, off.deflickerStrength, 1e-4f)
+        assertEquals(null, off.slowMotionMode)
+    }
+
+    @Test
+    fun pagePictureRectCentersOwnSizeAndFitsIntoBox() {
+        val page = FilmClip(id = "p", kind = FilmClipKind.PAGE, src = "scenes/p.html", size = app.pi.film.doc.FilmSize(480, 320))
+        val centered = FilmCompiler.parseClipPlacement(page, 1920, 1080)
+        // 480x320 centered in 1920x1080 (film-doc.mjs pictureRect)
+        assertEquals((1920 - 480) / 1920f, centered.x, 1e-4f)
+        assertEquals((1080 - 320) / 1080f, centered.y, 1e-4f)
+        assertEquals(480 / 1920f, centered.width, 1e-4f)
+        assertEquals(320 / 1080f, centered.height, 1e-4f)
+
+        val boxed = page.copy(style = "left: 0; top: 0; width: 960px; height: 540px")
+        val fit = FilmCompiler.parseClipPlacement(boxed, 1920, 1080)
+        // fitted whole inside 960x540 -> 810x540 centered in the box
+        assertEquals(810 / 1920f, fit.width, 1e-4f)
+        assertEquals(540 / 1080f, fit.height, 1e-4f)
+        assertEquals(75 / 1920f, fit.x, 1e-4f)
+    }
+
+    @Test
+    fun xmemlExportContainsPremiereResolveSequence() {
+        val doc = FilmDocParser.parse(sampleFilm)
+        val xml = FilmExporters.exportXmeml(doc, "Demo", 30, null)
+        assertTrue(xml.contains("<xmeml version=\"4\">"))
+        assertTrue(xml.contains("<clipitem"))
+        assertTrue(xml.contains("<pathurl>"))
+        assertTrue(xml.contains("<audio>"))
+    }
+
+    @Test
+    fun clipKeyframesAndCssFilterParseMatchUpstream() {
+        val head = "@keyframes push { from { scale: 1 } to { scale: 1.2 } }"
+        val kfs = app.pi.film.render.FilmKeyframesParser.parseAll(head)
+        assertEquals(setOf("push"), kfs.keys)
+        val clip = FilmClip(
+            id = "v", kind = FilmClipKind.VIDEO, src = "a.mp4", atSec = 2.0,
+            style = "animation: push 4s linear both; filter: brightness(1.2) contrast(90%) grayscale(50%) hue-rotate(30deg)",
+        )
+        val anim = app.pi.film.render.FilmKeyframesParser.parseAnimation(clip.style)
+        assertNotNull(anim)
+        assertEquals("push", anim!!.name)
+        assertEquals(4f, anim.durationSec, 1e-4f)
+        val start = app.pi.film.render.FilmKeyframesParser.stateForClip(clip, kfs, 2.0, 1920f, 1080f)
+        assertEquals(1f, start.scaleX, 1e-4f)
+        val mid = app.pi.film.render.FilmKeyframesParser.stateForClip(clip, kfs, 4.0, 1920f, 1080f)
+        assertEquals(1.1f, mid.scaleX, 1e-3f)
+        val end = app.pi.film.render.FilmKeyframesParser.stateForClip(clip, kfs, 6.0, 1920f, 1080f)
+        assertEquals(1.2f, end.scaleX, 1e-3f)
+
+        val f = app.pi.film.treat.FilmCssFilterParser.parse(clip.style)
+        assertEquals(1.2f, f.brightness, 1e-4f)
+        assertEquals(0.9f, f.contrast, 1e-4f)
+        assertEquals(0.5f, f.grayscale, 1e-4f)
+        assertEquals(30f, f.hueRotateDeg, 1e-4f)
+
+        val finish = app.pi.film.treat.FilmTreatPlanner.parse(
+            FilmClip(
+                id = "v2", kind = FilmClipKind.VIDEO, src = "b.mp4",
+                style = "left:0; --of-sharpen: 0.5; --of-clarity: -0.3; --of-grain: 0.4; --of-vignette: 0.2; --of-flip: x",
+            ),
+        )
+        assertEquals(0.5f, finish.sharpen, 1e-4f)
+        assertEquals(-0.3f, finish.clarity, 1e-4f)
+        assertEquals(0.4f, finish.grain, 1e-4f)
+        assertEquals(0.2f, finish.vignette, 1e-4f)
+        assertTrue(finish.flipX)
+        assertFalse(finish.flipY)
+    }
+}

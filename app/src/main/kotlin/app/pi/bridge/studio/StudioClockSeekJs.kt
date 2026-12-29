@@ -162,16 +162,84 @@ internal object StudioClockSeekJs {
     } catch(e){}
     try {
       if (window.film && typeof window.film.frame === 'function') {
-        if (window.film.frameReadsOverrides && typeof window.__piApplyFilmOverrides === 'function') {
-          try { window.__piApplyFilmOverrides(sec); } catch(_){}
-        }
+        var __piFilmSec = sec;
+        try {
+          if (window.__piFilmInMs != null && window.__piFilmSpeed != null) {
+            var __piLocalMs = ms - Number(window.__piFilmInMs);
+            __piFilmSec = (Number(window.__piFilmInMs) + __piLocalMs * Number(window.__piFilmSpeed)) / 1000.0;
+          }
+          var __piPageDur = Number(window.film.duration);
+          if (__piPageDur > 0) {
+            if (window.__piFilmLoop) {
+              __piFilmSec = ((__piFilmSec % __piPageDur) + __piPageDur) % __piPageDur;
+            } else if (__piFilmSec > __piPageDur) {
+              // SPEC 1: hold the page's last frame when the clip runs past the page's duration.
+              __piFilmSec = __piPageDur;
+            }
+          }
+          if (__piFilmSec < 0) __piFilmSec = 0;
+        } catch(_){}
         var __piFilmHow = { sample: 0, samples: 1, preview: Boolean(window.__piFilmPreviewMode) };
-        var __piFilmRes = window.film.frame(sec, __piFilmHow);
-        if (__piFilmRes && typeof __piFilmRes.then === 'function') {
-          pendingPromises.push(__piBounded(__piFilmRes, 8000));
-        }
-        if (typeof window.__piApplyFilmOverrides === 'function') {
-          try { window.__piApplyFilmOverrides(sec); } catch(_){}
+        var __piFilmFramePromise = function() {
+          try {
+            if (window.film.frameReadsOverrides && typeof window.__piApplyFilmOverrides === 'function') {
+              try { window.__piApplyFilmOverrides(__piFilmSec, window.__piFilmKeyframes || null); } catch(_){}
+            }
+            var __piFilmRes = window.film.frame(__piFilmSec, __piFilmHow);
+            if (__piFilmRes && typeof __piFilmRes.then === 'function') {
+              return __piBounded(__piFilmRes, 30000).then(function() {
+                try { if (typeof window.__piApplyFilmOverrides === 'function') window.__piApplyFilmOverrides(__piFilmSec, window.__piFilmKeyframes || null); } catch(_){}
+                try { if (window.filmHost && typeof window.filmHost.settle === 'function') window.filmHost.settle(__piFilmSec); } catch(_){}
+                try { var __piVw = window.__piWaitFilmVideos ? window.__piWaitFilmVideos(1000) : null; if (__piVw) return __piVw; } catch(_){}
+              });
+            }
+            try { if (typeof window.__piApplyFilmOverrides === 'function') window.__piApplyFilmOverrides(__piFilmSec, window.__piFilmKeyframes || null); } catch(_){}
+            try { if (window.filmHost && typeof window.filmHost.settle === 'function') window.filmHost.settle(__piFilmSec); } catch(_){}
+            try { var __piVw0 = window.__piWaitFilmVideos ? window.__piWaitFilmVideos(1000) : null; if (__piVw0) return __piBounded(__piVw0, 2000); } catch(_){}
+          } catch(_){}
+          return null;
+        };
+        var __piStartFrame = function() {
+          try {
+            if (window.filmHost && typeof window.filmHost.time === 'function') window.filmHost.time(__piFilmSec, 0);
+          } catch(_){}
+          var __piFp = __piFilmFramePromise();
+          if (__piFp) pendingPromises.push(__piFp);
+        };
+        var __piReadyP = null;
+        try {
+          if (!window.__piFilmReadyStarted) {
+            window.__piFilmReadyStarted = true;
+            var __piReadyVal = window.film.ready;
+            if (typeof __piReadyVal === 'function') __piReadyVal = __piReadyVal();
+            window.__piFilmReadyPromise = Promise.resolve(__piReadyVal).catch(function(){});
+          }
+          if (!window.__piFilmReadyDone) __piReadyP = window.__piFilmReadyPromise;
+        } catch(_) { window.__piFilmReadyDone = true; }
+        if (__piReadyP) {
+          pendingPromises.push(__piBounded(Promise.resolve(__piReadyP).then(function() {
+            window.__piFilmReadyDone = true;
+            var __piFp2 = [];
+            try { if (window.filmHost && typeof window.filmHost.time === 'function') window.filmHost.time(__piFilmSec, 0); } catch(_){}
+            try {
+              if (window.film.frameReadsOverrides && typeof window.__piApplyFilmOverrides === 'function') {
+                try { window.__piApplyFilmOverrides(__piFilmSec, window.__piFilmKeyframes || null); } catch(_){}
+              }
+              var __piFilmRes2 = window.film.frame(__piFilmSec, __piFilmHow);
+              if (__piFilmRes2 && typeof __piFilmRes2.then === 'function') {
+                __piFp2.push(__piBounded(Promise.resolve(__piFilmRes2).then(function() {
+                  try { if (typeof window.__piApplyFilmOverrides === 'function') window.__piApplyFilmOverrides(__piFilmSec, window.__piFilmKeyframes || null); } catch(_){}
+                  try { if (window.filmHost && typeof window.filmHost.settle === 'function') window.filmHost.settle(__piFilmSec); } catch(_){}
+                }), 30000));
+              } else {
+                try { if (typeof window.__piApplyFilmOverrides === 'function') window.__piApplyFilmOverrides(__piFilmSec, window.__piFilmKeyframes || null); } catch(_){}
+                try { if (window.filmHost && typeof window.filmHost.settle === 'function') window.filmHost.settle(__piFilmSec); } catch(_){}
+              }
+            } catch(_){}
+            return __piFp2.length ? Promise.all(__piFp2.map(function(p){ return Promise.resolve(p).catch(function(){}); })) : null;
+          }), 30000));
+        } else {
+          __piStartFrame();
         }
       }
     } catch(e){}

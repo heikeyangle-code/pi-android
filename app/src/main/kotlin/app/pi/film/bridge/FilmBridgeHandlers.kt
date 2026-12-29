@@ -71,7 +71,8 @@ object FilmBridgeHandlers {
         val markers = FilmSidecarStore.loadMarkers(dir)
         val ai = FilmSidecarStore.loadAiState(dir)
         val fps = params.optInt("fps", 30).coerceIn(1, 120)
-        val plan = FilmCompiler.compile(doc, fps = fps)
+        val durations = probeMediaDurations(dir, doc)
+        val plan = FilmCompiler.compile(doc, fps = fps, mediaDurationsSec = durations)
         val tracksArr = JSONArray()
         for (t in doc.tracks) {
             val clipsArr = JSONArray()
@@ -173,15 +174,17 @@ object FilmBridgeHandlers {
         val diff = FilmDiff.diff(doc, res.doc)
         if (!dryRun) {
             val history = FilmHistoryStore(dir)
-            // Snapshot before mutation for one-click whole-turn undo.
+            // Snapshot before mutation for one-click whole-turn undo (including sidecars).
             history.record(
                 filmHtml = doc.rawHtml,
                 actor = actor.name.lowercase(),
                 label = "Before: $label",
                 affectedClipIds = res.affectedClipIds,
                 summary = diff.changes.joinToString("; ") { it.summary }.take(240),
+                markersJson = FilmSidecarStore.encodeMarkers(markers),
+                aiJson = FilmSidecarStore.encodeAiState(ai),
             )
-            filmFile.writeText(res.doc.rawHtml, Charsets.UTF_8)
+            writeAtomic(filmFile, res.doc.rawHtml)
             FilmSidecarStore.saveMarkers(dir, res.markers)
             FilmSidecarStore.saveAiState(dir, res.aiState)
             runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
@@ -206,6 +209,7 @@ object FilmBridgeHandlers {
                 }
                 val restored = store.restore(entryId)
                     ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "未找到历史快照：$entryId"))
+                runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
                 JSONObject()
                     .put("ok", true)
                     .put("restoredEntryId", entryId)
@@ -242,7 +246,7 @@ object FilmBridgeHandlers {
                     t = t,
                     clip = params.optString("clip", "").ifBlank { null },
                     name = params.optString("name", "").ifBlank { null },
-                    color = params.optString("color", "#F59E0B").ifBlank { "#F59E0B" },
+                    color = normalizeMarkerColor(params.optString("color", "orange")),
                 )
                 val next = (existing.filterNot { it.id == id } + marker).sortedBy { it.t }
                 FilmSidecarStore.saveMarkers(dir, next)
@@ -270,6 +274,250 @@ object FilmBridgeHandlers {
         }
     }
 
+    fun look(context: Context, params: JSONObject): JSONObject = synchronized(lock) {
+        val dir = resolveProjectDir(context, params)
+        val doc = loadFilmDoc(dir)
+        val durations = probeMediaDurations(dir, doc)
+        val fps = params.optInt("fps", 30).coerceIn(1, 120)
+        val plan = FilmCompiler.compile(doc, fps = fps, mediaDurationsSec = durations)
+        val totalDur = plan.totalDurationSec.coerceAtLeast(0.5)
+        val times = ArrayList<Double>()
+        val timesArr = params.optJSONArray("timesSec")
+        if (timesArr != null) {
+            for (i in 0 until timesArr.length()) {
+                val v = timesArr.optDouble(i, Double.NaN)
+                if (v.isFinite()) times.add(v.coerceIn(0.0, totalDur))
+            }
+        } else if (params.has("t")) {
+            times.add(params.optDouble("t", 0.0).coerceIn(0.0, totalDur))
+        }
+        if (times.isEmpty()) {
+            // Contact sheet of the whole film: 12 evenly spaced moments.
+            val n = params.optInt("count", 12).coerceIn(1, 24)
+            for (i in 0 until n) times.add(if (n == 1) 0.0 else totalDur * (i + 0.5) / n)
+        }
+        val maxW = params.optInt("width", plan.width).coerceIn(128, 1920)
+        val frameW = maxW
+        val frameH = ((maxW.toDouble() * plan.height / plan.width.coerceAtLeast(1)).roundToInt()).coerceIn(64, 1920)
+        val outDir = File(dir, "looks").apply { mkdirs() }
+        val stamp = System.currentTimeMillis()
+        val framesArr = JSONArray()
+        val rendered = ArrayList<Pair<Double, android.graphics.Bitmap>>()
+        for ((idx, t) in times.withIndex()) {
+            val bmp = runCatching {
+                app.pi.film.render.FilmStillCompositor.renderFrame(
+                    context = context,
+                    plan = plan,
+                    projectDir = dir,
+                    timeSec = t,
+                    outWidth = frameW,
+                    outHeight = frameH,
+                )
+            }.getOrNull() ?: continue
+            val f = File(outDir, "look_${stamp}_${idx}.png")
+            runCatching {
+                java.io.FileOutputStream(f).use { out ->
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                }
+            }
+            framesArr.put(JSONObject().apply {
+                put("t", t)
+                put("path", MediaPathResolver.toGuestPath(context, f))
+                put("hostPath", f.absolutePath)
+            })
+            rendered.add(t to bmp)
+        }
+        var sheetFile: File? = null
+        if (rendered.size > 1) {
+            val cols = 3
+            val rows = (rendered.size + cols - 1) / cols
+            val tileW = 480
+            val tileH = ((tileW.toDouble() * frameH / frameW.coerceAtLeast(1)).roundToInt()).coerceAtLeast(64)
+            val labelH = 26
+            val sheet = android.graphics.Bitmap.createBitmap(tileW * cols, (tileH + labelH) * rows, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(sheet)
+            canvas.drawColor(android.graphics.Color.rgb(10, 11, 14))
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = 18f
+                isFakeBoldText = true
+            }
+            for ((idx, pair) in rendered.withIndex()) {
+                val col = idx % cols
+                val row = idx / cols
+                val left = col * tileW
+                val top = row * (tileH + labelH)
+                val scaled = android.graphics.Bitmap.createScaledBitmap(pair.second, tileW, tileH, true)
+                canvas.drawBitmap(scaled, left.toFloat(), (top + labelH).toFloat(), null)
+                canvas.drawText(app.pi.film.audio.FilmCaptions.formatTimecode(pair.first), left + 8f, top + 20f, paint)
+                if (scaled !== pair.second) scaled.recycle()
+                pair.second.recycle()
+            }
+            sheetFile = File(outDir, "look_sheet_${stamp}.png")
+            runCatching {
+                java.io.FileOutputStream(sheetFile).use { out ->
+                    sheet.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                }
+            }
+            sheet.recycle()
+        } else {
+            rendered.forEach { runCatching { it.second.recycle() } }
+        }
+        val issuesArr = JSONArray()
+        for (iss in doc.issues) {
+            issuesArr.put(JSONObject().apply {
+                put("severity", iss.severity.name.lowercase())
+                put("code", iss.code)
+                put("message", iss.message)
+                iss.line?.let { put("line", it) }
+            })
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("projectDir", dir.absolutePath)
+            .put("rev", doc.contentRev())
+            .put("durationSec", totalDur)
+            .put("stage", JSONObject().put("width", plan.width).put("height", plan.height))
+            .put("executionTier", plan.tier.id)
+            .put("frames", framesArr)
+            .apply {
+                sheetFile?.let { put("sheet", MediaPathResolver.toGuestPath(context, it)) }
+            }
+            .put("warnings", JSONArray(plan.warnings))
+            .put("issues", issuesArr)
+    }
+
+    fun probe(context: Context, params: JSONObject): JSONObject = synchronized(lock) {
+        val dir = resolveProjectDir(context, params)
+        val doc = loadFilmDoc(dir)
+        val fps = params.optInt("fps", 30).coerceIn(1, 120)
+        val durations = probeMediaDurations(dir, doc)
+        val plan = FilmCompiler.compile(doc, fps = fps, mediaDurationsSec = durations)
+        val clipsArr = JSONArray()
+        val seen = HashSet<String>()
+        val withAudio = params.optBoolean("audio", true)
+        for (clip in doc.allClips()) {
+            val key = "${clip.src}|${clip.fragment.startSec}|${clip.fragment.endSec}"
+            if (!seen.add(key)) continue
+            val file = if (clip.src.startsWith("/")) File(clip.src) else File(dir, clip.src)
+            val obj = JSONObject().apply {
+                put("id", clip.id)
+                put("kind", clip.kind.name.lowercase())
+                put("src", clip.src)
+                put("exists", file.isFile)
+                put("durationSec", durations[clip.src] ?: JSONObject.NULL)
+                clip.fragment.startSec?.let { put("inSec", it) }
+                clip.fragment.endSec?.let { put("outSec", it) }
+                put("speed", clip.speed)
+                put("reverse", clip.reverse)
+                put("volume", clip.volume)
+                put("muted", clip.muted)
+                put("disabled", clip.disabled)
+                put("overridesCount", clip.overrides.size)
+                put("locked", clip.overrides.any { it.isClipLevel && it.lock == true })
+                clip.soundRole?.let { put("soundRole", it) }
+            }
+            if (file.isFile && clip.kind != app.pi.film.doc.FilmClipKind.PAGE) {
+                val mmr = android.media.MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(file.absolutePath)
+                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_WIDTH)?.toIntOrNull()?.let { put("width", it) }
+                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HEIGHT)?.toIntOrNull()?.let { put("height", it) }
+                    val hasAudio = !mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO).isNullOrBlank()
+                    put("hasAudio", hasAudio)
+                    val hasVideo = !mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO).isNullOrBlank()
+                    put("hasVideo", hasVideo)
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { mmr.release() }
+                }
+            }
+            if (withAudio && file.isFile && clip.kind != app.pi.film.doc.FilmClipKind.PAGE && clip.kind != app.pi.film.doc.FilmClipKind.STILL) {
+                runCatching {
+                    val startMs = ((clip.fragment.startSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                    val endMs = clip.fragment.endSec?.let { (it * 1000.0).toLong() } ?: -1L
+                    val rep = app.pi.bridge.media.MediaAnalyzerEngine.analyzeAudio(
+                        context = context,
+                        source = file.absolutePath,
+                        startMs = startMs,
+                        endMs = endMs,
+                        computeBeats = false,
+                    )
+                    obj.put("loudness", JSONObject().apply {
+                        put("integratedLufs", rep.integratedLufs)
+                        put("truePeakDbtp", rep.truePeakDbtp)
+                        put("loudnessRangeLu", rep.loudnessRangeLu)
+                        put("durationMs", rep.durationMs)
+                        put("speechRanges", JSONArray().apply {
+                            for (r in rep.speechRanges.take(64)) {
+                                put(JSONArray().put(r.startMs).put(r.endMs))
+                            }
+                        })
+                        put("silenceRanges", JSONArray().apply {
+                            for (r in rep.silenceRanges.take(64)) {
+                                put(JSONArray().put(r.startMs).put(r.endMs))
+                            }
+                        })
+                    })
+                }
+            }
+            clipsArr.put(obj)
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("projectDir", dir.absolutePath)
+            .put("rev", doc.contentRev())
+            .put("stage", JSONObject().put("width", plan.width).put("height", plan.height))
+            .put("fps", fps)
+            .put("durationSec", plan.totalDurationSec)
+            .put("executionTier", plan.tier.id)
+            .put("requiredWebViewLayers", plan.requiredWebViewLayers)
+            .put("clips", clipsArr)
+            .put("warnings", JSONArray(plan.warnings))
+    }
+
+    fun diff(context: Context, params: JSONObject): JSONObject = synchronized(lock) {
+        val dir = resolveProjectDir(context, params)
+        val current = loadFilmDoc(dir)
+        val baseDoc: FilmDoc = when {
+            params.has("entryId") -> {
+                val entryId = params.optString("entryId", "")
+                val html = FilmHistoryStore(dir).readSnapshotHtml(entryId)
+                    ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "未找到历史快照：$entryId"))
+                FilmDocParser.parse(html)
+            }
+            params.optString("baseHtml", "").isNotBlank() -> FilmDocParser.parse(params.optString("baseHtml"))
+            else -> current
+        }
+        val diff = FilmDiff.diff(baseDoc, current)
+        val changes = JSONArray()
+        for (c in diff.changes) {
+            changes.put(JSONObject().apply {
+                put("type", c.javaClass.simpleName)
+                put("summary", c.summary)
+                when (c) {
+                    is app.pi.film.doc.FilmChange.ClipAdded -> put("clipId", c.clipId)
+                    is app.pi.film.doc.FilmChange.ClipRemoved -> put("clipId", c.clipId)
+                    is app.pi.film.doc.FilmChange.ClipModified -> {
+                        put("clipId", c.clipId)
+                        put("fields", JSONArray(c.fields))
+                    }
+                    else -> Unit
+                }
+            })
+        }
+        val ranges = JSONArray()
+        for ((a, b) in diff.affectedTimeRangesSec) ranges.put(JSONArray().put(a).put(b))
+        return JSONObject()
+            .put("ok", true)
+            .put("rev", current.contentRev())
+            .put("baseRev", baseDoc.contentRev())
+            .put("empty", diff.isEmpty)
+            .put("changes", changes)
+            .put("affectedClipIds", JSONArray(diff.affectedClipIds.toList()))
+            .put("affectedTimeRangesSec", ranges)
+    }
+
     fun render(context: Context, params: JSONObject): JSONObject {
         val dir = resolveProjectDir(context, params)
         val doc = loadFilmDoc(dir)
@@ -290,7 +538,8 @@ object FilmBridgeHandlers {
         } else {
             android.graphics.Color.BLACK
         }
-        val plan = FilmCompiler.compile(doc, fps = fps)
+        val durations = probeMediaDurations(dir, doc)
+        val plan = FilmCompiler.compile(doc, fps = fps, mediaDurationsSec = durations)
         val useMultiLayer = plan.requiresMultiLayerPipeline()
         if (useMultiLayer) {
             return PiStudioEngine.startFilmMultiLayerRender(
@@ -338,22 +587,29 @@ object FilmBridgeHandlers {
         val written = JSONArray()
 
         when (format) {
+            "xmeml", "xml", "premiere", "resolve", "davinci" -> {
+                val outFile = File(outDir, "$projectName.xml")
+                outFile.writeText(FilmExporters.exportXmeml(doc, projectName, fps, dir), Charsets.UTF_8)
+                written.put(outFile.absolutePath)
+            }
             "fcpxml" -> {
                 val outFile = File(outDir, "$projectName.fcpxml")
-                outFile.writeText(FilmExporters.exportFcpxml(doc, projectName, fps), Charsets.UTF_8)
+                outFile.writeText(FilmExporters.exportFcpxml(doc, projectName, fps, dir), Charsets.UTF_8)
                 written.put(outFile.absolutePath)
             }
             "otio" -> {
                 val outFile = File(outDir, "$projectName.otio")
-                outFile.writeText(FilmExporters.exportOtio(doc, projectName, fps), Charsets.UTF_8)
+                outFile.writeText(FilmExporters.exportOtio(doc, projectName, fps, dir), Charsets.UTF_8)
                 written.put(outFile.absolutePath)
             }
             "jianying", "capcut" -> {
                 val draftDir = File(outDir, "${projectName}_jianying").apply { mkdirs() }
-                val (content, meta) = FilmExporters.exportJianyingDraft(doc, projectName, fps)
+                val (content, meta) = FilmExporters.exportJianyingDraft(doc, projectName, fps, dir)
                 val f1 = File(draftDir, "draft_content.json").apply { writeText(content, Charsets.UTF_8) }
+                val f1Mac = File(draftDir, "draft_info.json").apply { writeText(content, Charsets.UTF_8) }
                 val f2 = File(draftDir, "draft_meta_info.json").apply { writeText(meta, Charsets.UTF_8) }
                 written.put(f1.absolutePath)
+                written.put(f1Mac.absolutePath)
                 written.put(f2.absolutePath)
             }
             "srt", "vtt" -> {
@@ -363,7 +619,7 @@ object FilmBridgeHandlers {
                 outFile.writeText(body, Charsets.UTF_8)
                 written.put(outFile.absolutePath)
             }
-            else -> throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "不支持的导出格式：$format（支持 fcpxml / otio / jianying / srt / vtt）"))
+            else -> throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "不支持的导出格式：$format（支持 xmeml / fcpxml / otio / jianying / srt / vtt）"))
         }
         return JSONObject()
             .put("ok", true)
@@ -415,10 +671,18 @@ object FilmBridgeHandlers {
                 )
             }
             if (appliedOps.isNotEmpty()) {
-                val res = FilmOpEngine.applyBatch(doc, appliedOps, actor = FilmOpActor.AGENT)
+                val res = FilmOpEngine.applyBatch(doc, appliedOps, actor = FilmOpActor.AGENT, markers = FilmSidecarStore.loadMarkers(dir), aiState = FilmSidecarStore.loadAiState(dir))
                 if (res.ok) {
-                    FilmHistoryStore(dir).record(doc.rawHtml, actor = "agent", label = "Before auto-mix ($targetLufs LUFS)")
-                    File(dir, FilmProtocol.FILM_FILE).writeText(res.doc.rawHtml, Charsets.UTF_8)
+                    FilmHistoryStore(dir).record(
+                        doc.rawHtml,
+                        actor = "agent",
+                        label = "Before auto-mix ($targetLufs LUFS)",
+                        markersJson = FilmSidecarStore.encodeMarkers(FilmSidecarStore.loadMarkers(dir)),
+                        aiJson = FilmSidecarStore.encodeAiState(FilmSidecarStore.loadAiState(dir)),
+                    )
+                    writeAtomic(File(dir, FilmProtocol.FILM_FILE), res.doc.rawHtml)
+                    FilmSidecarStore.saveMarkers(dir, res.markers)
+                    FilmSidecarStore.saveAiState(dir, res.aiState)
                     runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
                 }
             }
@@ -456,6 +720,39 @@ object FilmBridgeHandlers {
             val obj = arr.optJSONObject(i) ?: continue
             val type = obj.optString("op", obj.optString("type", "")).lowercase()
             when (type) {
+                "remove_track" -> ops.add(FilmOp.RemoveTrack(obj.optInt("trackIndex", 0)))
+                "reorder_tracks" -> ops.add(FilmOp.ReorderTracks(obj.optInt("fromIndex", 0), obj.optInt("toIndex", 0)))
+                "clear_override" -> ops.add(FilmOp.ClearOverride(
+                    clipId = obj.optString("clipId"),
+                    atSelector = obj.optString("at", "").ifBlank { null },
+                    n = if (obj.has("n")) obj.optInt("n") else null,
+                ))
+                "set_caption_track" -> {
+                    val src = obj.optString("src", "").ifBlank {
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "set_caption_track 缺少 src。"))
+                    }
+                    ops.add(FilmOp.SetCaptionTrack(
+                        trackIndex = if (obj.has("trackIndex")) obj.optInt("trackIndex") else null,
+                        captionTrack = app.pi.film.doc.FilmCaptionTrack(
+                            src = src,
+                            kind = obj.optString("kind", "captions"),
+                            srclang = obj.optString("srclang", "").ifBlank { null },
+                            label = obj.optString("label", "").ifBlank { null },
+                        ),
+                    ))
+                }
+                "set_marker" -> ops.add(FilmOp.SetMarker(FilmMarker(
+                    id = obj.optString("id", "m_${UUID.randomUUID().toString().take(8)}"),
+                    t = obj.optDouble("t", 0.0).coerceAtLeast(0.0),
+                    clip = obj.optString("clip", "").ifBlank { null },
+                    name = obj.optString("name", "").ifBlank { null },
+                    color = normalizeMarkerColor(obj.optString("color", "orange")),
+                )))
+                "remove_marker" -> ops.add(FilmOp.RemoveMarker(obj.optString("id")))
+                "clear_human_lock" -> ops.add(FilmOp.ClearHumanLock(
+                    clipId = obj.optString("clipId"),
+                    property = obj.optString("property", "").ifBlank { null },
+                ))
                 "add_track" -> ops.add(FilmOp.AddTrack(
                     index = if (obj.has("index")) obj.optInt("index") else null,
                     id = obj.optString("id", "").ifBlank { null },
@@ -479,6 +776,12 @@ object FilmBridgeHandlers {
                     val src = obj.optString("src", "").ifBlank {
                         throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "add_clip 缺少 src。"))
                     }
+                    val curve = obj.optJSONArray("speedCurve")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i ->
+                            val p = arr.optJSONArray(i) ?: return@mapNotNull null
+                            if (p.length() < 2) null else app.pi.film.doc.SpeedPoint(p.optDouble(0), p.optDouble(1))
+                        }
+                    }.orEmpty()
                     val clip = FilmClip(
                         id = obj.optString("id", "clip_${UUID.randomUUID().toString().take(6)}"),
                         kind = kind,
@@ -486,11 +789,21 @@ object FilmBridgeHandlers {
                         fragment = MediaFragment(
                             startSec = if (obj.has("inSec")) obj.optDouble("inSec") else null,
                             endSec = if (obj.has("outSec")) obj.optDouble("outSec") else null,
+                            track = if (obj.has("track")) obj.optInt("track") else null,
                         ),
                         atSec = obj.optDouble("atSec", 0.0),
                         speed = obj.optDouble("speed", 1.0),
+                        speedCurve = curve,
+                        reverse = obj.optBoolean("reverse", false),
                         volume = obj.optDouble("volume", 1.0),
+                        muted = obj.optBoolean("muted", false),
+                        disabled = obj.optBoolean("disabled", false),
                         style = obj.optString("style", "").ifBlank { null },
+                        attrs = obj.optJSONObject("attrs")?.let { a ->
+                            LinkedHashMap<String, String>().apply {
+                                a.keys().forEach { k -> put(k, a.optString(k)) }
+                            }
+                        }.orEmpty(),
                     )
                     ops.add(FilmOp.AddClip(trackIndex = obj.optInt("trackIndex", 0), clip = clip))
                 }
@@ -513,11 +826,18 @@ object FilmBridgeHandlers {
                 "update_clip_attrs" -> ops.add(FilmOp.UpdateClipAttrs(
                     clipId = obj.optString("clipId"),
                     speed = if (obj.has("speed")) obj.optDouble("speed") else null,
+                    speedCurve = obj.optJSONArray("speedCurve")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i ->
+                            val p = arr.optJSONArray(i) ?: return@mapNotNull null
+                            if (p.length() < 2) null else app.pi.film.doc.SpeedPoint(p.optDouble(0), p.optDouble(1))
+                        }
+                    },
                     reverse = if (obj.has("reverse")) obj.optBoolean("reverse") else null,
                     volume = if (obj.has("volume")) obj.optDouble("volume") else null,
                     muted = if (obj.has("muted")) obj.optBoolean("muted") else null,
                     disabled = if (obj.has("disabled")) obj.optBoolean("disabled") else null,
-                    style = obj.optString("style", "").ifBlank { null },
+                    style = if (obj.has("style")) obj.optString("style", "").ifBlank { null } else null,
+                    className = if (obj.has("className")) obj.optString("className", "").ifBlank { null } else null,
                     soundRole = obj.optString("soundRole", "").ifBlank { null },
                 ))
                 "set_override" -> {
@@ -525,13 +845,56 @@ object FilmBridgeHandlers {
                     obj.optJSONObject("style")?.let { sObj ->
                         sObj.keys().forEach { k -> styleMap[k] = sObj.optString(k) }
                     }
+                    val tArr = obj.optJSONArray("t")
+                    val sArr = obj.optJSONArray("s")
+                    val fadeArr = obj.optJSONArray("fade")
+                    val volArr = obj.optJSONArray("volume")
+                    val audioObj = obj.optJSONObject("audio")
                     val ov = FilmOverride(
                         at = obj.optString("at", "").ifBlank { null },
+                        n = if (obj.has("n")) obj.optInt("n") else null,
                         text = if (obj.has("text")) obj.optString("text") else null,
-                        scale = if (obj.has("s")) obj.optDouble("s") else null,
+                        translate = if (tArr != null && tArr.length() == 2) tArr.optDouble(0) to tArr.optDouble(1) else null,
+                        scale = when {
+                            sArr != null && sArr.length() == 2 -> sArr.optDouble(0)
+                            obj.has("s") -> obj.optDouble("s")
+                            else -> null
+                        },
+                        scaleY = if (sArr != null && sArr.length() == 2) sArr.optDouble(1) else null,
                         rotateDeg = if (obj.has("r")) obj.optDouble("r") else null,
                         lock = if (obj.has("lock")) obj.optBoolean("lock") else null,
                         style = styleMap,
+                        runsJson = obj.optJSONArray("runs")?.toString(),
+                        splitJson = obj.optJSONObject("split")?.toString(),
+                        fade = if (fadeArr != null && fadeArr.length() == 2) fadeArr.optDouble(0) to fadeArr.optDouble(1) else null,
+                        volumeKeys = volArr?.let { arr ->
+                            (0 until arr.length()).mapNotNull { i ->
+                                val kv = arr.optJSONArray(i) ?: return@mapNotNull null
+                                if (kv.length() < 2) null else app.pi.film.doc.FilmVolumeKey(
+                                    kv.optDouble(0), kv.optDouble(1),
+                                    if (kv.length() >= 3) kv.optString(2, "").ifBlank { null } else null,
+                                )
+                            }
+                        },
+                        audio = audioObj?.let { a ->
+                            app.pi.film.doc.FilmAudioOverride(
+                                channels = a.optString("channels", "").ifBlank { null },
+                                denoise = if (a.has("denoise")) a.optDouble("denoise") else null,
+                                dereverb = if (a.has("dereverb")) a.optDouble("dereverb") else null,
+                                enhance = if (a.has("enhance")) a.optDouble("enhance") else null,
+                                voice = a.optString("voice", "").ifBlank { null },
+                                pitch = if (a.has("pitch")) a.optDouble("pitch") else null,
+                                formant = if (a.has("formant")) a.optDouble("formant") else null,
+                                eq = a.optJSONArray("eq")?.let { e -> (0 until e.length()).map { e.optDouble(it) } },
+                                place = a.optString("place", "").ifBlank { null },
+                                wet = if (a.has("wet")) a.optDouble("wet") else null,
+                                balance = if (a.has("balance")) a.optDouble("balance") else null,
+                                preservesPitch = if (a.has("preservesPitch")) a.optBoolean("preservesPitch") else null,
+                                duck = if (a.has("duck")) a.optDouble("duck") else null,
+                            )
+                        },
+                        voiceCleanJson = if (obj.has("voiceClean")) obj.opt("voiceClean")?.toString() else null,
+                        audioRepairJson = obj.optJSONObject("audioRepair")?.toString(),
                     )
                     ops.add(FilmOp.SetOverride(obj.optString("clipId"), ov))
                 }
@@ -570,6 +933,51 @@ object FilmBridgeHandlers {
                 }
             }
         return maybeFile
+    }
+
+    private fun writeAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    private fun normalizeMarkerColor(raw: String): String {
+        val v = raw.trim().lowercase()
+        return if (v in setOf("blue", "green", "yellow", "orange", "red", "purple")) v else "orange"
+    }
+
+    private fun probeMediaDurations(dir: File, doc: FilmDoc): Map<String, Double> {
+        val out = LinkedHashMap<String, Double>()
+        for (clip in doc.allClips()) {
+            if (out.containsKey(clip.src)) continue
+            val file = if (clip.src.startsWith("/")) File(clip.src) else File(dir, clip.src)
+            if (!file.isFile) continue
+            when (clip.kind) {
+                FilmClipKind.PAGE -> {
+                    val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+                    Regex("duration\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.let {
+                        if (it > 0.0) out[clip.src] = it
+                    }
+                }
+                FilmClipKind.VIDEO, FilmClipKind.SOUND -> {
+                    val mmr = android.media.MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(file.absolutePath)
+                        val durMs = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        if (durMs != null && durMs > 0L) out[clip.src] = durMs / 1000.0
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                }
+                FilmClipKind.STILL -> Unit
+            }
+        }
+        return out
     }
 
     private fun loadFilmDoc(dir: File): FilmDoc {

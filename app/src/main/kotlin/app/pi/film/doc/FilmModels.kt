@@ -145,6 +145,8 @@ data class FilmSize(
 data class FilmVolumeKey(
     val timeSec: Double,
     val gain: Double,
+    /** Optional easing name for the stretch to the next point: ease-in | ease-out | ease-in-out. */
+    val ease: String? = null,
 )
 
 data class FilmAudioOverride(
@@ -170,7 +172,10 @@ data class FilmOverride(
     val at: String? = null,
     val n: Int? = null,
     val translate: Pair<Double, Double>? = null,
+    /** Scale X, or uniform scale when [scaleY] is null. */
     val scale: Double? = null,
+    /** Scale Y when the authored `s` was an array `[sx, sy]`. */
+    val scaleY: Double? = null,
     val rotateDeg: Double? = null,
     val style: Map<String, String> = emptyMap(),
     val lock: Boolean? = null,
@@ -192,6 +197,8 @@ data class FilmClip(
     val id: String,
     val kind: FilmClipKind,
     val src: String,
+    /** Raw `src` attribute exactly as authored (preserves nanosecond frame-cut fragments). */
+    val rawSrcAttr: String? = null,
     val fragment: MediaFragment = MediaFragment(),
     val atSec: Double = 0.0,
     val speed: Double = 1.0,
