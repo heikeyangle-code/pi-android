@@ -1,6 +1,6 @@
 ---
 name: openfilm
-description: Author, inspect, edit, review, mix, render, and export OpenFilm Protocol 0.1 projects (`film.html` + `window.film.frame(t)` scenes) natively on Pi Android across both PRoot Ubuntu and Termux (TAWCROOT). Works alongside the native Compose Director Console and existing HyperFrames Studio.
+description: OpenFilm film.html projects on Pi Android. Read this before making, editing, reviewing, mixing, rendering or exporting a multi-track film, planning a storyboard, or finding/installing Community assets: use the `film` tool (init/inspect/look/probe/diff/apply/history/markers/mix/render/export/canvas/library) with the native Compose Director Console (film.html + .openfilm/{markers.json,ai.json,history/,canvas.json}). Covers clips/tracks, captions, ACEScct color/CTF/LUT, audio DSP/mix, speed-curve, locks and NLE export (Premiere/Resolve XML, FCPXML, OTIO, Jianying, SRT/VTT).
 ---
 
 # OpenFilm on Pi Android Director

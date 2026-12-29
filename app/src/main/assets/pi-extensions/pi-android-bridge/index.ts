@@ -1010,7 +1010,7 @@ export default async function (pi: ExtensionAPI) {
 		name: "media_library",
 		label: "Media Library",
 		description:
-			"Browse Android gallery/albums, inspect media/EXIF/XMP, extract thumbnails/frames/strips, and run single-pass video/audio analysis. Actions: browse, list, stats, albums, thumbnail, inspect, analyze, frames, strip, contact_sheet, scene_cuts, scan, analyze_audio, exif, import, save. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
+			"Read and manage Android device media: browse/list gallery and albums, inspect files, read/write EXIF/XMP (exif: tags/stripAll/inPlace), extract thumbnails/frames/strips/contact sheets, single-pass analyze (metadata + timeline strip + scene cuts + BS.1770-5 audio metrics), scan for black/freeze/scene anomalies, import into the workspace, save to a gallery album. Actions: browse, list, stats, albums, thumbnail, inspect, analyze, frames, strip, contact_sheet, scene_cuts, scan, analyze_audio, exif, import, save. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
 		promptSnippet:
 			"Browse gallery (browse/list/stats/albums/thumbnail), inspect media/EXIF, single-pass analyze video+audio, extract frames/strips/contact sheets, detect cuts/anomalies, import or save",
 		promptGuidelines: [
@@ -1196,7 +1196,7 @@ export default async function (pi: ExtensionAPI) {
 		name: "studio",
 		label: "Media Studio",
 		description:
-			"Validate, preview, or hardware-render Media3 video/audio timelines with native GPU/audio effects and HyperFrames HTML compositions. Actions: check, still, preview, render, pdf, cache_clear. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
+			"Validate, preview, or hardware-render Media3 video/audio timelines and HyperFrames HTML compositions (HTML/CSS/SVG/GSAP/Lottie/WebGL) with native GPU/audio effects. Actions: check (plan/lint + layout/contrast audits), still (frame(s) with inlineImage), preview (720p MP4), render (hardware MP4/audio container), pdf (HTML to PDF), cache_clear. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
 		promptSnippet:
 			"Validate, preview, or hardware-render Media3 timelines (GPU effects, audio processors, speed curves) and HyperFrames HTML compositions",
 		promptGuidelines: [
@@ -1371,6 +1371,9 @@ export default async function (pi: ExtensionAPI) {
 			count: Type.Optional(Type.Number()),
 			offline: Type.Optional(Type.Boolean()),
 			paths: Type.Optional(Type.Array(Type.String())),
+			merged: Type.Optional(Type.Boolean()),
+			clash: Type.Optional(Type.Boolean()),
+			conflicts: Type.Optional(Type.Array(Type.String())),
 		},
 		{ additionalProperties: true },
 	);
@@ -1378,7 +1381,7 @@ export default async function (pi: ExtensionAPI) {
 	const FilmParams = Type.Object({
 		action: StringEnum(["init", "inspect", "apply", "history", "restore", "markers", "mix", "render", "export", "look", "probe", "diff", "canvas", "library"], {
 			description:
-				"Director action. Read: inspect, look (render composed frames/contact sheet to see the film), probe (media/loudness/VAD), diff (compare against a history snapshot). Write: apply (atomic ops), markers, mix, history/restore. Plan: canvas (OpenFilm storyboard board .openfilm/canvas.json: list/get/apply/add/create/delete/ordered). Assets: library (OpenFilm Community library catalog/search/install/install_pack — always refreshes for newly published packs). Deliver: render (MP4), export (xmeml/fcpxml/otio/jianying/srt/vtt).",
+				"Director action. init: create film.html (width/height). Read: inspect (doc/rev/clips), look (composed frames or contact sheet), probe (media facts + loudness/VAD), diff (changes vs a history snapshot or baseHtml). Edit: apply (atomic ops with baseRev; auto 3-way merges over person edits, clash flagged), markers, mix (auto loudness/ducking), history/restore. Plan: canvas (storyboard board .openfilm/canvas.json), library (Community asset catalog/search/install). Deliver: render (hardware MP4), export (Premiere/Resolve XML, FCPXML, OTIO, Jianying draft, SRT, VTT).",
 		}),
 		canvasAction: Type.Optional(
 			StringEnum(["list", "get", "apply", "write", "add", "create", "delete", "rename", "ordered"], {
@@ -1386,9 +1389,11 @@ export default async function (pi: ExtensionAPI) {
 			}),
 		),
 		board: Type.Optional(Type.String({ description: "canvas: board id ('main' default)." })),
-		base: Type.Optional(Type.String({ description: "canvas: rev the steps were made on (returns stale:true if changed)." })),
-		steps: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "canvas apply: steps [{op:'add',kind:'note'|'file'|'group'|'cut'|'image'|...,...}, {op:'set',...}, {op:'remove',...}, {op:'wire',from,to,order?}, {op:'unwire',from,to}, {op:'version',id,path}]." })),
+		base: Type.Optional(Type.String({ description: "canvas: rev the steps were made on (returns stale:true if the board changed; re-read and retry)." })),
+		steps: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "canvas apply: steps [{op:'add',kind:'note'|'file'|'group'|'cut'|'image'|'video'|'sfx'|'music'|'tts',...}, {op:'set',id,...}, {op:'remove',id}, {op:'wire',from,to,order?}, {op:'unwire',from,to}, {op:'version',id,path}]." })),
 		files: Type.Optional(Type.Array(Type.String(), { description: "canvas add: project-relative files to place on the board in a row." })),
+		from: Type.Optional(Type.String({ description: "canvas create: copy nodes/edges from this board id (default empty)." })),
+		cut: Type.Optional(Type.String({ description: "canvas ordered: cut node id (default first cut node, else files by board position)." })),
 		libraryAction: Type.Optional(
 			StringEnum(["status", "refresh", "packs", "items", "search", "install", "install_pack"], {
 				description: "Sub-operation for action='library' (default: packs; auto-refreshes catalog from openfilm.dev so new upstream packs/items appear).",
@@ -1405,29 +1410,29 @@ export default async function (pi: ExtensionAPI) {
 		ops: Type.Optional(
 			Type.Array(Type.Record(Type.String(), Type.Any()), {
 				description:
-					"Ordered atomic ops for action='apply'. Supported op names: add_track, set_track_flags, add_clip, remove_clip, move_clip, trim_clip, split_clip, update_clip_attrs, set_override, set_stage, set_human_lock, approve_scene.",
+					"Ordered atomic ops for action='apply'. Supported op names: add_track, remove_track, reorder_tracks, set_track_flags, add_clip, remove_clip, move_clip, trim_clip, split_clip, update_clip_attrs, set_override, clear_override, set_stage, set_caption_track, set_marker, remove_marker, set_human_lock, clear_human_lock, approve_scene.",
 			}),
 		),
 		label: Type.Optional(Type.String({ description: "Snapshot label recorded before action='apply'." })),
 		dryRun: Type.Optional(Type.Boolean({ description: "Validate ops and compute diff without writing film.html." })),
 		includeHtml: Type.Optional(Type.Boolean({ description: "Include raw film.html in inspect output." })),
-		width: Type.Optional(Type.Number({ description: "Stage width in px for init, or render-time output width override (64..4096)." })),
-		height: Type.Optional(Type.Number({ description: "Stage height in px for init, or render-time output height override (64..4096)." })),
+		width: Type.Optional(Type.Number({ description: "Stage width in px for init, look frame width (128..1920), or render output width override (64..4096)." })),
+		height: Type.Optional(Type.Number({ description: "Stage height in px for init, or render output height override (64..4096)." })),
 		fps: Type.Optional(Type.Number({ description: "Target frame rate for render/export (1..120, default 30)." })),
 		quality: Type.Optional(StringEnum(["fast", "balanced", "high", "master"], { description: "Hardware render quality preset (default balanced)." })),
 		bitrate: Type.Optional(Type.Number({ description: "render: explicit video bitrate in bps." })),
 		audioBitrate: Type.Optional(Type.Number({ description: "render: explicit audio bitrate in bps." })),
 		targetSizeMb: Type.Optional(Type.Number({ description: "render: target MP4 size in MB with closed-loop retry." })),
 		videoMime: Type.Optional(StringEnum(["auto", "h264", "h265", "hevc", "vp8", "vp9", "av1"], { description: "render: output video codec." })),
-		hdrMode: Type.Optional(StringEnum(["auto", "keep", "sdr"], { description: "render: HDR handling mode (default auto)." })),
+		hdrMode: Type.Optional(StringEnum(["auto", "keep", "sdr", "tone_map", "tone_map_mediacodec"], { description: "render: HDR handling mode (default auto; sdr/tone_map = OpenGL tone-map, tone_map_mediacodec = MediaCodec tone-map)." })),
 		backgroundColor: Type.Optional(Type.String({ description: "render: canvas background hex color (default #000000)." })),
 		preview: Type.Optional(Type.Boolean({ description: "Use fast preview profile for render." })),
 		format: Type.Optional(
-			StringEnum(["xmeml", "fcpxml", "otio", "jianying", "srt", "vtt"], {
-				description: "Export format for action='export'. xmeml = Premiere Pro / DaVinci Resolve XML.",
+			StringEnum(["xmeml", "xml", "premiere", "resolve", "davinci", "fcpxml", "otio", "jianying", "capcut", "srt", "vtt"], {
+				description: "Export format for action='export' (written to <projectDir>/exports/). xmeml/xml/premiere/resolve/davinci = Premiere Pro / DaVinci Resolve XML; jianying/capcut = draft folder.",
 			}),
 		),
-		outputPath: Type.Optional(Type.String({ description: "Optional explicit output path for render/export." })),
+		outputPath: Type.Optional(Type.String({ description: "render: explicit output path (export always writes into <projectDir>/exports/)." })),
 		entryId: Type.Optional(Type.String({ description: "History snapshot id for action='restore' or diff." })),
 		timesSec: Type.Optional(Type.Array(Type.Number(), { description: "look: exact film times in seconds to render. Omit for a whole-film contact sheet." })),
 		count: Type.Optional(Type.Number({ description: "look: number of evenly spaced frames when timesSec/t are omitted (default 12)." })),
@@ -1435,14 +1440,14 @@ export default async function (pi: ExtensionAPI) {
 		audio: Type.Optional(Type.Boolean({ description: "probe: include per-clip loudness/speech/silence analysis (default true)." })),
 		subAction: Type.Optional(
 			StringEnum(["list", "add", "set", "remove", "delete", "restore"], {
-				description: "Sub-operation for action='history' or action='markers'.",
+				description: "Sub-operation: history = list|restore; markers = list|add|set|remove.",
 			}),
 		),
-		id: Type.Optional(Type.String({ description: "Marker id for markers add/set/remove." })),
+		id: Type.Optional(Type.String({ description: "Marker id for markers add/set/remove (auto-generated when adding)." })),
 		t: Type.Optional(Type.Number({ description: "Marker timestamp in seconds." })),
 		clip: Type.Optional(Type.String({ description: "Optional clip id attached to a marker." })),
-		name: Type.Optional(Type.String({ description: "Marker label text." })),
-		color: Type.Optional(Type.String({ description: "Marker hex color (default #F59E0B)." })),
+		name: Type.Optional(Type.String({ description: "Marker label text (also canvas create/rename board name)." })),
+		color: Type.Optional(Type.String({ description: "Marker color name: blue, green, yellow, orange, red or purple (default orange)." })),
 		targetLufs: Type.Optional(Type.Number({ description: "Voice loudness target in LUFS for mix (default -16)." })),
 		duckDb: Type.Optional(Type.Number({ description: "Music duck attenuation in dB under speech (default 10)." })),
 		apply: Type.Optional(Type.Boolean({ description: "Write computed mix gains to film.html (default true)." })),
@@ -1452,15 +1457,17 @@ export default async function (pi: ExtensionAPI) {
 		name: "film",
 		label: "Film Director",
 		description:
-			"Project-of-record editor for OpenFilm Protocol 0.1 film projects (film.html + native Director Console): create, edit, review, mix, render and export (film.html + .openfilm/{markers.json,ai.json,history/}) that the user edits live in the native Director Console. Read: inspect, look (composed frames/contact sheet), probe (media/loudness/VAD), diff (vs snapshot). Write: apply (atomic ops), markers, mix, history/restore. Deliver: render (MP4), export (xmeml for Premiere/Resolve, fcpxml, otio, jianying draft, srt/vtt). Supports M0-M3 multi-layer HTML/video compositing, ACEScct color/CTF/LUT, audio DSP (VoiceClean, VoiceEnhance, STFT Clean, 15 Place presets, EQ), GPU stabilize/deflicker, speed-curve, captions (reverse/cutout/masks are preserved in film.html but not rendered on Android yet), and respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) with baseRev optimistic concurrency.",
+			"Edit OpenFilm Protocol 0.1 film projects (film.html + .openfilm/{markers.json,ai.json,history/,canvas.json}) that the user edits live in the native Compose Director Console. Actions: init, inspect, look (composed frames/contact sheet), probe (media facts/loudness/speech), diff, apply (atomic ops, baseRev + 3-way merge), history/restore, markers, mix, render (hardware MP4), export (Premiere/Resolve XML, FCPXML, OTIO, Jianying, SRT/VTT), canvas (storyboard board), library (Community assets). Renders multi-layer HTML/video compositing (M0-M3), ACEScct color/CTF/LUT, audio DSP (clean/enhance/place/EQ/voice/pitch/duck/volume keys), stabilize/deflicker/finish, CSS filter, keyframes, speed-curve, captions. Respects user locks (TRACK_LOCKED/CLIP_LOCKED/HUMAN_LOCKED). Not yet rendered on Android (preserved verbatim in film.html): reverse playback, --of-cutout/--of-erase/--of-place masks, --of-fill, --of-motion-blur, --of-slow-motion, clip-path/mask/mix-blend-mode on video.",
 		promptSnippet:
-			"Default video/film editor: multi-track film.html projects (inspect/look/probe/diff/apply/history/markers/mix/render/export)",
+			"Edit OpenFilm film.html projects: inspect/look/probe/diff/apply/history/markers/mix/render/export/canvas/library",
 		promptGuidelines: [
-			'Always run film(action="inspect", projectDir) before film(action="apply") and pass baseRev to avoid overwriting user edits.',
-			'Before finalizing a change, call film(action="look", timesSec=[...]) to actually see the composed frames; use probe for loudness/speech timing and diff to review what changed.',
-			"Store visual/text/audio tweaks in clip overrides via ops; never mutate locked tracks or human-locked properties.",
-			"Emit structured references like film.html#t=1.2,3.4&xywh=640,200,320,180&clip=id when referring to specific shots.",
-			'Storyboards live on the project canvas (action="canvas": get/apply steps on .openfilm/canvas.json; a cut node orders shots). Community assets: action="library" (packs/items/search/install — catalog always refreshes so newly published packs appear; install copies files into <project>/assets/library/…).',
+			'Use film for OpenFilm film.html projects (multi-track film, captions, color, audio mix, storyboard canvas, asset library, render, NLE export); call film(action="init") when the project has no film.html yet.',
+			'Always run film(action="inspect", projectDir) before film(action="apply") and pass baseRev; a conflicting baseRev triggers a 3-way merge over the person\'s edits (person wins on clash; check merged/clash/conflicts).',
+			'Use film(action="look", timesSec=[...]) to actually see composed frames before finalizing a change; use film(action="probe") for loudness/speech timing and film(action="diff") to review what changed.',
+			"Use film apply ops to store visual/text/audio tweaks in clip overrides; never mutate locked tracks, override-locked clips or human-locked properties (the engine returns TRACK_LOCKED/CLIP_LOCKED/HUMAN_LOCKED).",
+			"Use film references like film.html#t=1.2,3.4&xywh=640,200,320,180&clip=id when referring to specific shots.",
+			'Use film(action="canvas", ...) for storyboards on .openfilm/canvas.json (steps add/set/remove/wire/unwire/version; wire shots into one cut node; base + stale check; ordered returns cut order for the timeline).',
+			'Use film(action="library", ...) for OpenFilm Community assets: packs always refreshes the live catalog (newly published upstream packs appear automatically), items/search find assets, install/install_pack copy verified files into <project>/assets/library/…; offline falls back to the cached catalog.',
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
