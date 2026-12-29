@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import app.pi.bridge.studio.StudioStillAndPdfRenderer
@@ -109,7 +110,7 @@ object FilmStillCompositor {
             val drawH = bh * scale
             val dl = dst.centerX() - drawW / 2f
             val dt = dst.centerY() - drawH / 2f
-            val src = RectF(0f, 0f, bw, bh)
+            val src = Rect(0, 0, bw.toInt(), bh.toInt())
             val dstDraw = RectF(dl, dt, dl + drawW, dt + drawH)
             if (placement.coverFit) {
                 canvas.clipRect(dst)

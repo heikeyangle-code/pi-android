@@ -422,12 +422,12 @@ object FilmBridgeHandlers {
                 val mmr = android.media.MediaMetadataRetriever()
                 try {
                     mmr.setDataSource(file.absolutePath)
-                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?.let { put("width", it) }
-                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?.let { put("height", it) }
+                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?.let { obj.put("width", it) }
+                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?.let { obj.put("height", it) }
                     val hasAudio = !mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO).isNullOrBlank()
-                    put("hasAudio", hasAudio)
+                    obj.put("hasAudio", hasAudio)
                     val hasVideo = !mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO).isNullOrBlank()
-                    put("hasVideo", hasVideo)
+                    obj.put("hasVideo", hasVideo)
                 } catch (_: Exception) {
                 } finally {
                     runCatching { mmr.release() }

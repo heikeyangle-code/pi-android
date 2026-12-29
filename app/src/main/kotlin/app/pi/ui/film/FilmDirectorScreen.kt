@@ -1189,7 +1189,7 @@ private fun SemanticTimelineRuler(
                                 val tSec = (change.position.x / w) * dur
                                 FilmEditorSessionHolder.seekTo(tSec.coerceAtLeast(0.0), dragging = true)
                             } else if (dragClipId != null) {
-                                dragAccumSec += (dragAmount.x / w) * dur
+                                dragAccumSec += ((dragAmount.x / w) * dur).toFloat()
                             }
                         },
                         onDragEnd = {
