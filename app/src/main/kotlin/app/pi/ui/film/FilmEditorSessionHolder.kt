@@ -516,7 +516,11 @@ object FilmEditorSessionHolder {
             eq = eq ?: existing.eq,
         )
         applyUserOp(
-            FilmOp.SetOverride(clipId = clip.id, override = app.pi.film.doc.FilmOverride(audio = next)),
+            FilmOp.SetOverride(
+                clipId = clip.id,
+                override = app.pi.film.doc.FilmOverride(audio = next),
+                replaceAudio = true,
+            ),
             "Audio DSP updated",
         )
     }
@@ -747,6 +751,54 @@ object FilmEditorSessionHolder {
             file.writeText(text, Charsets.UTF_8)
             tmp.delete()
         }
+    }
+
+    /** Trim-in by a film-time delta, exact for speed curves (uses upstream speed-curve math). */
+    fun computeTrimIn(clip: FilmClip, deltaFilmSec: Double, mediaDurations: Map<String, Double>): Pair<Double, Double>? {
+        val inBase = clip.fragment.startSec ?: 0.0
+        val outSec = clip.fragment.endSec ?: mediaDurations[clip.src] ?: (inBase + 3.0)
+        if (clip.speedCurve.size >= 2) {
+            if (deltaFilmSec >= 0.0) {
+                val srcOff = app.pi.film.audio.SpeedCurveMath.filmOffsetToSource(
+                    deltaFilmSec, inBase, outSec, clip.speed, clip.speedCurve,
+                ).coerceAtMost((outSec - inBase - 0.05).coerceAtLeast(0.0))
+                return (inBase + srcOff) to (clip.atSec + deltaFilmSec).coerceAtLeast(0.0)
+            }
+            val sp = app.pi.film.audio.SpeedCurveMath.speedAtSource(clip.speedCurve, inBase, clip.speed)
+                .coerceAtLeast(0.05)
+            val newIn = (inBase - (-deltaFilmSec) * sp).coerceAtLeast(0.0)
+            val extFilm = app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(clip.speedCurve, newIn, inBase)
+            return newIn to (clip.atSec - extFilm).coerceAtLeast(0.0)
+        }
+        val speed = clip.speed.coerceAtLeast(0.1)
+        val d = deltaFilmSec.coerceAtLeast(-kotlin.math.min(inBase / speed, clip.atSec))
+        return (inBase + d * speed).coerceAtLeast(0.0) to (clip.atSec + d).coerceAtLeast(0.0)
+    }
+
+    /** Trim-out by a film-time delta, exact for speed curves. */
+    fun computeTrimOut(clip: FilmClip, deltaFilmSec: Double, mediaDurations: Map<String, Double>): Double {
+        val inBase = clip.fragment.startSec ?: 0.0
+        val outSec = clip.fragment.endSec ?: mediaDurations[clip.src] ?: (inBase + 3.0)
+        val baseFilmDur = if (clip.speedCurve.size >= 2) {
+            app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(clip.speedCurve, inBase, outSec)
+        } else {
+            (outSec - inBase) / clip.speed.coerceAtLeast(0.1)
+        }
+        val targetFilmDur = (baseFilmDur + deltaFilmSec).coerceAtLeast(0.05)
+        if (clip.speedCurve.size >= 2) {
+            return if (targetFilmDur <= baseFilmDur) {
+                val srcOff = app.pi.film.audio.SpeedCurveMath.filmOffsetToSource(
+                    targetFilmDur, inBase, outSec, clip.speed, clip.speedCurve,
+                )
+                (inBase + srcOff).coerceAtLeast(inBase + 0.05)
+            } else {
+                val sp = app.pi.film.audio.SpeedCurveMath.speedAtSource(clip.speedCurve, outSec, clip.speed)
+                    .coerceAtLeast(0.05)
+                outSec + (targetFilmDur - baseFilmDur) * sp
+            }
+        }
+        val speed = clip.speed.coerceAtLeast(0.1)
+        return (outSec + deltaFilmSec * speed).coerceAtLeast(inBase + 0.05)
     }
 
     fun addMarkerAtPlayhead(name: String? = null) {

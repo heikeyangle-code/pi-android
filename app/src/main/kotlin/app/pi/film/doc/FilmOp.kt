@@ -102,6 +102,8 @@ sealed interface FilmOp {
     data class SetOverride(
         val clipId: String,
         val override: FilmOverride,
+        /** Replace the clip-level `audio` object verbatim instead of field-merging (lets UI clear `place`/`wet`). */
+        val replaceAudio: Boolean = false,
     ) : FilmOp {
         override val opName = "set_override"
     }
@@ -614,7 +616,11 @@ object FilmOpEngine {
                     val ok = updateClipInPlace(op.clipId) { c ->
                         if (op.override.isClipLevel) {
                             val existingClipLevel = c.overrides.firstOrNull { it.isClipLevel }
-                            val merged = mergeClipLevelOverride(existingClipLevel, op.override)
+                            val merged = if (op.replaceAudio && op.override.audio != null) {
+                                mergeClipLevelOverride(existingClipLevel, op.override).copy(audio = op.override.audio)
+                            } else {
+                                mergeClipLevelOverride(existingClipLevel, op.override)
+                            }
                             val kept = c.overrides.filterNot { it.isClipLevel }
                             c.copy(overrides = kept + merged, rawOverridesAttr = null)
                         } else {

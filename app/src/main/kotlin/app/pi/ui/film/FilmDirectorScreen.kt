@@ -1306,24 +1306,22 @@ private fun SemanticTimelineRuler(
                                 val delta = dragAccumSec.toDouble()
                                 when (dragMode) {
                                     -1 -> {
-                                        val inBase = clip.fragment.startSec ?: 0.0
-                                        val speed = clip.speed.coerceAtLeast(0.1)
-                                        val maxNeg = min(inBase / speed, clip.atSec)
-                                        val d = delta.coerceAtLeast(-maxNeg)
+                                        val (newIn, newAt) = FilmEditorSessionHolder.computeTrimIn(
+                                            clip, delta, state.mediaDurationsSec,
+                                        ) ?: ((clip.fragment.startSec ?: 0.0) to clip.atSec)
                                         FilmEditorSessionHolder.applyUserOp(
                                             FilmOp.TrimClip(
                                                 clipId = clip.id,
-                                                inSec = (inBase + d * speed).coerceAtLeast(0.0),
-                                                atSec = (clip.atSec + d).coerceAtLeast(0.0),
+                                                inSec = newIn,
+                                                atSec = newAt,
                                             ),
                                             "Trim in ${clip.id}",
                                         )
                                     }
                                     1 -> {
-                                        val inBase = clip.fragment.startSec ?: 0.0
-                                        val speed = clip.speed.coerceAtLeast(0.1)
-                                        val outBase = clip.fragment.endSec ?: (inBase + state.clipDurationSec(clip) * speed)
-                                        val newOut = (outBase + delta * speed).coerceAtLeast(inBase + 0.05)
+                                        val newOut = FilmEditorSessionHolder.computeTrimOut(
+                                            clip, delta, state.mediaDurationsSec,
+                                        )
                                         FilmEditorSessionHolder.applyUserOp(
                                             FilmOp.TrimClip(clipId = clip.id, outSec = newOut),
                                             "Trim out ${clip.id}",
@@ -2486,12 +2484,12 @@ private fun ActionPill(
             .background(if (active) StudioColors.Highlight.copy(alpha = 0.22f) else StudioColors.Card)
             .border(0.5.dp, if (active) StudioColors.Highlight.copy(alpha = 0.6f) else StudioColors.Hairline, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         PiIcon(icon = icon, size = PiIconSize.Inline, tint = if (active) StudioColors.Highlight else StudioColors.Text, contentDescription = label)
-        Text(label, color = if (active) StudioColors.Highlight else StudioColors.Text, fontSize = 10.5.sp)
+        Text(label, color = if (active) StudioColors.Highlight else StudioColors.Text, fontSize = 11.sp)
     }
 }
 
@@ -2519,9 +2517,9 @@ private fun ChipToggle(label: String, active: Boolean, onClick: () -> Unit) {
             .background(if (active) StudioColors.Highlight.copy(alpha = 0.24f) else StudioColors.Bg.copy(alpha = 0.8f))
             .border(0.5.dp, if (active) StudioColors.Highlight.copy(alpha = 0.65f) else StudioColors.Hairline, RoundedCornerShape(7.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
     ) {
-        Text(label, color = if (active) StudioColors.Highlight else StudioColors.Text, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = if (active) StudioColors.Highlight else StudioColors.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 
