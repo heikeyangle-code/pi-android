@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
  */
 object FilmBridgeHandlers {
 
-    private val lock = Any()
+    private val lock: Any get() = app.pi.film.doc.FilmFileLock.lock
 
     fun init(context: Context, params: JSONObject): JSONObject = synchronized(lock) {
         val dir = resolveProjectDir(context, params, createIfMissing = true)
@@ -960,7 +960,7 @@ object FilmBridgeHandlers {
             when (clip.kind) {
                 FilmClipKind.PAGE -> {
                     val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-                    Regex("duration\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.let {
+                    Regex("(?<![-\\w])duration\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.let {
                         if (it > 0.0) out[clip.src] = it
                     }
                 }

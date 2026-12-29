@@ -504,9 +504,13 @@ data class FilmRenderPlan(
                     !FilmCompiler.parseClipPlacement(it.clip, width, height).isFullFrameOpaque()
             }
         ) return true
+        if (layers.any { it.clip.speed < 0.25 || it.clip.speed > 8.0 }) return true
+        if (layers.any { it.clip.overrides.any { o -> o.isClipLevel && o.audioRepairJson != null } }) return true
         if (audioClips.any { a ->
                 val dsp = a.audioDsp
                 a.volumeKeys.isNotEmpty() ||
+                    a.speedCurve.size >= 2 ||
+                    a.reverse ||
                     (a.duckDb != null && a.duckDb > 0.0) ||
                     a.voiceCleanAmount > 1e-4 ||
                     !dsp?.channels.isNullOrBlank() ||
@@ -515,6 +519,9 @@ data class FilmRenderPlan(
                     (dsp?.enhance ?: 0.0) > 1e-4 ||
                     (dsp?.denoise ?: 0.0) > 1e-4 ||
                     (dsp?.dereverb ?: 0.0) > 1e-4 ||
+                    dsp?.voice != null ||
+                    dsp?.pitch != null ||
+                    dsp?.formant != null ||
                     (!dsp?.place.isNullOrBlank() && (dsp?.wet ?: 0.5) > 1e-4)
             }
         ) return true
@@ -816,7 +823,7 @@ object FilmCompiler {
                 val treat = app.pi.film.treat.FilmTreatPlanner.parse(clip)
                 if (clip.reverse && clip.kind == FilmClipKind.VIDEO) {
                     needsPrepass = true
-                    warnings.add("Clip '${clip.id}' uses reverse; reversed proxy pass scheduled before composite.")
+                    warnings.add("Clip '${clip.id}' uses reverse; reverse playback is not rendered on Android yet — it plays forward.")
                 }
                 if (treat.stabilizeStrength > 0f || treat.deflickerStrength > 0f || treat.denoiseStrength > 0f ||
                     treat.slowMotionMode != null || treat.motionBlurStrength > 0f) {

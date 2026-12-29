@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -553,9 +554,6 @@ private fun ScreeningCanvas(
     val plan = remember(doc, state.rev, state.mediaDurationsSec) {
         doc?.let { FilmCompiler.compile(it, mediaDurationsSec = state.mediaDurationsSec) }
     }
-    val planKey = remember(plan) {
-        plan?.let { "${it.width}x${it.height}|${it.totalDurationSec}|${it.layerGroups.size}|${it.layers.size}|${it.tier}|${it.captionFiles.size}" } ?: ""
-    }
     val previewSize = remember(plan) {
         val w = 720
         val h = (((plan?.height ?: 1080).toDouble() * w / (plan?.width ?: 1920).coerceAtLeast(1)).roundToInt()).coerceIn(64, 1280)
@@ -569,13 +567,23 @@ private fun ScreeningCanvas(
     val surfaceSizeRef = remember { arrayOf(previewSize.width, previewSize.height) }
 
     DisposableEffect(compositionPlayer) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                compositionReady = false
+                FilmEditorSessionHolder.setErrorMessage(
+                    "Preview error: ${error.errorCodeName}${error.message?.let { " · $it" } ?: ""}",
+                )
+            }
+        }
+        compositionPlayer.addListener(listener)
         onDispose {
+            runCatching { compositionPlayer.removeListener(listener) }
             runCatching { compositionPlayer.release() }
         }
     }
 
-    // Build preview composition off the main thread whenever the compiled plan changes.
-    LaunchedEffect(planKey, projectDir) {
+    // Build preview composition off the main thread whenever the film document changes.
+    LaunchedEffect(state.rev, state.mediaDurationsSec, projectDir) {
         val p = plan
         val dir = projectDir
         if (p == null || dir == null) {
@@ -717,39 +725,48 @@ private fun ScreeningCanvas(
         } else 16f / 9f
 
         // Aspect-matched inner preview stage (so portrait films don't drown in black voids).
-        Box(
-            modifier = Modifier
+        val liveGrade = state.liveGradeOverride
+        val stageModifier = if (liveGrade != null && Build.VERSION.SDK_INT >= 31) {
+            Modifier
                 .fillMaxHeight()
-                .aspectRatio(stageAspect, matchHeightConstraintsFirst = true),
+                .aspectRatio(stageAspect, matchHeightConstraintsFirst = true)
+                .graphicsLayer {
+                    renderEffect = RenderEffect.createColorFilterEffect(
+                        AndroidColorMatrixColorFilter(buildColorMatrixValues(liveGrade)),
+                    )
+                }
+        } else {
+            Modifier
+                .fillMaxHeight()
+                .aspectRatio(stageAspect, matchHeightConstraintsFirst = true)
+        }
+        Box(
+            modifier = stageModifier,
             contentAlignment = Alignment.Center,
         ) {
             if (compositionReady) {
                 AndroidView(
                     factory = { ctx ->
-                        android.view.SurfaceView(ctx).also { sv ->
-                            sv.holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                        TextureView(ctx).also { tv ->
+                            tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, width: Int, height: Int) {
                                     runCatching {
                                         compositionPlayer.setVideoSurface(
-                                            holder.surface,
+                                            android.view.Surface(st),
                                             Media3Size(surfaceSizeRef[0], surfaceSizeRef[1]),
                                         )
                                     }
                                 }
 
-                                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
-                                    if (width > 0 && height > 0) {
-                                        runCatching {
-                                            compositionPlayer.setVideoSurface(
-                                                holder.surface,
-                                                Media3Size(surfaceSizeRef[0], surfaceSizeRef[1]),
-                                            )
-                                        }
-                                    }
+                                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, width: Int, height: Int) = Unit
+
+                                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                    runCatching { compositionPlayer.clearVideoSurface() }
+                                    return true
                                 }
 
-                                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) = Unit
-                            })
+                                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) = Unit
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -940,29 +957,41 @@ private fun PagePreviewLayer(
             page, keyframesMap, state.playheadSec, stageW.toFloat(), stageH.toFloat(),
         )
     }
+    val fileStamp = pageFile?.lastModified() ?: 0L
+    val fade = page.overrides.firstOrNull { it.isClipLevel }?.fade
+    val filmOffset = (state.playheadSec - page.atSec).coerceAtLeast(0.0)
+    val clipDur = state.clipDurationSec(page).coerceAtLeast(0.05)
+    var fadeAlpha = 1f
+    if (fade != null) {
+        if (fade.first > 0.0 && filmOffset < fade.first) {
+            fadeAlpha *= (filmOffset / fade.first).toFloat().coerceIn(0f, 1f)
+        }
+        if (fade.second > 0.0 && clipDur - filmOffset < fade.second) {
+            fadeAlpha *= ((clipDur - filmOffset) / fade.second).toFloat().coerceIn(0f, 1f)
+        }
+    }
     var webView by remember { mutableStateOf<WebView?>(null) }
-    var loadedSrc by remember { mutableStateOf<String?>(null) }
     var pageReady by remember { mutableStateOf(false) }
     var appliedRev by remember { mutableStateOf<String?>(null) }
+    val parentPx = remember { intArrayOf(1, 1) }
 
     DisposableEffect(page.id) {
         onDispose {
             webView?.let { wv -> runCatching { wv.destroy() } }
             webView = null
-            loadedSrc = null
             pageReady = false
             appliedRev = null
         }
     }
 
     // Reload page when source file, overrides, or project rev changed.
-    LaunchedEffect(pageFile?.absolutePath, page.overrides, state.rev, webView) {
+    LaunchedEffect(pageFile?.absolutePath, fileStamp, page.overrides, state.rev, webView) {
         val wv = webView ?: return@LaunchedEffect
         val file = pageFile ?: run {
             wv.visibility = View.INVISIBLE
             return@LaunchedEffect
         }
-        val revKey = "${file.absolutePath}|${page.overrides.hashCode()}|${state.doc?.headCss?.hashCode()}"
+        val revKey = "${file.absolutePath}|$fileStamp|${page.overrides.hashCode()}|${state.doc?.headCss?.hashCode()}"
         if (appliedRev == revKey) return@LaunchedEffect
         appliedRev = revKey
         pageReady = false
@@ -996,11 +1025,11 @@ private fun PagePreviewLayer(
         if (!pageReady) return@LaunchedEffect
         val inSec = page.fragment.startSec ?: 0.0
         val outSec = page.fragment.endSec ?: state.mediaDurationsSec[page.src] ?: (inSec + 3.0)
-        val filmOffset = (state.playheadSec - page.atSec).coerceAtLeast(0.0)
+        val offset = (state.playheadSec - page.atSec).coerceAtLeast(0.0)
         var localSec = if (page.speedCurve.size >= 2) {
-            app.pi.film.audio.SpeedCurveMath.filmOffsetToSource(filmOffset, inSec, outSec, page.speed, page.speedCurve) - inSec
+            app.pi.film.audio.SpeedCurveMath.filmOffsetToSource(offset, inSec, outSec, page.speed, page.speedCurve) - inSec
         } else {
-            filmOffset * page.speed
+            offset * page.speed
         }
         if (page.loopsPage && outSec > inSec) {
             val dur = outSec - inSec
@@ -1031,7 +1060,7 @@ private fun PagePreviewLayer(
                 settings.allowFileAccessFromFileURLs = true
                 @Suppress("DEPRECATION")
                 settings.allowUniversalAccessFromFileURLs = true
-                settings.useWideViewPort = false
+                settings.useWideViewPort = true
                 settings.loadWithOverviewMode = false
                 settings.textZoom = 100
                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
@@ -1047,15 +1076,31 @@ private fun PagePreviewLayer(
                 webView = this
             }
         },
-        modifier = modifier.graphicsLayer {
-            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
-            scaleX = placement.width * animState.scaleX
-            scaleY = placement.height * animState.scaleY
-            translationX = (placement.x + animState.translateX / stageW) * size.width
-            translationY = (placement.y + animState.translateY / stageH) * size.height
-            alpha = (placement.alpha * animState.opacity).coerceIn(0f, 1f)
-            rotationZ = placement.rotateDeg + animState.rotateDeg
-        },
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val pw = constraints.maxWidth.coerceAtLeast(1)
+                val ph = constraints.maxHeight.coerceAtLeast(1)
+                parentPx[0] = pw
+                parentPx[1] = ph
+                val w = (placement.width * pw).roundToInt().coerceAtLeast(1)
+                val h = (placement.height * ph).roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+                layout(pw, ph) {
+                    placeable.place(
+                        (placement.x * pw).roundToInt(),
+                        (placement.y * ph).roundToInt(),
+                    )
+                }
+            }
+            .graphicsLayer {
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.5f)
+                scaleX = animState.scaleX
+                scaleY = animState.scaleY
+                rotationZ = placement.rotateDeg + animState.rotateDeg
+                translationX = animState.translateX / stageW.coerceAtLeast(1) * parentPx[0]
+                translationY = animState.translateY / stageH.coerceAtLeast(1) * parentPx[1]
+                alpha = (placement.alpha * animState.opacity * fadeAlpha).coerceIn(0f, 1f)
+            },
     )
 }
 
@@ -1680,15 +1725,26 @@ private fun TrackCard(
                                 FilmEditorSessionHolder.updateSelectedAudioDsp(dereverb = if (dereverbOn) 0.0 else 0.5)
                             }
                             for ((id, zh, en) in listOf(
-                                Triple("phone", "电话", "Phone"),
-                                Triple("radio", "电台", "Radio"),
-                                Triple("hall", "大厅", "Hall"),
                                 Triple("room", "房间", "Room"),
+                                Triple("bathroom", "浴室", "Bathroom"),
+                                Triple("corridor", "走廊", "Corridor"),
+                                Triple("hall", "大厅", "Hall"),
+                                Triple("church", "教堂", "Church"),
+                                Triple("cave", "洞穴", "Cave"),
+                                Triple("valley", "山谷", "Valley"),
+                                Triple("stadium", "体育场", "Stadium"),
+                                Triple("phone", "电话", "Phone"),
+                                Triple("intercom", "对讲机", "Intercom"),
+                                Triple("radio", "电台", "Radio"),
+                                Triple("megaphone", "扩音器", "Megaphone"),
+                                Triple("announcement", "广播", "Announcement"),
+                                Triple("underwater", "水下", "Underwater"),
+                                Triple("wall", "贴墙", "Wall"),
                             )) {
                                 val active = audioOv?.place == id
                                 ChipToggle(tr(zh, en), active) {
                                     if (active) FilmEditorSessionHolder.updateSelectedAudioDsp(clearPlace = true)
-                                    else FilmEditorSessionHolder.updateSelectedAudioDsp(place = id, wet = 0.65)
+                                    else FilmEditorSessionHolder.updateSelectedAudioDsp(place = id, wet = 0.5)
                                 }
                             }
                         }
@@ -2085,14 +2141,75 @@ private fun ExportPanel(
                 }
             }
         }
+        if (state.docIssues.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0x2EEF4444))
+                        .border(0.5.dp, StudioColors.Danger.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(tr("film.html 解析错误", "film.html parse errors"), color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    for (issue in state.docIssues.take(8)) {
+                        Text(issue, color = Color(0xFFFCA5A5), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+        if (state.renderActive) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(StudioColors.Card)
+                        .border(0.5.dp, StudioColors.Highlight.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "${state.renderProgress}%",
+                        color = StudioColors.Highlight,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        text = state.renderStage.ifBlank { "rendering" },
+                        color = StudioColors.Muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         item {
             Button(
                 onClick = { onRenderMp4(selectedQuality) },
+                enabled = !state.renderActive,
                 modifier = Modifier.fillMaxWidth().height(42.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0A0B0E)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF0A0B0E),
+                    disabledContainerColor = StudioColors.CardElevated,
+                    disabledContentColor = StudioColors.Muted,
+                ),
                 shape = RoundedCornerShape(10.dp),
             ) {
-                Text(tr("硬件渲染导出 MP4", "Render Hardware MP4"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (state.renderActive) {
+                        tr("渲染中 ${state.renderProgress}%…", "Rendering ${state.renderProgress}%…")
+                    } else {
+                        tr("硬件渲染导出 MP4", "Render Hardware MP4")
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
         item {

@@ -77,6 +77,10 @@ data class FilmEditorUiState(
     val errorMessage: String? = null,
     val lastExportPaths: List<String> = emptyList(),
     val renderJobId: String? = null,
+    val renderActive: Boolean = false,
+    val renderProgress: Int = 0,
+    val renderStage: String = "",
+    val docIssues: List<String> = emptyList(),
     val executionTierLabel: String = "M1",
     val requiredWebViewLayers: Int = 0,
     val planWarnings: List<String> = emptyList(),
@@ -281,23 +285,34 @@ object FilmEditorSessionHolder {
         }
 
         openProjectJob = scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                val filmFile = File(dir, FilmProtocol.FILM_FILE)
-                if (!filmFile.isFile) {
-                    val emptyHtml = FilmDocWriter.createEmpty(1080, 1920)
-                    filmFile.writeText(emptyHtml, Charsets.UTF_8)
-                    File(dir, "assets").mkdirs()
-                    File(dir, "scenes").mkdirs()
-                    File(dir, FilmProtocol.STATE_DIR).mkdirs()
-                    FilmHistoryStore(dir).record(emptyHtml, actor = "user", label = "New film.html")
+            val loadedResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val filmFile = File(dir, FilmProtocol.FILM_FILE)
+                    if (!filmFile.isFile) {
+                        val emptyHtml = FilmDocWriter.createEmpty(1080, 1920)
+                        filmFile.writeText(emptyHtml, Charsets.UTF_8)
+                        File(dir, "assets").mkdirs()
+                        File(dir, "scenes").mkdirs()
+                        File(dir, FilmProtocol.STATE_DIR).mkdirs()
+                        FilmHistoryStore(dir).record(emptyHtml, actor = "user", label = "New film.html")
+                    }
+                    val doc = FilmDocParser.parse(filmFile.readText(Charsets.UTF_8))
+                    val durations = probeMediaDurations(dir, doc)
+                    val markers = FilmSidecarStore.loadMarkers(dir)
+                    val history = FilmHistoryStore(dir).list()
+                    val plan = FilmCompiler.compile(doc, mediaDurationsSec = durations)
+                    val cues = loadAllCues(dir, doc)
+                    val issues = doc.issues
+                        .filter { it.severity == app.pi.film.doc.FilmIssueSeverity.ERROR }
+                        .map { i -> "L${i.line ?: 0}:${i.column ?: 0} ${i.message}" }
+                    LoadedProject(doc, markers, history, plan.totalDurationSec, cues, plan.tier.name.substringBefore('_'), plan.requiredWebViewLayers, plan.warnings, durations, issues)
                 }
-                val doc = FilmDocParser.parse(filmFile.readText(Charsets.UTF_8))
-                val durations = probeMediaDurations(dir, doc)
-                val markers = FilmSidecarStore.loadMarkers(dir)
-                val history = FilmHistoryStore(dir).list()
-                val plan = FilmCompiler.compile(doc, mediaDurationsSec = durations)
-                val cues = loadAllCues(dir, doc)
-                LoadedProject(doc, markers, history, plan.totalDurationSec, cues, plan.tier.name.substringBefore('_'), plan.requiredWebViewLayers, plan.warnings, durations)
+            }
+            val loaded = loadedResult.getOrElse { err ->
+                if (_state.value.projectDir == abs) {
+                    _state.update { it.copy(errorMessage = "打开工程失败：${err.message ?: err.javaClass.simpleName}") }
+                }
+                return@launch
             }
             val latest = _state.value
             if (latest.projectDir != null && latest.projectDir != abs) return@launch
@@ -343,9 +358,12 @@ object FilmEditorSessionHolder {
                     requiredWebViewLayers = loaded.webViewLayers,
                     planWarnings = loaded.warnings,
                     mediaDurationsSec = loaded.durations,
+                    docIssues = loaded.issues,
                     isExpanded = expand,
                     isCollapsedToComposer = !expand,
-                    errorMessage = null,
+                    errorMessage = if (loaded.issues.isNotEmpty()) {
+                        "film.html: ${loaded.issues.first()}" + (if (loaded.issues.size > 1) " (+${loaded.issues.size - 1})" else "")
+                    } else null,
                     statusMessage = if (keepPos) "Synced film.html" else null,
                 )
             }
@@ -511,6 +529,10 @@ object FilmEditorSessionHolder {
         _state.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
+    fun setErrorMessage(message: String?) {
+        _state.update { it.copy(errorMessage = message) }
+    }
+
     /** Progressive 3-tier scrub: instant playhead update; ExoPlayer renders live frames and fallback retriever settles when paused. */
     fun seekTo(sec: Double, dragging: Boolean) {
         val dur = _state.value.durationSec.coerceAtLeast(0.1)
@@ -608,52 +630,81 @@ object FilmEditorSessionHolder {
     }
 
     fun applyUserOps(ops: List<FilmOp>, label: String) {
+        applyUserOpsComputed(label) { _, _, _ -> ops }
+    }
+
+    /**
+     * Applies ops computed from the latest on-disk document under the process-wide
+     * [app.pi.film.doc.FilmFileLock] so UI edits and agent `film apply` calls never clobber each other.
+     */
+    fun applyUserOpsComputed(
+        label: String,
+        compute: (FilmDoc, List<FilmMarker>, app.pi.film.doc.FilmAiState) -> List<FilmOp>,
+    ) {
         val st = _state.value
         val dirPath = st.projectDir ?: return
         if (st.doc == null) return
         scope.launch {
             val dir = File(dirPath)
             val result = withContext(Dispatchers.IO) {
-                val filmFile = File(dir, FilmProtocol.FILM_FILE)
-                // Always apply user edits on top of the latest on-disk film.html so an Agent
-                // edit to other clips is never clobbered by a stale UI snapshot.
-                val diskDoc = if (filmFile.isFile) {
-                    runCatching { FilmDocParser.parse(filmFile.readText(Charsets.UTF_8)) }.getOrNull()
-                } else null
-                val baseDoc = diskDoc ?: st.doc
-                val markers = FilmSidecarStore.loadMarkers(dir)
-                val ai = FilmSidecarStore.loadAiState(dir)
-                val res = FilmOpEngine.applyBatch(
-                    doc = baseDoc,
-                    ops = ops,
-                    actor = FilmOpActor.USER,
-                    markers = markers,
-                    aiState = ai,
-                )
-                if (res.ok) {
-                    val diff = FilmDiff.diff(baseDoc, res.doc)
-                    FilmHistoryStore(dir).record(
-                        filmHtml = baseDoc.rawHtml,
-                        actor = "user",
-                        label = label,
-                        affectedClipIds = res.affectedClipIds,
-                        summary = diff.changes.joinToString("; ") { it.summary }.take(180),
-                        markersJson = FilmSidecarStore.encodeMarkers(markers),
-                        aiJson = FilmSidecarStore.encodeAiState(ai),
-                    )
-                    writeAtomic(filmFile, res.doc.rawHtml)
-                    FilmSidecarStore.saveMarkers(dir, res.markers)
-                    FilmSidecarStore.saveAiState(dir, res.aiState)
-                    val hist = FilmHistoryStore(dir).list()
-                    val durations = st.mediaDurationsSec
-                    val plan = FilmCompiler.compile(res.doc, mediaDurationsSec = durations)
-                    Triple(res, hist, plan)
-                } else {
-                    Triple(res, st.history, null)
+                runCatching {
+                    synchronized(app.pi.film.doc.FilmFileLock.lock) {
+                        val filmFile = File(dir, FilmProtocol.FILM_FILE)
+                        // Always apply user edits on top of the latest on-disk film.html so an Agent
+                        // edit to other clips is never clobbered by a stale UI snapshot.
+                        val diskDoc = if (filmFile.isFile) {
+                            runCatching { FilmDocParser.parse(filmFile.readText(Charsets.UTF_8)) }.getOrNull()
+                        } else null
+                        val baseDoc = diskDoc ?: st.doc
+                        val markers = FilmSidecarStore.loadMarkers(dir)
+                        val ai = FilmSidecarStore.loadAiState(dir)
+                        val ops = compute(baseDoc, markers, ai)
+                        if (ops.isEmpty()) {
+                            Triple<app.pi.film.doc.FilmApplyResult?, List<FilmHistoryEntry>, app.pi.film.render.FilmRenderPlan?>(null, st.history, null)
+                        } else {
+                            val res = FilmOpEngine.applyBatch(
+                                doc = baseDoc,
+                                ops = ops,
+                                actor = FilmOpActor.USER,
+                                markers = markers,
+                                aiState = ai,
+                            )
+                            if (res.ok) {
+                                val diff = FilmDiff.diff(baseDoc, res.doc)
+                                FilmHistoryStore(dir).record(
+                                    filmHtml = baseDoc.rawHtml,
+                                    actor = "user",
+                                    label = "Before: $label",
+                                    affectedClipIds = res.affectedClipIds,
+                                    summary = diff.changes.joinToString("; ") { it.summary }.take(180),
+                                    markersJson = FilmSidecarStore.encodeMarkers(markers),
+                                    aiJson = FilmSidecarStore.encodeAiState(ai),
+                                )
+                                writeAtomic(filmFile, res.doc.rawHtml)
+                                FilmSidecarStore.saveMarkers(dir, res.markers)
+                                FilmSidecarStore.saveAiState(dir, res.aiState)
+                                val hist = FilmHistoryStore(dir).list()
+                                val durations = _state.value.mediaDurationsSec
+                                val plan = FilmCompiler.compile(res.doc, mediaDurationsSec = durations)
+                                Triple(res, hist, plan)
+                            } else {
+                                Triple(res, st.history, null)
+                            }
+                        }
+                    }
                 }
             }
-            val (res, hist, plan) = result
+            val outcome = result.getOrElse { err ->
+                _state.update { it.copy(errorMessage = "编辑失败：${err.message ?: err.javaClass.simpleName}") }
+                return@launch
+            }
+            val res = outcome.first ?: return@launch
+            val hist = outcome.second
+            val plan = outcome.third
             if (res.ok && plan != null) {
+                val issues = res.doc.issues
+                    .filter { it.severity == app.pi.film.doc.FilmIssueSeverity.ERROR }
+                    .map { i -> "L${i.line ?: 0}:${i.column ?: 0} ${i.message}" }
                 _state.update {
                     it.copy(
                         doc = res.doc,
@@ -661,6 +712,7 @@ object FilmEditorSessionHolder {
                         durationSec = plan.totalDurationSec,
                         markers = res.markers,
                         history = hist,
+                        docIssues = issues,
                         executionTierLabel = plan.tier.name.substringBefore('_'),
                         requiredWebViewLayers = plan.requiredWebViewLayers,
                         planWarnings = plan.warnings,
@@ -776,101 +828,174 @@ object FilmEditorSessionHolder {
 
     fun restoreHistory(entryId: String) {
         val dirPath = _state.value.projectDir ?: return
+        stopPlayback()
+        frameCache.evictAll()
         scope.launch {
-            val restored = withContext(Dispatchers.IO) {
-                val dir = File(dirPath)
-                val doc = FilmHistoryStore(dir).restore(entryId) ?: return@withContext null
-                val markers = FilmSidecarStore.loadMarkers(dir)
-                val hist = FilmHistoryStore(dir).list()
-                val durations = probeMediaDurations(dir, doc)
-                val plan = FilmCompiler.compile(doc, mediaDurationsSec = durations)
-                Triple(doc, markers to hist, plan)
-            }
-            if (restored != null) {
-                val plan = restored.third
-                _state.update {
-                    it.copy(
-                        doc = restored.first,
-                        rev = restored.first.contentRev(),
-                        markers = restored.second.first,
-                        history = restored.second.second,
-                        durationSec = plan.totalDurationSec,
-                        executionTierLabel = plan.tier.name.substringBefore('_'),
-                        requiredWebViewLayers = plan.requiredWebViewLayers,
-                        planWarnings = plan.warnings,
-                        statusMessage = "Restored snapshot",
-                        errorMessage = null,
-                    )
+            val restoredResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    synchronized(app.pi.film.doc.FilmFileLock.lock) {
+                        val dir = File(dirPath)
+                        val doc = FilmHistoryStore(dir).restore(entryId) ?: return@synchronized null
+                        val markers = FilmSidecarStore.loadMarkers(dir)
+                        val hist = FilmHistoryStore(dir).list()
+                        val durations = probeMediaDurations(dir, doc)
+                        val plan = FilmCompiler.compile(doc, mediaDurationsSec = durations)
+                        Triple(doc, markers to hist, plan)
+                    }
                 }
-                requestSettledFrame(_state.value.playheadSec, immediate = true)
             }
-        }
-    }
-
-    fun addImportedMedia(path: String, isImage: Boolean, isAudio: Boolean) {
-        val st = _state.value
-        val doc = st.doc ?: return
-        val kind = when {
-            isAudio -> FilmClipKind.SOUND
-            isImage -> FilmClipKind.STILL
-            else -> FilmClipKind.VIDEO
-        }
-        val src = if (st.projectDir != null && path.startsWith(st.projectDir)) {
-            path.removePrefix(st.projectDir).trimStart('/')
-        } else path
-        val probedDur = if (!isImage) {
-            val mmr = MediaMetadataRetriever()
-            try {
-                mmr.setDataSource(path)
-                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { it / 1000.0 }
-            } catch (_: Exception) {
-                null
-            } finally {
-                runCatching { mmr.release() }
+            val restored = restoredResult.getOrElse { err ->
+                _state.update { it.copy(errorMessage = "恢复失败：${err.message ?: err.javaClass.simpleName}") }
+                return@launch
+            } ?: return@launch
+            val plan = restored.third
+            val issues = restored.first.issues
+                .filter { it.severity == app.pi.film.doc.FilmIssueSeverity.ERROR }
+                .map { i -> "L${i.line ?: 0}:${i.column ?: 0} ${i.message}" }
+            _state.update {
+                it.copy(
+                    doc = restored.first,
+                    rev = restored.first.contentRev(),
+                    markers = restored.second.first,
+                    history = restored.second.second,
+                    durationSec = plan.totalDurationSec,
+                    docIssues = issues,
+                    executionTierLabel = plan.tier.name.substringBefore('_'),
+                    requiredWebViewLayers = plan.requiredWebViewLayers,
+                    planWarnings = plan.warnings,
+                    statusMessage = "Restored snapshot",
+                    errorMessage = null,
+                )
             }
-        } else null
-        val clip = FilmClip(
-            id = "clip_${UUID.randomUUID().toString().take(6)}",
-            kind = kind,
-            src = src,
-            fragment = if (isImage) MediaFragment(0.0, 3.0) else MediaFragment(0.0, (probedDur ?: 5.0).coerceAtLeast(0.2)),
-            atSec = st.durationSec.takeIf { it > 0.5 } ?: doc.estimateDurationSec(),
-        )
-        val targetTrack = if (isAudio) {
-            doc.tracks.indexOfFirst { !it.isCaptionTrack && it.clips.all { c -> c.kind == FilmClipKind.SOUND } }
-                .takeIf { it >= 0 } ?: doc.tracks.size
-        } else {
-            doc.tracks.indexOfFirst { !it.isCaptionTrack }.takeIf { it >= 0 } ?: 0
+            requestSettledFrame(_state.value.playheadSec, immediate = true)
         }
-        applyUserOp(FilmOp.AddClip(targetTrack, clip, ensureTrack = true), "Import ${File(path).name}")
     }
 
     fun importMediaUris(context: Context, uris: List<android.net.Uri>) {
-        val dirPath = _state.value.projectDir ?: return
-        if (uris.isEmpty()) return
+        val st = _state.value
+        val dirPath = st.projectDir ?: return
+        if (uris.isEmpty() || st.doc == null) return
         scope.launch {
             val copied = withContext(Dispatchers.IO) {
                 val mediaDir = File(dirPath, "media").apply { mkdirs() }
-                uris.mapNotNull { uri ->
-                    val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-                    val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
-                        ?: when {
-                            mime.startsWith("video/") -> "mp4"
-                            mime.startsWith("audio/") -> "m4a"
-                            else -> "jpg"
+                data class Imported(val rel: String, val kind: String, val durationSec: Double?)
+                val out = ArrayList<Imported>()
+                val mmr = MediaMetadataRetriever()
+                try {
+                    for (uri in uris) {
+                        val mime = context.contentResolver.getType(uri).orEmpty().lowercase().let { m ->
+                            if (m.isNotBlank()) m else {
+                                val name = runCatching {
+                                    context.contentResolver.query(
+                                        uri,
+                                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                        null,
+                                        null,
+                                        null,
+                                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                                }.getOrNull().orEmpty()
+                                android.webkit.MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+                                    .orEmpty()
+                            }
                         }
-                    val fileName = "import_${System.currentTimeMillis().toString(36)}_${UUID.randomUUID().toString().take(4)}.$ext"
-                    val target = File(mediaDir, fileName)
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
-                        } ?: return@mapNotNull null
-                        Triple(target.absolutePath, mime.startsWith("image/"), mime.startsWith("audio/"))
-                    }.getOrNull()
+                        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                            ?: when {
+                                mime.startsWith("video/") -> "mp4"
+                                mime.startsWith("audio/") -> "m4a"
+                                else -> "jpg"
+                            }
+                        val fileName = "import_${System.currentTimeMillis().toString(36)}_${UUID.randomUUID().toString().take(4)}.$ext"
+                        val target = File(mediaDir, fileName)
+                        val ok = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                target.outputStream().use { output -> input.copyTo(output) }
+                            } != null
+                        }.getOrDefault(false)
+                        if (!ok || !target.isFile) continue
+                        val kind = when {
+                            mime.startsWith("audio/") -> "audio"
+                            mime.startsWith("image/") -> "image"
+                            mime.startsWith("video/") -> "video"
+                            else -> "video"
+                        }
+                        var dur: Double? = null
+                        if (kind != "image") {
+                            dur = runCatching {
+                                mmr.setDataSource(target.absolutePath)
+                                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                    ?.toLongOrNull()?.takeIf { it > 0L }?.div(1000.0)
+                            }.getOrNull()
+                        }
+                        val rel = "media/$fileName"
+                        out.add(Imported(rel, kind, dur))
+                    }
+                } finally {
+                    runCatching { mmr.release() }
                 }
+                out
             }
-            for ((path, isImage, isAudio) in copied) {
-                addImportedMedia(path, isImage = isImage, isAudio = isAudio)
+            if (copied.isEmpty()) {
+                _state.update { it.copy(errorMessage = "导入失败：未能读取所选文件") }
+                return@launch
+            }
+            val probedDurations = copied.mapNotNull { c -> c.durationSec?.let { c.rel to it } }.toMap()
+            if (probedDurations.isNotEmpty()) {
+                _state.update { it.copy(mediaDurationsSec = it.mediaDurationsSec + probedDurations) }
+            }
+            applyUserOpsComputed("Import ${copied.size} file(s)") { doc, _, _ ->
+                val durMap = _state.value.mediaDurationsSec
+                val ops = ArrayList<FilmOp>()
+                var visualTrack = doc.tracks.indexOfFirst { t ->
+                    !t.isCaptionTrack && t.clips.isNotEmpty() && t.clips.all { it.kind != FilmClipKind.SOUND && it.kind != FilmClipKind.PAGE }
+                }
+                var audioTrack = doc.tracks.indexOfFirst { t ->
+                    !t.isCaptionTrack && t.clips.isNotEmpty() && t.clips.all { it.kind == FilmClipKind.SOUND }
+                }
+                var nextNew = doc.tracks.size
+                if (visualTrack < 0) visualTrack = nextNew++
+                if (audioTrack < 0) audioTrack = nextNew++
+                fun trackEnd(idx: Int): Double {
+                    val t = doc.tracks.getOrNull(idx) ?: return 0.0
+                    return t.clips.maxOfOrNull { c ->
+                        val inSec = c.fragment.startSec ?: 0.0
+                        val outSec = c.fragment.endSec ?: durMap[c.src] ?: (inSec + 3.0)
+                        val dur = if (c.speedCurve.size >= 2) {
+                            app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(c.speedCurve, inSec, outSec)
+                        } else {
+                            (outSec - inSec) / c.speed.coerceAtLeast(0.1)
+                        }
+                        c.atSec + dur.coerceAtLeast(0.05)
+                    } ?: 0.0
+                }
+                var visualCursor = trackEnd(visualTrack)
+                var audioCursor = trackEnd(audioTrack)
+                val existingIds = doc.allClips().map { it.id }.toMutableSet()
+                for (c in copied) {
+                    val clipKind = when (c.kind) {
+                        "image" -> FilmClipKind.STILL
+                        "audio" -> FilmClipKind.SOUND
+                        else -> FilmClipKind.VIDEO
+                    }
+                    var id = "clip_${UUID.randomUUID().toString().take(6)}"
+                    while (!existingIds.add(id)) id = "clip_${UUID.randomUUID().toString().take(6)}"
+                    val clipDur = if (clipKind == FilmClipKind.STILL) 3.0 else (c.durationSec ?: 5.0).coerceAtLeast(0.2)
+                    val clip = FilmClip(
+                        id = id,
+                        kind = clipKind,
+                        src = c.rel,
+                        fragment = MediaFragment(0.0, clipDur),
+                        atSec = if (clipKind == FilmClipKind.SOUND) audioCursor else visualCursor,
+                    )
+                    if (clipKind == FilmClipKind.SOUND) {
+                        ops.add(FilmOp.AddClip(audioTrack, clip, ensureTrack = true))
+                        audioCursor += clipDur
+                    } else {
+                        ops.add(FilmOp.AddClip(visualTrack, clip, ensureTrack = true))
+                        visualCursor += clipDur
+                    }
+                }
+                ops
             }
         }
     }
@@ -885,10 +1010,27 @@ object FilmEditorSessionHolder {
         _state.update { it.copy(cues = updated, statusMessage = "Caption updated") }
         scope.launch {
             withContext(Dispatchers.IO) {
-                val capTrack = doc.tracks.firstOrNull { it.captionTrack != null }?.captionTrack ?: return@withContext
-                val vttFile = File(dirPath, capTrack.src)
-                val existingDoc = if (vttFile.isFile) FilmCaptions.parseVtt(vttFile.readText(Charsets.UTF_8)) else app.pi.film.audio.CaptionDocument(emptyList())
-                writeAtomic(vttFile, FilmCaptions.formatVtt(existingDoc.copy(cues = updated)))
+                runCatching {
+                    synchronized(app.pi.film.doc.FilmFileLock.lock) {
+                        val dir = File(dirPath)
+                        var remaining = index
+                        for (track in doc.tracks) {
+                            val cap = track.captionTrack ?: continue
+                            val f = File(dir, cap.src)
+                            if (!f.isFile) continue
+                            val existingDoc = FilmCaptions.parseVtt(f.readText(Charsets.UTF_8))
+                            if (remaining in existingDoc.cues.indices) {
+                                val local = existingDoc.cues.toMutableList()
+                                local[remaining] = local[remaining].copy(text = newText)
+                                writeAtomic(f, FilmCaptions.formatVtt(existingDoc.copy(cues = local)))
+                                return@synchronized
+                            }
+                            remaining -= existingDoc.cues.size
+                        }
+                    }
+                }.onFailure { err ->
+                    _state.update { it.copy(errorMessage = "字幕保存失败：${err.message ?: err.javaClass.simpleName}") }
+                }
             }
         }
     }
@@ -950,10 +1092,12 @@ object FilmEditorSessionHolder {
 
     fun startHardwareRender(context: Context, quality: String = "balanced") {
         val st = _state.value
+        if (st.renderActive) return
         val dirPath = st.projectDir ?: return
         val doc = st.doc ?: return
+        _state.update { it.copy(renderActive = true, renderProgress = 0, renderStage = "queued", errorMessage = null, statusMessage = "Render starting…") }
         scope.launch {
-            runCatching {
+            val started = runCatching {
                 withContext(Dispatchers.IO) {
                     val plan = FilmCompiler.compile(doc, mediaDurationsSec = st.mediaDurationsSec)
                     val useMultiLayer = plan.requiresMultiLayerPipeline()
@@ -970,17 +1114,85 @@ object FilmEditorSessionHolder {
                         PiStudioEngine.startRender(context, spec, previewMode = false)
                     }
                 }
-            }.onSuccess { res ->
-                val jobId = res.optString("jobId", "").ifBlank { null }
+            }.getOrElse { err ->
                 _state.update {
                     it.copy(
-                        renderJobId = jobId,
-                        statusMessage = if (jobId != null) "Render started ($jobId)" else "Render queued",
+                        renderActive = false,
+                        renderProgress = 0,
+                        renderStage = "",
+                        errorMessage = "Render failed: ${err.message ?: err.javaClass.simpleName}",
+                        statusMessage = null,
+                    )
+                }
+                return@launch
+            }
+            val jobId = started.optString("jobId", "").ifBlank { null }
+            if (jobId == null) {
+                val directPath = started.optString("hostPath", "").ifBlank { started.optString("path", "") }.ifBlank { null }
+                _state.update {
+                    it.copy(
+                        renderActive = false,
+                        renderProgress = 100,
+                        renderStage = "completed",
+                        renderJobId = null,
+                        lastExportPaths = directPath?.let { p -> listOf(p) } ?: it.lastExportPaths,
+                        statusMessage = directPath?.let { p -> "Rendered: $p" } ?: "Render queued",
                         errorMessage = null,
                     )
                 }
-            }.onFailure { err ->
-                _state.update { it.copy(errorMessage = err.message ?: "Render failed") }
+                return@launch
+            }
+            _state.update { it.copy(renderJobId = jobId, statusMessage = "Render started ($jobId)") }
+            while (true) {
+                delay(500L)
+                val job = app.pi.bridge.MediaJobManager.get(jobId) ?: break
+                when (job.status) {
+                    app.pi.bridge.MediaJobManager.Status.COMPLETED -> {
+                        val out = job.output
+                        val outPath = out?.optString("hostPath", "")?.ifBlank { out.optString("path", "") }?.ifBlank { null }
+                        val bytes = out?.optLong("bytes", 0L) ?: 0L
+                        _state.update {
+                            it.copy(
+                                renderActive = false,
+                                renderProgress = 100,
+                                renderStage = "completed",
+                                renderJobId = null,
+                                lastExportPaths = outPath?.let { p -> listOf(p) } ?: it.lastExportPaths,
+                                statusMessage = outPath?.let { p ->
+                                    "Rendered ${if (bytes > 0) String.format(java.util.Locale.US, "%.1f MB", bytes / 1_000_000.0) + " → " else ""}$p"
+                                } ?: "Render completed",
+                                errorMessage = null,
+                            )
+                        }
+                        break
+                    }
+                    app.pi.bridge.MediaJobManager.Status.FAILED -> {
+                        _state.update {
+                            it.copy(
+                                renderActive = false,
+                                renderProgress = 0,
+                                renderStage = "",
+                                renderJobId = null,
+                                errorMessage = "Render failed: ${job.error ?: "unknown error"}",
+                                statusMessage = null,
+                            )
+                        }
+                        break
+                    }
+                    app.pi.bridge.MediaJobManager.Status.CANCELLED -> {
+                        _state.update {
+                            it.copy(renderActive = false, renderProgress = 0, renderStage = "", renderJobId = null, statusMessage = "Render cancelled", errorMessage = null)
+                        }
+                        break
+                    }
+                    else -> {
+                        val pct = job.progress
+                        val stage = job.stage
+                        _state.update {
+                            if (it.renderActive) it.copy(renderProgress = pct, renderStage = stage, statusMessage = "Rendering $pct% · $stage") else it
+                        }
+                    }
+                }
             }
         }
     }
@@ -1060,7 +1272,16 @@ object FilmEditorSessionHolder {
                 return@launch
             }
 
-            val srcOffsetSec = (activeClip.fragment.startSec ?: 0.0) + (filmSec - activeClip.atSec).coerceAtLeast(0.0) * activeClip.speed
+            val inSecFrame = activeClip.fragment.startSec ?: 0.0
+            val outSecFrame = activeClip.fragment.endSec ?: st.mediaDurationsSec[activeClip.src] ?: (inSecFrame + 3.0)
+            val filmOffsetFrame = (filmSec - activeClip.atSec).coerceAtLeast(0.0)
+            val srcOffsetSec = if (activeClip.speedCurve.size >= 2) {
+                app.pi.film.audio.SpeedCurveMath.filmOffsetToSource(
+                    filmOffsetFrame, inSecFrame, outSecFrame, activeClip.speed, activeClip.speedCurve,
+                )
+            } else {
+                inSecFrame + filmOffsetFrame * activeClip.speed
+            }
             val bucketMs = (srcOffsetSec * 10.0).roundToLong() * 100L
             val cacheKey = "${activeClip.src}@$bucketMs"
             frameCache.get(cacheKey)?.let { hit ->
@@ -1077,12 +1298,12 @@ object FilmEditorSessionHolder {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
                         retriever.getScaledFrameAtTime(
                             bucketMs * 1000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            MediaMetadataRetriever.OPTION_CLOSEST,
                             960,
                             540,
                         )
                     } else {
-                        retriever.getFrameAtTime(bucketMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        retriever.getFrameAtTime(bucketMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                     }
                 } catch (_: Exception) {
                     null
@@ -1107,7 +1328,7 @@ object FilmEditorSessionHolder {
             when (clip.kind) {
                 FilmClipKind.PAGE -> {
                     val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-                    Regex("duration\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.let {
+                    Regex("(?<![-\\w])duration\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.let {
                         if (it > 0.0) out[clip.src] = it
                     }
                 }
@@ -1194,5 +1415,6 @@ object FilmEditorSessionHolder {
         val webViewLayers: Int = 0,
         val warnings: List<String> = emptyList(),
         val durations: Map<String, Double> = emptyMap(),
+        val issues: List<String> = emptyList(),
     )
 }

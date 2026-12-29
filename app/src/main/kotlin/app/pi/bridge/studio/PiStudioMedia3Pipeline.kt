@@ -1413,12 +1413,25 @@ internal object StudioMedia3Pipeline {
         }
 
         // Attach audio tracks with timeline gaps, FilmAudioDsp, fades, keyframe volume automation, and ducking.
+        val audioStreamCache = HashMap<String, Boolean>()
+        fun hasAudioStream(file: File): Boolean = audioStreamCache.getOrPut(file.absolutePath) {
+            val mmr = android.media.MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                !mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO).isNullOrBlank()
+            } catch (_: Exception) {
+                true
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
         for (a in plan.audioClips) {
             val clipObj = plan.layers.firstOrNull { it.clip.id == a.clipId }?.clip
                 ?: app.pi.film.doc.FilmClip(a.clipId, app.pi.film.doc.FilmClipKind.SOUND, a.src)
             val repairFile = app.pi.film.audio.FilmAudioVoices.audioRepairFile(clipObj, projectDir)
             val f = repairFile ?: (if (a.src.startsWith("/")) File(a.src) else File(projectDir, a.src))
             if (!f.isFile) continue
+            if (clipObj.kind == app.pi.film.doc.FilmClipKind.VIDEO && !hasAudioStream(f)) continue
             val itemBuilder = MediaItem.Builder().setUri(Uri.fromFile(f))
             val inMs = (a.inSec * 1000.0).toLong().coerceAtLeast(0L)
             val outMs = a.outSec?.let { (it * 1000.0).toLong() }
