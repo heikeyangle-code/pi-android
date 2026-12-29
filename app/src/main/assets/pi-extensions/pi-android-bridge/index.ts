@@ -1010,7 +1010,7 @@ export default async function (pi: ExtensionAPI) {
 		name: "media_library",
 		label: "Media Library",
 		description:
-			"Read and manage Android device media: browse/list gallery and albums, inspect files, read/write EXIF/XMP (exif: tags/stripAll/inPlace), extract thumbnails/frames/strips/contact sheets, single-pass analyze (metadata + timeline strip + scene cuts + BS.1770-5 audio metrics), scan for black/freeze/scene anomalies, import into the workspace, save to a gallery album. Actions: browse, list, stats, albums, thumbnail, inspect, analyze, frames, strip, contact_sheet, scene_cuts, scan, analyze_audio, exif, import, save. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
+			"Browse Android gallery/albums, inspect media/EXIF/XMP, extract thumbnails/frames/strips, and run single-pass video/audio analysis. Actions: browse, list, stats, albums, thumbnail, inspect, analyze, frames, strip, contact_sheet, scene_cuts, scan, analyze_audio, exif, import, save. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
 		promptSnippet:
 			"Browse gallery (browse/list/stats/albums/thumbnail), inspect media/EXIF, single-pass analyze video+audio, extract frames/strips/contact sheets, detect cuts/anomalies, import or save",
 		promptGuidelines: [
