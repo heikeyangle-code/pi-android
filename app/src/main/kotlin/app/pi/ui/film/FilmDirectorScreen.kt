@@ -1983,6 +1983,26 @@ private fun ColorPanel(state: FilmEditorUiState) {
     }
 
     LazyColumn(
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = tr("调色 · ${clip.id}", "Color · ${clip.id}"),
+                    color = StudioColors.Text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                ChipToggle(tr("重置", "Reset"), active = false) {
+                    exposure = 0f; contrast = 0f; highlights = 0f; shadows = 0f; whites = 0f
+                    blacks = 0f; brilliance = 0f; saturation = 0f; vibrance = 0f
+                    temperature = 0f; tint = 0f; fade = 0f
+                    commit()
+                }
+            }
+        }
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
