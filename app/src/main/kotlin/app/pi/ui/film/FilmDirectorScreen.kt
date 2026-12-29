@@ -77,6 +77,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -733,7 +734,7 @@ private fun ScreeningCanvas(
                 .graphicsLayer {
                     renderEffect = RenderEffect.createColorFilterEffect(
                         AndroidColorMatrixColorFilter(buildColorMatrixValues(liveGrade)),
-                    )
+                    ).asComposeRenderEffect()
                 }
         } else {
             Modifier
