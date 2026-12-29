@@ -1151,23 +1151,46 @@ internal object StudioMedia3Pipeline {
                             if (outMs != null && outMs > inMs) clipCfg.setEndPositionMs(outMs)
                             itemBuilder.setClippingConfiguration(clipCfg.build())
                         }
+                        val fillSpec = if (c.kind != app.pi.film.doc.FilmClipKind.PAGE) {
+                            app.pi.film.treat.FilmFillParser.parse(c.style)
+                        } else null
                         val needsProbeSize = c.kind != app.pi.film.doc.FilmClipKind.PAGE &&
-                            (c.style.orEmpty().contains("width", ignoreCase = true) != c.style.orEmpty().contains("height", ignoreCase = true))
+                            (fillSpec != null ||
+                                c.style.orEmpty().contains("width", ignoreCase = true) != c.style.orEmpty().contains("height", ignoreCase = true))
                         val ownSize = if (needsProbeSize) probeMediaSize(srcFile) else null
                         val placement = app.pi.film.render.FilmCompiler.parseClipPlacement(c, plan.width, plan.height, ownSize = ownSize)
                         val clipFade = c.overrides.firstOrNull { it.isClipLevel }?.fade
                         val clipFadeInMs = ((clipFade?.first ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
                         val clipFadeOutMs = ((clipFade?.second ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
-                        val videoEffects = ArrayList<Effect>(6)
-                        val normRect = if (!placement.isFullFrameOpaque()) {
+                        val videoEffects = ArrayList<Effect>(7)
+                        val boxW = ((placement.width * evenW).toInt().coerceIn(2, evenW)).let { if (it % 2 == 0) it else it - 1 }
+                        val boxH = ((placement.height * evenH).toInt().coerceIn(2, evenH)).let { if (it % 2 == 0) it else it - 1 }
+                        val layoutMode = if (placement.coverFit) {
+                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                        } else {
+                            Presentation.LAYOUT_SCALE_TO_FIT
+                        }
+                        val normRect: StudioTimelineIr.NormalizedRect? = if (fillSpec != null) {
+                            // --of-fill: picture contained in its box, stage behind filled with blurred cover or color.
                             hasCustomPlacement = true
-                            val boxW = ((placement.width * evenW).toInt().coerceIn(2, evenW)).let { if (it % 2 == 0) it else it - 1 }
-                            val boxH = ((placement.height * evenH).toInt().coerceIn(2, evenH)).let { if (it % 2 == 0) it else it - 1 }
-                            val layoutMode = if (placement.coverFit) {
-                                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-                            } else {
-                                Presentation.LAYOUT_SCALE_TO_FIT
-                            }
+                            videoEffects.add(Presentation.createForWidthAndHeight(boxW, boxH, layoutMode))
+                            val srcAspect = ownSize?.let { it.first.toFloat() / it.second.coerceAtLeast(1) }
+                                ?: (boxW.toFloat() / boxH.coerceAtLeast(1))
+                            videoEffects.add(
+                                app.pi.film.treat.FilmFillGlEffect(
+                                    outW = evenW,
+                                    outH = evenH,
+                                    boxX = placement.x,
+                                    boxY = placement.y,
+                                    boxW = placement.width,
+                                    boxH = placement.height,
+                                    srcAspect = srcAspect,
+                                    fill = fillSpec,
+                                ),
+                            )
+                            null
+                        } else if (!placement.isFullFrameOpaque()) {
+                            hasCustomPlacement = true
                             videoEffects.add(Presentation.createForWidthAndHeight(boxW, boxH, layoutMode))
                             StudioTimelineIr.NormalizedRect(
                                 x = placement.x,

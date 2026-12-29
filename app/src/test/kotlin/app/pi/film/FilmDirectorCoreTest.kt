@@ -26,6 +26,7 @@ import app.pi.film.render.FilmCompiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -849,5 +850,25 @@ class FilmDirectorCoreTest {
         assertNotNull(clash)
         assertTrue(clash!!.clash)
         assertEquals(2.0, clash.doc.findClip("b")!!.second.speed, 1e-6)
+    }
+
+    @Test
+    fun fillParserMatchesUpstreamStageFill() {
+        val blurDefault = app.pi.film.treat.FilmFillParser.parse("--of-fill: blur")
+        assertNotNull(blurDefault)
+        assertTrue(blurDefault!!.blur)
+        assertEquals(50f, blurDefault.blurStrength, 1e-4f)
+        val blur80 = app.pi.film.treat.FilmFillParser.parse("left:0; --of-fill: blur 80")
+        assertNotNull(blur80)
+        assertTrue(blur80!!.blur)
+        assertEquals(80f, blur80.blurStrength, 1e-4f)
+        val white = app.pi.film.treat.FilmFillParser.parse("--of-fill: #ffffff")
+        assertNotNull(white)
+        assertFalse(white!!.blur)
+        assertEquals(android.graphics.Color.WHITE, white.colorArgb)
+        val short = app.pi.film.treat.FilmFillParser.parse("--of-fill: #000")
+        assertEquals(android.graphics.Color.BLACK, short!!.colorArgb)
+        assertNull(app.pi.film.treat.FilmFillParser.parse("--of-fill: none"))
+        assertNull(app.pi.film.treat.FilmFillParser.parse("left: 0px"))
     }
 }

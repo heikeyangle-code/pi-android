@@ -485,6 +485,7 @@ data class FilmRenderPlan(
                     t.slowMotionMode != null || t.motionBlurStrength > 0f || t.reverse
             } }) return true
         if (layers.any { !it.colorGrade.isIdentity() }) return true
+        if (layers.any { it.kind != FilmClipKind.PAGE && app.pi.film.treat.FilmFillParser.parse(it.clip.style) != null }) return true
         if (layers.any { clip ->
                 val t = app.pi.film.treat.FilmTreatPlanner.parse(clip.clip)
                 t.sharpen > 0f || kotlin.math.abs(t.clarity) > 1e-4f || t.grain > 0f ||
