@@ -1170,24 +1170,33 @@ internal object StudioMedia3Pipeline {
                         } else {
                             Presentation.LAYOUT_SCALE_TO_FIT
                         }
-                        val normRect: StudioTimelineIr.NormalizedRect? = if (fillSpec != null) {
-                            // --of-fill: picture contained in its box, stage behind filled with blurred cover or color.
+                        val srcAspect = ownSize?.let { it.first.toFloat() / it.second.coerceAtLeast(1) }
+                            ?: (boxW.toFloat() / boxH.coerceAtLeast(1))
+                        // Upstream fillPlan: a plain axis-aligned picture whose own rectangle already covers the
+                        // whole stage has nothing to fill (no background pass needed).
+                        val fillPlain = kotlin.math.abs(placement.rotateDeg) < 0.01f
+                        val fillCoversStage = fillSpec != null && fillPlain && run {
+                            val boxAspect = (placement.width * evenW) / (placement.height * evenH).coerceAtLeast(1e-4f)
+                            val rects = if (placement.coverFit) {
+                                floatArrayOf(0f, 0f, 1f, 1f)
+                            } else if (srcAspect > boxAspect) {
+                                val chh = boxAspect / srcAspect
+                                floatArrayOf(0f, (1f - chh) * 0.5f, 1f, chh)
+                            } else {
+                                val cww = srcAspect / boxAspect
+                                floatArrayOf((1f - cww) * 0.5f, 0f, cww, 1f)
+                            }
+                            val px = placement.x + rects[0] * placement.width
+                            val py = placement.y + rects[1] * placement.height
+                            px <= 0.001f && py <= 0.001f &&
+                                px + rects[2] * placement.width >= 0.999f &&
+                                py + rects[3] * placement.height >= 0.999f
+                        }
+                        val useFill = fillSpec != null && !fillCoversStage
+                        val normRect: StudioTimelineIr.NormalizedRect? = if (useFill) {
+                            // --of-fill: picture in its box, full stage composite built by FilmFillGlEffect.
                             hasCustomPlacement = true
                             videoEffects.add(Presentation.createForWidthAndHeight(boxW, boxH, layoutMode))
-                            val srcAspect = ownSize?.let { it.first.toFloat() / it.second.coerceAtLeast(1) }
-                                ?: (boxW.toFloat() / boxH.coerceAtLeast(1))
-                            videoEffects.add(
-                                app.pi.film.treat.FilmFillGlEffect(
-                                    outW = evenW,
-                                    outH = evenH,
-                                    boxX = placement.x,
-                                    boxY = placement.y,
-                                    boxW = placement.width,
-                                    boxH = placement.height,
-                                    srcAspect = srcAspect,
-                                    fill = fillSpec,
-                                ),
-                            )
                             null
                         } else if (!placement.isFullFrameOpaque()) {
                             hasCustomPlacement = true
@@ -1247,14 +1256,14 @@ internal object StudioMedia3Pipeline {
                             }
                         }
                         val treatSpec = app.pi.film.treat.FilmTreatPlanner.parse(c)
-                        if (treatSpec.flipX || treatSpec.flipY) {
+                        if (!useFill && (treatSpec.flipX || treatSpec.flipY)) {
                             videoEffects.add(
                                 ScaleAndRotateTransformation.Builder()
                                     .setScale(if (treatSpec.flipX) -1f else 1f, if (treatSpec.flipY) -1f else 1f)
                                     .build(),
                             )
                         }
-                        if (kotlin.math.abs(placement.rotateDeg) > 0.01f) {
+                        if (!useFill && kotlin.math.abs(placement.rotateDeg) > 0.01f) {
                             videoEffects.add(
                                 ScaleAndRotateTransformation.Builder()
                                     .setRotationDegrees(placement.rotateDeg)
@@ -1262,31 +1271,55 @@ internal object StudioMedia3Pipeline {
                             )
                         }
                         appendColorEffects(videoEffects, layer.colorGrade)
-                        if (treatSpec.sharpen > 0f || treatSpec.clarity != 0f || treatSpec.grain > 0f ||
-                            treatSpec.vignette != 0f || treatSpec.denoiseStrength > 0f) {
+                        val cssFilter = app.pi.film.treat.FilmCssFilterParser.parse(c.style)
+                        if (useFill) {
+                            // Fill composite: foreground finish + CSS filter, background blur/color, one layer.
                             videoEffects.add(
-                                app.pi.film.treat.FilmFinishGlEffect(
-                                    sharpen = treatSpec.sharpen,
-                                    clarity = treatSpec.clarity,
-                                    grain = treatSpec.grain,
-                                    vignette = treatSpec.vignette,
-                                    denoise = treatSpec.denoiseStrength / 100f,
-                                    stageWidth = plan.width.toFloat(),
-                                    stageHeight = plan.height.toFloat(),
+                                app.pi.film.treat.FilmFillGlEffect(
+                                    inW = boxW,
+                                    inH = boxH,
+                                    outW = evenW,
+                                    outH = evenH,
+                                    boxX = placement.x,
+                                    boxY = placement.y,
+                                    boxW = placement.width,
+                                    boxH = placement.height,
+                                    srcAspect = srcAspect,
+                                    coverFit = placement.coverFit,
+                                    rotateDeg = placement.rotateDeg,
+                                    flipX = treatSpec.flipX,
+                                    flipY = treatSpec.flipY,
+                                    fill = fillSpec!!,
+                                    finish = treatSpec,
+                                    cssFilter = cssFilter,
                                 ),
                             )
+                        } else {
+                            if (treatSpec.sharpen > 0f || treatSpec.clarity != 0f || treatSpec.grain > 0f ||
+                                treatSpec.vignette != 0f || treatSpec.denoiseStrength > 0f) {
+                                videoEffects.add(
+                                    app.pi.film.treat.FilmFinishGlEffect(
+                                        sharpen = treatSpec.sharpen,
+                                        clarity = treatSpec.clarity,
+                                        grain = treatSpec.grain,
+                                        vignette = treatSpec.vignette,
+                                        denoise = treatSpec.denoiseStrength / 100f,
+                                        stageWidth = plan.width.toFloat(),
+                                        stageHeight = plan.height.toFloat(),
+                                    ),
+                                )
+                            }
+                            val cssFilterEffect = app.pi.film.treat.FilmCssFilterGlEffect(
+                                brightness = cssFilter.brightness,
+                                contrast = cssFilter.contrast,
+                                saturate = cssFilter.saturate,
+                                grayscale = cssFilter.grayscale,
+                                sepia = cssFilter.sepia,
+                                hueRotateDeg = cssFilter.hueRotateDeg,
+                                invert = cssFilter.invert,
+                            )
+                            if (!cssFilterEffect.isNoOp()) videoEffects.add(cssFilterEffect)
                         }
-                        val cssFilter = app.pi.film.treat.FilmCssFilterParser.parse(c.style)
-                        val cssFilterEffect = app.pi.film.treat.FilmCssFilterGlEffect(
-                            brightness = cssFilter.brightness,
-                            contrast = cssFilter.contrast,
-                            saturate = cssFilter.saturate,
-                            grayscale = cssFilter.grayscale,
-                            sepia = cssFilter.sepia,
-                            hueRotateDeg = cssFilter.hueRotateDeg,
-                            invert = cssFilter.invert,
-                        )
-                        if (!cssFilterEffect.isNoOp()) videoEffects.add(cssFilterEffect)
                         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
                             .setFrameRate(plan.fps)
                             .setRemoveAudio(true)
