@@ -5,7 +5,24 @@ description: Author, inspect, edit, review, mix, render, and export OpenFilm Pro
 
 # OpenFilm on Pi Android Director
 
-Pi Android runs OpenFilm **natively inside the App** using the Jetpack Media3 1.11.1 hardware pipeline and zero-copy WebView OES overlay — no desktop Electron, Playwright, Node server, or FFmpeg is required. Both **PRoot/Proroot Ubuntu** and **Termux (TAWCROOT)** share the exact same `pimedia film` CLI and built-in `film` tool, gated by the **Hardware Studio Engine (`video_engine`)** capability switch.
+Pi Android runs OpenFilm **natively inside the App** using the Jetpack Media3 1.11.1 hardware pipeline and zero-copy WebView OES overlay — no desktop Electron, Playwright, Node server, or FFmpeg is required. Both **PRoot/Proroot Ubuntu** and **Termux (TAWCROOT)** share the exact same `pimedia film` CLI and built-in `film` tool, gated by the **Hardware Studio Engine (`video_engine`)** capability switch. Prefer the `film` tool over shelling out to `pimedia film`.
+
+## Which Tool When (Read This First)
+
+One default front door for all video/film work: **`film`**.
+
+| What the user wants | Use this | Not this |
+| --- | --- | --- |
+| 做/剪一条视频、多轨影片、加字幕、调色、混音、导出（剪映 / PR / 达芬奇 / FCPXML / SRT / VTT）、AI 审片 | **`film` tool** on a `film.html` project | `studio`, raw ffmpeg/CLI scripts |
+| 只是做一个「单个 HTML 动画画面」（HyperFrames：GSAP / CSS / Lottie / WebGL / 片头 / 文字动效），或把几段现成片段按 JSON 时间线直接合成 | `studio` tool (+ HyperFrames skill) | `film` multi-track ops |
+| 找素材、看素材、抽帧、量响度/节拍 | `media_library` tool | `film` / `studio` |
+| 拆解/复刻一条参考视频 | `reverse-any-video` skill, then build the result with `film` | — |
+
+Rules:
+- If the user says「剪个片子 / 做个视频 / 多轨 / 加字幕 / 配乐 / 调色 / 导出」→ **`film`**（若还没有工程，先 `film(action="init")`）。
+- If the user only wants one animated HTML/CSS/GSAP/WebGL shot (no multi-track timeline, no film project) → **`studio`**.
+- `pimedia film ...` CLI and the `film` tool hit the exact same `/app/film/*` bridge — **prefer the `film` tool**; use `pimedia` only in terminal-oriented tasks or HyperFrames scaffold (`pimedia init/catalog/add`).
+- The native Director Console (`film.html` + `.openfilm/`) is the single source of truth: the user may be watching/editing it live. Always `inspect` → `apply(baseRev)` → `look`/`diff`.
 
 ## Authoring & Collaboration Contract
 

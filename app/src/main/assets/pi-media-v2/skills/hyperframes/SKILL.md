@@ -7,6 +7,13 @@ description: Author and render deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/Web
 
 HyperFrames turns a single deterministic `index.html` composition into a frame-accurate hardware-encoded video. On Pi Android, **there is no desktop Framey app, no cloud login, and no telemetry** — Media3 handles hardware `<video>` decode, multi-track `<audio>` mixing, and `MediaCodec` encoding while HyperFrames owns all visual layout, typography, captions, transitions, color styling, and motion through a zero-copy system WebView OES overlay.
 
+## Scope on Pi Android (When to Use Studio vs Film)
+
+- **Use `studio` (this skill)** for a **single** deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/WebGL composition (`index.html`), e.g. one animated title/shot/effect, or a flat JSON clip timeline. 461 offline components via `pimedia catalog/add`.
+- **Use `film` (openfilm skill)** for any **multi-track film project** (`film.html`): several clips/tracks, HTML layers above/between/below video, subtitles, color grade, audio DSP/mix, history/undo, NLE export, and the native Director Console the user edits live.
+- To use a HyperFrames page inside a film: make it expose `window.film.frame(t)` (and optional `duration`), then reference it as a `page` clip in `film.html` — do not duplicate the film timeline inside one giant HyperFrames HTML.
+- If in doubt between the two: multi-clip / user-editable project → `film`; one-off animated shot → `studio`.
+
 ## Authoring Contract (Deterministic & Seek-Driven)
 
 1. **Root composition attributes** on `<div data-composition-id="root" data-width="1080" data-height="1920" data-fps="30" data-duration="10s">`:
