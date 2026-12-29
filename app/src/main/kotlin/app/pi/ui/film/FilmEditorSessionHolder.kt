@@ -643,8 +643,7 @@ object FilmEditorSessionHolder {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val plan = FilmCompiler.compile(doc)
-                    val useMultiLayer = plan.tier == app.pi.film.render.FilmExecutionTier.M2_MULTILAYER_COMPOSITOR ||
-                        plan.tier == app.pi.film.render.FilmExecutionTier.M3_PREPASS_AND_COMPOSITE
+                    val useMultiLayer = plan.requiresMultiLayerPipeline()
                     if (useMultiLayer) {
                         PiStudioEngine.startFilmMultiLayerRender(
                             context = context,

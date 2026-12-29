@@ -306,6 +306,8 @@ class FilmDspAndStabilizerTest {
 
         // SpectralCleanFilter runs cleanly across chunks & keeps steady noise output finite and attenuated.
         val clean = app.pi.film.audio.SpectralCleanFilter(noise = 0.8, echo = 0.4)
+        assertEquals(2048 + 40 * 512, clean.latencyFrames)
+        assertEquals(22 * 240, app.pi.film.audio.VoiceEnhanceFilter(0.5, 48000).latencyFrames)
         var rng = 42
         fun nextRand(): Float {
             rng = rng * 1664525 + 1013904223

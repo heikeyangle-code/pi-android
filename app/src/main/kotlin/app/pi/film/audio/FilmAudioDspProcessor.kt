@@ -29,6 +29,9 @@ class FilmAudioDspProcessor(
     private var placeFilter: PlaceFilter? = null
     private var scratchL = FloatArray(0)
     private var scratchR = FloatArray(0)
+    private var totalLatencyFrames = 0
+    private var pendingDropFrames = 0
+    private var flushedTail = false
 
     private val enhanceAmount: Double get() = (audio?.enhance ?: 0.0).coerceIn(0.0, 1.0)
     private val denoiseAmount: Double get() = (audio?.denoise ?: 0.0).coerceIn(0.0, 1.0)
@@ -70,6 +73,9 @@ class FilmAudioDspProcessor(
         placeFilter = placeName?.takeIf { placeWet > 1e-4 }?.let {
             PlaceFilter(it, placeWet, inputAudioFormat.sampleRate)
         }
+        totalLatencyFrames = (spectralClean?.latencyFrames ?: 0) + (voiceEnhance?.latencyFrames ?: 0)
+        pendingDropFrames = totalLatencyFrames
+        flushedTail = false
         return inputAudioFormat
     }
 
@@ -79,6 +85,8 @@ class FilmAudioDspProcessor(
         spectralClean?.reset()
         voiceEnhance?.reset()
         placeFilter?.reset()
+        pendingDropFrames = totalLatencyFrames
+        flushedTail = false
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -89,10 +97,7 @@ class FilmAudioDspProcessor(
         val frames = remaining / bytesPerFrame
         if (frames <= 0) return
 
-        if (scratchL.size < frames) {
-            scratchL = FloatArray(frames)
-            scratchR = FloatArray(frames)
-        }
+        ensureScratch(frames)
         val l = scratchL
         val r = scratchR
         for (i in 0 until frames) {
@@ -101,7 +106,52 @@ class FilmAudioDspProcessor(
             l[i] = sL
             r[i] = sR
         }
+        runChainAndEmit(l, r, frames, channels, bytesPerFrame)
+    }
 
+    override fun onQueueEndOfStream() {
+        if (flushedTail || totalLatencyFrames <= 0) return
+        flushedTail = true
+        val channels = inputAudioFormat.channelCount
+        val bytesPerFrame = channels * 2
+        val emitMax = (totalLatencyFrames - pendingDropFrames).coerceAtLeast(0)
+        if (emitMax <= 0) {
+            pendingDropFrames -= totalLatencyFrames
+            return
+        }
+        val out = replaceOutputBuffer(emitMax * bytesPerFrame)
+        val g = gainLinear.toFloat()
+        var remaining = totalLatencyFrames
+        val chunkSize = 2048
+        ensureScratch(chunkSize)
+        while (remaining > 0) {
+            val n = minOf(remaining, chunkSize)
+            scratchL.fill(0f, 0, n)
+            scratchR.fill(0f, 0, n)
+            runDspChain(scratchL, scratchR, n)
+            val drop = minOf(pendingDropFrames, n)
+            pendingDropFrames -= drop
+            for (i in drop until n) {
+                val outL = (scratchL[i] * g).coerceIn(-1f, 1f)
+                out.putShort((outL * 32767f).toInt().toShort())
+                if (channels == 2) {
+                    val outR = (scratchR[i] * g).coerceIn(-1f, 1f)
+                    out.putShort((outR * 32767f).toInt().toShort())
+                }
+            }
+            remaining -= n
+        }
+        out.flip()
+    }
+
+    private fun ensureScratch(frames: Int) {
+        if (scratchL.size < frames) {
+            scratchL = FloatArray(frames)
+            scratchR = FloatArray(frames)
+        }
+    }
+
+    private fun runDspChain(l: FloatArray, r: FloatArray, frames: Int) {
         // 1. Stereo channel routing & balance (matches OpenFilm clipChain order).
         if (!audio?.channels.isNullOrBlank() || abs(audio?.balance ?: 0.0) > 1e-4) {
             FilmAudioDsp.applyChannelsAndBalance(
@@ -124,11 +174,21 @@ class FilmAudioDspProcessor(
         }
         // 6. Acoustic space / device filter (`Place`).
         placeFilter?.processStereoInPlace(l, r, length = frames)
+    }
+
+    private fun runChainAndEmit(l: FloatArray, r: FloatArray, frames: Int, channels: Int, bytesPerFrame: Int) {
+        runDspChain(l, r, frames)
+
+        // Drop leading lookahead latency frames so audio stays lip-synced to sample 0.
+        val drop = minOf(pendingDropFrames, frames)
+        pendingDropFrames -= drop
+        val emitFrames = frames - drop
+        if (emitFrames <= 0) return
 
         // 7. Gain + soft clip guard, back to PCM16.
-        val out = replaceOutputBuffer(frames * bytesPerFrame)
+        val out = replaceOutputBuffer(emitFrames * bytesPerFrame)
         val g = gainLinear.toFloat()
-        for (i in 0 until frames) {
+        for (i in drop until frames) {
             val outL = (l[i] * g).coerceIn(-1f, 1f)
             out.putShort((outL * 32767f).toInt().toShort())
             if (channels == 2) {

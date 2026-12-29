@@ -174,6 +174,36 @@ data class FilmRenderPlan(
     val warnings: List<String>,
     val requiredWebViewLayers: Int,
 ) {
+    /**
+     * Returns true when this plan must use `PiStudioMedia3Pipeline.buildMultiLayerComposition()`
+     * so no OpenFilm layer or effect is silently dropped.
+     *
+     * Legacy `toStudioSpecJson()` only carries flat video/still cuts, linear volume, fades,
+     * and speed — it drops `PAGE` (HTML/iframe) layers, ACEScct color grades, `.cube`/`.ctf`/`.clf`
+     * LUTs, stabilize/deflicker pre-passes, and `FilmAudioDspProcessor` effects
+     * (`channels`, `balance`, `eq`, `voiceClean`, `enhance`, `denoise`, `dereverb`, `place`, `wet`).
+     */
+    fun requiresMultiLayerPipeline(): Boolean {
+        if (tier == FilmExecutionTier.M2_MULTILAYER_COMPOSITOR ||
+            tier == FilmExecutionTier.M3_PREPASS_AND_COMPOSITE
+        ) return true
+        if (layers.any { it.kind == FilmClipKind.PAGE }) return true
+        if (layers.any { !it.colorGrade.isIdentity() }) return true
+        if (audioClips.any { a ->
+                val dsp = a.audioDsp
+                a.voiceCleanAmount > 1e-4 ||
+                    !dsp?.channels.isNullOrBlank() ||
+                    kotlin.math.abs(dsp?.balance ?: 0.0) > 1e-4 ||
+                    (dsp?.eq != null && dsp.eq.any { kotlin.math.abs(it) > 1e-4 }) ||
+                    (dsp?.enhance ?: 0.0) > 1e-4 ||
+                    (dsp?.denoise ?: 0.0) > 1e-4 ||
+                    (dsp?.dereverb ?: 0.0) > 1e-4 ||
+                    (!dsp?.place.isNullOrBlank() && (dsp?.wet ?: 0.5) > 1e-4)
+            }
+        ) return true
+        return false
+    }
+
     /** Converts this plan into the JSON spec consumed by existing `PiStudioEngine`. */
     fun toStudioSpecJson(projectDirPath: String, outputPath: String? = null, quality: String = "balanced"): org.json.JSONObject {
         val clipsArr = org.json.JSONArray()

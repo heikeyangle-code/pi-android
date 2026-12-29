@@ -287,4 +287,74 @@ class FilmDirectorCoreTest {
         assertEquals(0.5f, pxBox.boxW!!, 1e-4f)
         assertEquals(0.5f, pxBox.boxH!!, 1e-4f)
     }
+
+    @Test
+    fun requiresMultiLayerPipelineRoutesAllRichM1Projects() {
+        // 1. Pure single muted video (M0_PASSTHROUGH) -> false (stays on fast studio path)
+        val m0Html = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body><section><video id="v1" src="assets/v1.mp4#t=0,4" muted></video></section></body></html>
+        """.trimIndent()
+        val m0Plan = FilmCompiler.compile(FilmDocParser.parse(m0Html))
+        assertEquals(app.pi.film.render.FilmExecutionTier.M0_PASSTHROUGH, m0Plan.tier)
+        assertFalse(m0Plan.requiresMultiLayerPipeline())
+
+        // 2. Single video + plain volume/fade (no page/grade/DSP) -> false
+        val plainM1Html = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body><section><video id="v1" src="assets/v1.mp4#t=0,4" volume="0.8"></video></section></body></html>
+        """.trimIndent()
+        val plainM1Plan = FilmCompiler.compile(FilmDocParser.parse(plainM1Html))
+        assertEquals(app.pi.film.render.FilmExecutionTier.M1_HARDWARE_COMPOSITE, plainM1Plan.tier)
+        assertFalse(plainM1Plan.requiresMultiLayerPipeline())
+
+        // 3. Single video + 1 top HTML page (M1) -> true (must NOT drop PAGE layer)
+        val topPageHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body>
+              <section><iframe id="title" src="scenes/title.html#t=0,4"></iframe></section>
+              <section><video id="v1" src="assets/v1.mp4#t=0,4"></video></section>
+            </body></html>
+        """.trimIndent()
+        val topPagePlan = FilmCompiler.compile(FilmDocParser.parse(topPageHtml))
+        assertEquals(app.pi.film.render.FilmExecutionTier.M1_HARDWARE_COMPOSITE, topPagePlan.tier)
+        assertTrue(topPagePlan.requiresMultiLayerPipeline())
+
+        // 4. Single video + ACEScct color grade (M1) -> true (must NOT drop grade)
+        val gradedHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body><section><video id="v1" src="assets/v1.mp4#t=0,4" style="--color-exposure: 0.6; --color-contrast: 25"></video></section></body></html>
+        """.trimIndent()
+        val gradedPlan = FilmCompiler.compile(FilmDocParser.parse(gradedHtml))
+        assertEquals(app.pi.film.render.FilmExecutionTier.M1_HARDWARE_COMPOSITE, gradedPlan.tier)
+        assertTrue(gradedPlan.requiresMultiLayerPipeline())
+
+        // 5. Single video + audio.enhance (M1) -> true (must NOT drop audio DSP)
+        val enhanceHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body><section><video id="v1" src="assets/v1.mp4#t=0,4" overrides='[{"audio":{"enhance":0.7}}]'></video></section></body></html>
+        """.trimIndent()
+        val enhancePlan = FilmCompiler.compile(FilmDocParser.parse(enhanceHtml))
+        assertEquals(app.pi.film.render.FilmExecutionTier.M1_HARDWARE_COMPOSITE, enhancePlan.tier)
+        assertTrue(enhancePlan.requiresMultiLayerPipeline())
+
+        // 6. Single video + audio.place (M1) -> true (must NOT drop room acoustics)
+        val placeHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body><section><video id="v1" src="assets/v1.mp4#t=0,4" overrides='[{"audio":{"place":"room"}}]'></video></section></body></html>
+        """.trimIndent()
+        val placePlan = FilmCompiler.compile(FilmDocParser.parse(placeHtml))
+        assertEquals(app.pi.film.render.FilmExecutionTier.M1_HARDWARE_COMPOSITE, placePlan.tier)
+        assertTrue(placePlan.requiresMultiLayerPipeline())
+
+        // 7. Single video + .cube LUT (M1) -> true (must NOT drop LUT)
+        val lutHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body><section><video id="v1" src="assets/v1.mp4#t=0,4" style="--of-lut: luts/film.cube"></video></section></body></html>
+        """.trimIndent()
+        val lutPlan = FilmCompiler.compile(FilmDocParser.parse(lutHtml))
+        assertEquals(app.pi.film.render.FilmExecutionTier.M1_HARDWARE_COMPOSITE, lutPlan.tier)
+        assertTrue(lutPlan.requiresMultiLayerPipeline())
+    }
 }
+

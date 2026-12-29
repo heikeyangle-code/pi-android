@@ -1044,6 +1044,7 @@ internal object StudioMedia3Pipeline {
                                     videoFile = srcFile,
                                     inSec = inMs / 1000.0,
                                     outSec = outMs?.let { it / 1000.0 },
+                                    cacheDir = File(projectDir, ".openfilm/cache"),
                                 )
                                 if (analysis != null) {
                                     if (treat.stabilizeStrength > 0f) {
@@ -1102,6 +1103,11 @@ internal object StudioMedia3Pipeline {
                             .setFrameRate(plan.fps)
                             .setRemoveAudio(true)
                             .setEffects(Effects(emptyList(), videoEffects))
+                        if (c.kind == app.pi.film.doc.FilmClipKind.VIDEO) {
+                            StudioMedia3Effects.buildSpeedProvider(c.speed.toFloat(), emptyList())?.let {
+                                editedBuilder.setSpeed(SpeedParameters(it, true))
+                            }
+                        }
                         seqBuilder.addItem(editedBuilder.build())
                         cursorMs = startMs + clipDurMs
                     }
@@ -1180,14 +1186,15 @@ internal object StudioMedia3Pipeline {
             val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
             val atMs = (a.atSec * 1000.0).toLong().coerceAtLeast(0L)
             if (atMs > 0L) seqBuilder.addGap(atMs * 1000L)
-            seqBuilder.addItem(
-                EditedMediaItem.Builder(itemBuilder.build())
-                    .setRemoveVideo(true)
-                    .apply {
-                        if (audioProcs.isNotEmpty()) setEffects(Effects(audioProcs, emptyList()))
-                    }
-                    .build(),
-            )
+            val audioEditedBuilder = EditedMediaItem.Builder(itemBuilder.build())
+                .setRemoveVideo(true)
+                .apply {
+                    if (audioProcs.isNotEmpty()) setEffects(Effects(audioProcs, emptyList()))
+                }
+            StudioMedia3Effects.buildSpeedProvider(a.speed.toFloat(), emptyList())?.let {
+                audioEditedBuilder.setSpeed(SpeedParameters(it, a.audioDsp?.preservesPitch ?: true))
+            }
+            seqBuilder.addItem(audioEditedBuilder.build())
             sequences.add(seqBuilder.build())
         }
 

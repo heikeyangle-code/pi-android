@@ -275,8 +275,7 @@ object FilmBridgeHandlers {
         val preview = params.optBoolean("preview", false)
         val outputPath = params.optString("outputPath", "").ifBlank { null }
         val plan = FilmCompiler.compile(doc, fps = fps)
-        val useMultiLayer = plan.tier == app.pi.film.render.FilmExecutionTier.M2_MULTILAYER_COMPOSITOR ||
-            plan.tier == app.pi.film.render.FilmExecutionTier.M3_PREPASS_AND_COMPOSITE
+        val useMultiLayer = plan.requiresMultiLayerPipeline()
         if (useMultiLayer) {
             return PiStudioEngine.startFilmMultiLayerRender(
                 context = context,

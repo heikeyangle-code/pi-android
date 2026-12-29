@@ -42,8 +42,19 @@ object FilmMotionAnalyzer {
         outSec: Double? = null,
         sampleFps: Double = 15.0,
         maxFrames: Int = 360,
+        cacheDir: File? = null,
     ): FilmPrepassAnalysis? {
         if (!videoFile.isFile) return null
+        val cacheFile = cacheDir?.let { dir ->
+            val keyRaw = "${videoFile.absolutePath}|${videoFile.length()}|${videoFile.lastModified()}|$inSec|$outSec|$sampleFps|$maxFrames|v${FilmStabilizer.STEADY_VERSION}"
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(keyRaw.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }.take(16)
+            File(dir, "motion-$digest.json")
+        }
+        if (cacheFile != null && cacheFile.isFile) {
+            runCatching { readCache(cacheFile) }.getOrNull()?.let { return it }
+        }
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(videoFile.absolutePath)
@@ -99,15 +110,54 @@ object FilmMotionAnalyzer {
                 bands.add(FilmDeflicker.measureBands(grey, aw, ah))
                 prevGrey = grey
             }
-            FilmPrepassAnalysis(
+            val result = FilmPrepassAnalysis(
                 motion = FilmStabilizer.MotionData(vidW, vidH, times, moves),
                 deflickerBands = bands,
             )
+            if (cacheFile != null) {
+                runCatching { writeCache(cacheFile, result) }
+            }
+            result
         } catch (_: Exception) {
             null
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun writeCache(file: File, data: FilmPrepassAnalysis) {
+        file.parentFile?.mkdirs()
+        val obj = org.json.JSONObject().apply {
+            put("w", data.motion.width)
+            put("h", data.motion.height)
+            put("times", org.json.JSONArray(data.motion.timesSec.toList()))
+            val mvArr = org.json.JSONArray()
+            for (m in data.motion.moves) mvArr.put(org.json.JSONArray(m.toList()))
+            put("moves", mvArr)
+            val bArr = org.json.JSONArray()
+            for (b in data.deflickerBands) bArr.put(org.json.JSONArray(b.map { it.toDouble() }))
+            put("bands", bArr)
+        }
+        file.writeText(obj.toString(), Charsets.UTF_8)
+    }
+
+    private fun readCache(file: File): FilmPrepassAnalysis {
+        val obj = org.json.JSONObject(file.readText(Charsets.UTF_8))
+        val w = obj.getInt("w")
+        val h = obj.getInt("h")
+        val tArr = obj.getJSONArray("times")
+        val times = DoubleArray(tArr.length()) { tArr.getDouble(it) }
+        val mvArr = obj.getJSONArray("moves")
+        val moves = Array(mvArr.length()) { i ->
+            val row = mvArr.getJSONArray(i)
+            doubleArrayOf(row.getDouble(0), row.getDouble(1), row.getDouble(2))
+        }
+        val bArr = obj.getJSONArray("bands")
+        val bands = List(bArr.length()) { i ->
+            val row = bArr.getJSONArray(i)
+            FloatArray(row.length()) { j -> row.getDouble(j).toFloat() }
+        }
+        return FilmPrepassAnalysis(FilmStabilizer.MotionData(w, h, times, moves), bands)
     }
 }
 

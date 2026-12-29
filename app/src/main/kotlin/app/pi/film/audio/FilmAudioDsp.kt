@@ -239,6 +239,8 @@ class VoiceEnhanceFilter(
     private val hissFilter = BiquadFilterState(FilmAudioDsp.twoPoles(sampleRate, 5500.0, "over"))
     private val pieceSize = (sampleRate * 0.005).toInt().coerceAtLeast(32)
     private val ahead = VOICE_AFTER + 1
+    /** Lookahead latency in audio frames (matches OpenFilm `(ahead + 1) * PIECE`). */
+    val latencyFrames: Int = (ahead + 1) * pieceSize
     private val held = ahead + 2
     private val kept = VOICE_BEFORE + VOICE_AFTER + 2
     private val lBuf = FloatArray(held * pieceSize)
