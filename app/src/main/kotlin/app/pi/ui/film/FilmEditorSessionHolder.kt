@@ -80,6 +80,9 @@ data class FilmEditorUiState(
     val executionTierLabel: String = "M1",
     val requiredWebViewLayers: Int = 0,
     val planWarnings: List<String> = emptyList(),
+    val abLoopEnabled: Boolean = false,
+    val waveforms: Map<String, FloatArray> = emptyMap(),
+    val scopeData: app.pi.film.color.FilmScopeData? = null,
 ) {
     val hasActiveProject: Boolean get() = projectDir != null && doc != null
 
@@ -186,6 +189,7 @@ object FilmEditorSessionHolder {
                 )
             }
             requestSettledFrame(targetTime, immediate = true)
+            refreshWaveforms(dir.absolutePath, loaded.doc)
         }
     }
 
@@ -218,6 +222,9 @@ object FilmEditorSessionHolder {
 
     fun setTab(tab: FilmEditorTab) {
         _state.update { it.copy(activeTab = tab) }
+        if (tab == FilmEditorTab.COLOR) {
+            refreshScopeIfNeeded(_state.value.scrubPreviewBitmap)
+        }
     }
 
     fun setAnnotateMode(enabled: Boolean) {
@@ -236,8 +243,88 @@ object FilmEditorSessionHolder {
         _state.update { it.copy(rangeStartSec = startSec, rangeEndSec = endSec) }
     }
 
+    fun setRangeInAtPlayhead() {
+        val t = _state.value.playheadSec
+        _state.update { it.copy(rangeStartSec = t, rangeEndSec = it.rangeEndSec?.takeIf { e -> e > t + 0.1 }, statusMessage = "In @ ${FilmCaptions.formatTimecode(t)}") }
+    }
+
+    fun setRangeOutAtPlayhead() {
+        val t = _state.value.playheadSec
+        val start = _state.value.rangeStartSec ?: 0.0
+        if (t <= start + 0.1) {
+            _state.update { it.copy(errorMessage = "Out must be after In") }
+            return
+        }
+        _state.update { it.copy(rangeStartSec = start, rangeEndSec = t, abLoopEnabled = true, statusMessage = "A/B loop ${FilmCaptions.formatTimecode(start)}–${FilmCaptions.formatTimecode(t)}") }
+    }
+
+    fun toggleAbLoop() {
+        _state.update { it.copy(abLoopEnabled = !it.abLoopEnabled && it.rangeStartSec != null && it.rangeEndSec != null) }
+    }
+
+    fun clearRange() {
+        _state.update { it.copy(rangeStartSec = null, rangeEndSec = null, abLoopEnabled = false) }
+    }
+
+    fun refreshScopeIfNeeded(bmp: Bitmap?) {
+        if (bmp == null || _state.value.activeTab != FilmEditorTab.COLOR) return
+        scope.launch {
+            val scopeData = withContext(Dispatchers.Default) {
+                val w = bmp.width.coerceAtLeast(1)
+                val h = bmp.height.coerceAtLeast(1)
+                val pixels = IntArray(w * h)
+                bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+                app.pi.film.color.FilmScopeData.computeFromArgb(pixels, w, h)
+            }
+            _state.update { it.copy(scopeData = scopeData) }
+        }
+    }
+
+    fun refreshWaveforms(dirPath: String, doc: FilmDoc) {
+        scope.launch {
+            val peaksMap = withContext(Dispatchers.IO) {
+                val out = LinkedHashMap<String, FloatArray>()
+                for (clip in doc.allClips()) {
+                    if (clip.kind != FilmClipKind.VIDEO && clip.kind != FilmClipKind.SOUND) continue
+                    val file = if (clip.src.startsWith("/")) File(clip.src) else File(dirPath, clip.src)
+                    if (!file.isFile) continue
+                    app.pi.film.audio.FilmWaveformExtractor.extractPeaks(file)?.let { out[clip.id] = it }
+                }
+                out
+            }
+            if (peaksMap.isNotEmpty()) {
+                _state.update { it.copy(waveforms = peaksMap) }
+            }
+        }
+    }
+
+    fun updateSelectedAudioDsp(
+        enhance: Double? = null,
+        denoise: Double? = null,
+        dereverb: Double? = null,
+        place: String? = null,
+        wet: Double? = null,
+        eq: List<Double>? = null,
+        clearPlace: Boolean = false,
+    ) {
+        val clip = _state.value.selectedClip ?: return
+        val existing = clip.overrides.firstOrNull { it.isClipLevel }?.audio ?: app.pi.film.doc.FilmAudioOverride()
+        val next = existing.copy(
+            enhance = enhance ?: existing.enhance,
+            denoise = denoise ?: existing.denoise,
+            dereverb = dereverb ?: existing.dereverb,
+            place = if (clearPlace) null else (place ?: existing.place),
+            wet = if (clearPlace) null else (wet ?: existing.wet),
+            eq = eq ?: existing.eq,
+        )
+        applyUserOp(
+            FilmOp.SetOverride(clipId = clip.id, override = app.pi.film.doc.FilmOverride(audio = next)),
+            "Audio DSP updated",
+        )
+    }
+
     fun clearRefOverlay() {
-        _state.update { it.copy(selectedBox = null, rangeStartSec = null, rangeEndSec = null) }
+        _state.update { it.copy(selectedBox = null, rangeStartSec = null, rangeEndSec = null, abLoopEnabled = false) }
     }
 
     fun clearStatus() {
@@ -259,17 +346,33 @@ object FilmEditorSessionHolder {
         }
         val dur = _state.value.durationSec
         if (dur <= 0.1) return
-        _state.update { it.copy(isPlaying = true) }
+        val startSt = _state.value
+        val loopStart = if (startSt.abLoopEnabled && startSt.rangeStartSec != null && startSt.rangeEndSec != null) {
+            startSt.rangeStartSec.coerceIn(0.0, dur)
+        } else 0.0
+        val initPlayhead = if (startSt.abLoopEnabled && startSt.playheadSec !in loopStart..(startSt.rangeEndSec ?: dur)) {
+            loopStart
+        } else startSt.playheadSec
+        _state.update { it.copy(isPlaying = true, playheadSec = initPlayhead) }
         playbackJob?.cancel()
         playbackJob = scope.launch {
             val stepMs = 50L
             while (_state.value.isPlaying) {
                 delay(stepMs)
-                val next = _state.value.playheadSec + stepMs / 1000.0
-                if (next >= dur) {
-                    _state.update { it.copy(playheadSec = 0.0, isPlaying = false) }
-                    requestSettledFrame(0.0, immediate = true)
-                    break
+                val cur = _state.value
+                val loopOn = cur.abLoopEnabled && cur.rangeStartSec != null && cur.rangeEndSec != null && cur.rangeEndSec > cur.rangeStartSec
+                val endAt = if (loopOn) cur.rangeEndSec!!.coerceAtMost(dur) else dur
+                val restartAt = if (loopOn) cur.rangeStartSec!!.coerceIn(0.0, endAt) else 0.0
+                val next = cur.playheadSec + stepMs / 1000.0
+                if (next >= endAt) {
+                    if (loopOn) {
+                        _state.update { it.copy(playheadSec = restartAt) }
+                        requestSettledFrame(restartAt, immediate = true)
+                    } else {
+                        _state.update { it.copy(playheadSec = 0.0, isPlaying = false) }
+                        requestSettledFrame(0.0, immediate = true)
+                        break
+                    }
                 } else {
                     _state.update { it.copy(playheadSec = next) }
                     requestSettledFrame(next, immediate = false)
@@ -642,6 +745,7 @@ object FilmEditorSessionHolder {
             val cacheKey = "${activeClip.src}@$bucketMs"
             frameCache.get(cacheKey)?.let { hit ->
                 _state.update { it.copy(scrubPreviewBitmap = hit) }
+                refreshScopeIfNeeded(hit)
                 return@launch
             }
             val bmp = withContext(Dispatchers.IO) {
@@ -670,6 +774,7 @@ object FilmEditorSessionHolder {
             if (bmp != null) {
                 frameCache.put(cacheKey, bmp)
                 _state.update { it.copy(scrubPreviewBitmap = bmp) }
+                refreshScopeIfNeeded(bmp)
             }
         }
     }

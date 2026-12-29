@@ -1035,8 +1035,50 @@ internal object StudioMedia3Pipeline {
                             if (outMs != null && outMs > inMs) clipCfg.setEndPositionMs(outMs)
                             itemBuilder.setClippingConfiguration(clipCfg.build())
                         }
-                        val videoEffects = ArrayList<Effect>(3)
+                        val videoEffects = ArrayList<Effect>(5)
                         videoEffects.add(fullCanvasPresentation)
+                        if (c.kind == app.pi.film.doc.FilmClipKind.VIDEO && srcFile.isFile) {
+                            val treat = app.pi.film.treat.FilmTreatPlanner.parse(c)
+                            if (treat.stabilizeStrength > 0f || treat.deflickerStrength > 0f) {
+                                val analysis = app.pi.film.treat.FilmMotionAnalyzer.analyze(
+                                    videoFile = srcFile,
+                                    inSec = inMs / 1000.0,
+                                    outSec = outMs?.let { it / 1000.0 },
+                                )
+                                if (analysis != null) {
+                                    if (treat.stabilizeStrength > 0f) {
+                                        val strengthInt = (treat.stabilizeStrength * 100f).toInt().coerceIn(1, 100)
+                                        val steadyPlan = app.pi.film.treat.FilmStabilizer.steadyPlan(
+                                            analysis.motion,
+                                            app.pi.film.treat.FilmStabilizer.SteadyConfig(strengthInt, crop = true),
+                                        )
+                                        videoEffects.add(
+                                            app.pi.film.treat.FilmStabilizeGlEffect(
+                                                plan = steadyPlan,
+                                                width = analysis.motion.width,
+                                                height = analysis.motion.height,
+                                                timesSec = analysis.motion.timesSec,
+                                                startOffsetSec = inMs / 1000.0,
+                                            ),
+                                        )
+                                    }
+                                    if (treat.deflickerStrength > 0f && analysis.deflickerBands.size >= 4) {
+                                        val frameGains = List(analysis.deflickerBands.size) { idx ->
+                                            val raw = app.pi.film.treat.FilmDeflicker.evenGains(analysis.deflickerBands, idx)
+                                            val k = treat.deflickerStrength.coerceIn(0f, 1f)
+                                            FloatArray(raw.size) { b -> 1f + (raw[b] - 1f) * k }
+                                        }
+                                        videoEffects.add(
+                                            app.pi.film.treat.FilmDeflickerGlEffect(
+                                                frameBandGains = frameGains,
+                                                timesSec = analysis.motion.timesSec,
+                                                startOffsetSec = inMs / 1000.0,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         val lutRaw = layer.colorGrade.lutPath?.takeIf { it.isNotBlank() }
                         val lutFile = lutRaw?.let { if (it.startsWith("/")) File(it) else File(projectDir, it) }
                         val isCtf = lutFile != null && lutFile.isFile &&

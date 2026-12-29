@@ -270,34 +270,53 @@ internal fun FilmDirectorScreen(
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Medium,
             )
-            Spacer(Modifier.weight(1f))
-            SmallActionIcon(
-                icon = PiIcons.Locate,
-                active = state.annotateMode,
-                label = tr("框选", "Box"),
-                onClick = {
-                    PiTactile.tick(view)
-                    FilmEditorSessionHolder.setAnnotateMode(!state.annotateMode)
-                },
-            )
-            SmallActionIcon(
-                icon = PiIcons.Bookmark,
-                active = false,
-                label = tr("图钉", "Pin"),
-                onClick = {
-                    PiTactile.confirm(view)
-                    FilmEditorSessionHolder.addMarkerAtPlayhead()
-                },
-            )
-            SmallActionIcon(
-                icon = PiIcons.Cut,
-                active = false,
-                label = tr("分割", "Split"),
-                onClick = {
-                    PiTactile.confirm(view)
-                    FilmEditorSessionHolder.splitSelectedAtPlayhead()
-                },
-            )
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SmallActionIcon(
+                    icon = PiIcons.Locate,
+                    active = state.annotateMode,
+                    label = tr("框选", "Box"),
+                    onClick = {
+                        PiTactile.tick(view)
+                        FilmEditorSessionHolder.setAnnotateMode(!state.annotateMode)
+                    },
+                )
+                SmallActionIcon(
+                    icon = PiIcons.Bookmark,
+                    active = false,
+                    label = tr("图钉", "Pin"),
+                    onClick = {
+                        PiTactile.confirm(view)
+                        FilmEditorSessionHolder.addMarkerAtPlayhead()
+                    },
+                )
+                SmallActionIcon(
+                    icon = PiIcons.Cut,
+                    active = false,
+                    label = tr("分割", "Split"),
+                    onClick = {
+                        PiTactile.confirm(view)
+                        FilmEditorSessionHolder.splitSelectedAtPlayhead()
+                    },
+                )
+                SmallActionIcon(
+                    icon = PiIcons.Refresh,
+                    active = state.abLoopEnabled,
+                    label = if (state.rangeStartSec != null && state.rangeEndSec != null) tr("AB循环", "A/B") else tr("入点", "In"),
+                    onClick = {
+                        PiTactile.tick(view)
+                        when {
+                            state.rangeStartSec == null -> FilmEditorSessionHolder.setRangeInAtPlayhead()
+                            state.rangeEndSec == null -> FilmEditorSessionHolder.setRangeOutAtPlayhead()
+                            !state.abLoopEnabled -> FilmEditorSessionHolder.toggleAbLoop()
+                            else -> FilmEditorSessionHolder.clearRange()
+                        }
+                    },
+                )
+            }
         }
 
         // --- Semantic Timeline Ruler (13% weight) ---
@@ -693,22 +712,57 @@ private fun SemanticTimelineRuler(
                         FilmClipKind.SOUND -> Color(0xFFF59E0B)
                     }
                     val alpha = if (clip.disabled || track.hidden) 0.25f else if (clip.id == state.selectedClipId) 0.92f else 0.58f
+                    val clipW = (x1 - x0).coerceAtLeast(6f)
+                    val clipH = (laneH - gap - 2f).coerceAtLeast(4f)
                     drawRoundRect(
                         color = baseColor.copy(alpha = alpha),
                         topLeft = Offset(x0, top + 2f),
-                        size = Size((x1 - x0).coerceAtLeast(6f), (laneH - gap - 2f).coerceAtLeast(4f)),
+                        size = Size(clipW, clipH),
                         cornerRadius = CornerRadius(4f, 4f),
                     )
+                    // Draw compact audio waveform peaks when extracted for this clip.
+                    val peaks = state.waveforms[clip.id]
+                    if (peaks != null && peaks.isNotEmpty() && clipW > 18f) {
+                        val barCount = (clipW / 4f).toInt().coerceIn(4, peaks.size)
+                        val barStep = clipW / barCount
+                        val midY = top + 2f + clipH * 0.5f
+                        for (bi in 0 until barCount) {
+                            val srcIdx = ((bi.toFloat() / barCount) * peaks.size).toInt().coerceIn(0, peaks.lastIndex)
+                            val amp = peaks[srcIdx] * (clipH * 0.42f)
+                            val bx = x0 + bi * barStep + barStep * 0.5f
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.45f),
+                                start = Offset(bx, midY - amp),
+                                end = Offset(bx, midY + amp),
+                                strokeWidth = 1.5f,
+                            )
+                        }
+                    }
                     if (clip.id == state.selectedClipId) {
                         drawRoundRect(
                             color = Color.White,
                             topLeft = Offset(x0, top + 2f),
-                            size = Size((x1 - x0).coerceAtLeast(6f), (laneH - gap - 2f).coerceAtLeast(4f)),
+                            size = Size(clipW, clipH),
                             cornerRadius = CornerRadius(4f, 4f),
                             style = Stroke(width = 2f),
                         )
                     }
                 }
+            }
+
+            // A/B loop range highlight band.
+            val rStart = state.rangeStartSec
+            val rEnd = state.rangeEndSec
+            if (rStart != null && rEnd != null && rEnd > rStart) {
+                val rx0 = ((rStart / dur) * w).toFloat().coerceIn(0f, w)
+                val rx1 = ((rEnd / dur) * w).toFloat().coerceIn(rx0 + 2f, w)
+                drawRect(
+                    color = accent.copy(alpha = if (state.abLoopEnabled) 0.22f else 0.12f),
+                    topLeft = Offset(rx0, 0f),
+                    size = Size(rx1 - rx0, h),
+                )
+                drawLine(color = accent, start = Offset(rx0, 0f), end = Offset(rx0, h), strokeWidth = 2f)
+                drawLine(color = accent, start = Offset(rx1, 0f), end = Offset(rx1, h), strokeWidth = 2f)
             }
 
             for (m in state.markers) {
@@ -929,6 +983,39 @@ private fun TrackCard(
                             modifier = Modifier.clickable { onRemoveClip(clip) },
                         )
                     }
+                    if (clip.kind == FilmClipKind.VIDEO || clip.kind == FilmClipKind.SOUND) {
+                        val audioOv = clip.overrides.firstOrNull { it.isClipLevel }?.audio
+                        val enhanceOn = (audioOv?.enhance ?: 0.0) > 0.1
+                        val denoiseOn = (audioOv?.denoise ?: 0.0) > 0.1
+                        val dereverbOn = (audioOv?.dereverb ?: 0.0) > 0.1
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SpeedChip(tr("人声增强", "Voice"), enhanceOn) {
+                                FilmEditorSessionHolder.updateSelectedAudioDsp(enhance = if (enhanceOn) 0.0 else 0.7)
+                            }
+                            SpeedChip(tr("降噪", "Denoise"), denoiseOn) {
+                                FilmEditorSessionHolder.updateSelectedAudioDsp(denoise = if (denoiseOn) 0.0 else 0.6)
+                            }
+                            SpeedChip(tr("去混响", "Dereverb"), dereverbOn) {
+                                FilmEditorSessionHolder.updateSelectedAudioDsp(dereverb = if (dereverbOn) 0.0 else 0.5)
+                            }
+                            for ((id, zh, en) in listOf(
+                                Triple("phone", "电话", "Phone"),
+                                Triple("radio", "电台", "Radio"),
+                                Triple("hall", "大厅", "Hall"),
+                                Triple("room", "房间", "Room"),
+                            )) {
+                                val active = audioOv?.place == id
+                                SpeedChip(tr(zh, en), active) {
+                                    if (active) FilmEditorSessionHolder.updateSelectedAudioDsp(clearPlace = true)
+                                    else FilmEditorSessionHolder.updateSelectedAudioDsp(place = id, wet = 0.65)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -950,9 +1037,13 @@ private fun ColorPanel(state: FilmEditorUiState) {
     var contrast by remember(clip.id, clip.style) { mutableFloatStateOf(initial.contrast) }
     var highlights by remember(clip.id, clip.style) { mutableFloatStateOf(initial.highlights) }
     var shadows by remember(clip.id, clip.style) { mutableFloatStateOf(initial.shadows) }
+    var whites by remember(clip.id, clip.style) { mutableFloatStateOf(initial.whites) }
+    var blacks by remember(clip.id, clip.style) { mutableFloatStateOf(initial.blacks) }
     var brilliance by remember(clip.id, clip.style) { mutableFloatStateOf(initial.brilliance) }
     var saturation by remember(clip.id, clip.style) { mutableFloatStateOf(initial.saturation) }
+    var vibrance by remember(clip.id, clip.style) { mutableFloatStateOf(initial.vibrance) }
     var temperature by remember(clip.id, clip.style) { mutableFloatStateOf(initial.temperature) }
+    var tint by remember(clip.id, clip.style) { mutableFloatStateOf(initial.tint) }
     var fade by remember(clip.id, clip.style) { mutableFloatStateOf(initial.fade) }
 
     fun commit() {
@@ -962,9 +1053,13 @@ private fun ColorPanel(state: FilmEditorUiState) {
                 contrast = contrast,
                 highlights = highlights,
                 shadows = shadows,
+                whites = whites,
+                blacks = blacks,
                 brilliance = brilliance,
                 saturation = saturation,
+                vibrance = vibrance,
                 temperature = temperature,
+                tint = tint,
                 fade = fade,
                 lutPath = initial.lutPath,
                 lutStrength = initial.lutStrength,
@@ -977,6 +1072,54 @@ private fun ColorPanel(state: FilmEditorUiState) {
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        state.scopeData?.let { scope ->
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0B0D10))
+                        .border(0.75.dp, Color(0x22FFFFFF), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // RGB Histogram
+                    Canvas(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        val bins = scope.histR.size
+                        val stepX = size.width / bins
+                        val maxH = scope.maxHist.toFloat().coerceAtLeast(1f)
+                        for (i in 0 until bins) {
+                            val x = i * stepX + stepX * 0.5f
+                            val rH = (scope.histR[i] / maxH) * size.height
+                            val gH = (scope.histG[i] / maxH) * size.height
+                            val bH = (scope.histB[i] / maxH) * size.height
+                            drawLine(Color(0x99EF4444), Offset(x, size.height), Offset(x, size.height - rH), stepX)
+                            drawLine(Color(0x8822C55E), Offset(x, size.height), Offset(x, size.height - gH), stepX)
+                            drawLine(Color(0x883B82F6), Offset(x, size.height), Offset(x, size.height - bH), stepX)
+                        }
+                    }
+                    // Luma Waveform
+                    Canvas(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        val cw = size.width / scope.waveformCols
+                        val ch = size.height / scope.waveformRows
+                        val maxW = scope.maxWave.toFloat().coerceAtLeast(1f)
+                        for (r in 0 until scope.waveformRows) {
+                            for (c in 0 until scope.waveformCols) {
+                                val v = scope.waveform[r * scope.waveformCols + c] / maxW
+                                if (v > 0.04f) {
+                                    drawRect(
+                                        color = Color.White.copy(alpha = (0.18f + v * 0.78f).coerceAtMost(0.95f)),
+                                        topLeft = Offset(c * cw, r * ch),
+                                        size = Size(cw.coerceAtLeast(1f), ch.coerceAtLeast(1f)),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("ACEScct 调色 · ${clip.id}", "ACEScct Color · ${clip.id}"), color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -985,8 +1128,8 @@ private fun ColorPanel(state: FilmEditorUiState) {
                     color = palette.accent,
                     fontSize = 11.5.sp,
                     modifier = Modifier.clickable {
-                        exposure = 0f; contrast = 0f; highlights = 0f; shadows = 0f; brilliance = 0f
-                        saturation = 0f; temperature = 0f; fade = 0f
+                        exposure = 0f; contrast = 0f; highlights = 0f; shadows = 0f; whites = 0f; blacks = 0f
+                        brilliance = 0f; saturation = 0f; vibrance = 0f; temperature = 0f; tint = 0f; fade = 0f
                         commit()
                     },
                 )
@@ -1010,9 +1153,13 @@ private fun ColorPanel(state: FilmEditorUiState) {
         item { GradeSlider(tr("对比度", "Contrast"), contrast, -100f..100f, { contrast = it }, { commit() }) }
         item { GradeSlider(tr("高光", "Highlights"), highlights, -100f..100f, { highlights = it }, { commit() }) }
         item { GradeSlider(tr("阴影", "Shadows"), shadows, -100f..100f, { shadows = it }, { commit() }) }
+        item { GradeSlider(tr("白色色阶", "Whites"), whites, -100f..100f, { whites = it }, { commit() }) }
+        item { GradeSlider(tr("黑色色阶", "Blacks"), blacks, -100f..100f, { blacks = it }, { commit() }) }
         item { GradeSlider(tr("中间调", "Brilliance"), brilliance, -100f..100f, { brilliance = it }, { commit() }) }
         item { GradeSlider(tr("饱和度", "Saturation"), saturation, -100f..100f, { saturation = it }, { commit() }) }
+        item { GradeSlider(tr("自然饱和度", "Vibrance"), vibrance, -100f..100f, { vibrance = it }, { commit() }) }
         item { GradeSlider(tr("色温", "Temperature"), temperature, -100f..100f, { temperature = it }, { commit() }) }
+        item { GradeSlider(tr("色调", "Tint"), tint, -100f..100f, { tint = it }, { commit() }) }
         item { GradeSlider(tr("胶片褪色", "Fade"), fade, 0f..100f, { fade = it }, { commit() }) }
     }
 }

@@ -78,6 +78,8 @@ internal object PiMemoryTrimmer {
             runCatching { HeadlessBrowserEngine.trimMemory(aggressive = true) }
             runCatching { PiStudioEngine.trimMemory(PiApplication.context, aggressive = true) }
             runCatching { app.pi.ui.film.FilmEditorSessionHolder.clearCaches(aggressive = true) }
+            runCatching { app.pi.film.audio.FilmFourier.clearCache() }
+            runCatching { app.pi.film.audio.FilmWaveformExtractor.clearCache() }
             runCatching { DeviceShizuku.unbindIfBound(PiApplication.context) }
         }
     }

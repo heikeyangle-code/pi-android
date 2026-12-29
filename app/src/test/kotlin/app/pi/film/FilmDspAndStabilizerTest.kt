@@ -272,6 +272,85 @@ class FilmDspAndStabilizerTest {
         assertTrue("expected finite samples", left.all { it.isFinite() })
     }
 
+    @Test
+    fun fourierSpectralCleanAndPlaceAcousticsMatchUpstream() {
+        // Stereo FFT round-trip preserves left (re) and right (im).
+        val n = 64
+        val re = DoubleArray(n) { sin(2.0 * PI * 3.0 * it / n) }
+        val im = DoubleArray(n) { kotlin.math.cos(2.0 * PI * 5.0 * it / n) }
+        val origRe = re.copyOf()
+        val origIm = im.copyOf()
+        val fft = app.pi.film.audio.FilmFourier.ofSize(n)
+        fft.forward(re, im)
+        fft.inverse(re, im)
+        for (i in 0 until n) {
+            assertEquals(origRe[i], re[i], 1e-10)
+            assertEquals(origIm[i], im[i], 1e-10)
+        }
+
+        // All 15 OpenFilm acoustic presets exist.
+        assertEquals(15, app.pi.film.audio.PlaceAcoustics.PRESETS.size)
+        assertEquals(0.0, app.pi.film.audio.PlaceAcoustics.along(listOf(420.0 to 0.0, 2400.0 to 5.0), 420.0), 1e-6)
+        assertEquals(1.0, app.pi.film.audio.PlaceAcoustics.bent(10.0), 1e-6)
+        assertEquals(-1.0, app.pi.film.audio.PlaceAcoustics.bent(-10.0), 1e-6)
+
+        // PlaceFilter phone attenuates 80Hz rumble compared to 1500Hz midband.
+        val sr = 48000
+        val loL = FloatArray(sr / 2) { sin(2.0 * PI * 80.0 * it / sr).toFloat() * 0.3f }
+        val loR = loL.copyOf()
+        val midL = FloatArray(sr / 2) { sin(2.0 * PI * 1500.0 * it / sr).toFloat() * 0.3f }
+        val midR = midL.copyOf()
+        app.pi.film.audio.PlaceFilter("phone", 1.0, sr).processStereoInPlace(loL, loR)
+        app.pi.film.audio.PlaceFilter("phone", 1.0, sr).processStereoInPlace(midL, midR)
+        assertTrue("phone should attenuate 80Hz vs 1.5kHz", rms(loL, start = sr / 4) < rms(midL, start = sr / 4) * 0.4)
+
+        // SpectralCleanFilter runs cleanly across chunks & keeps steady noise output finite and attenuated.
+        val clean = app.pi.film.audio.SpectralCleanFilter(noise = 0.8, echo = 0.4)
+        var rng = 42
+        fun nextRand(): Float {
+            rng = rng * 1664525 + 1013904223
+            return ((rng ushr 16) and 0xFFFF) / 32768f - 1f
+        }
+        val noiseBufL = FloatArray(sr * 2) { nextRand() * 0.05f }
+        val noiseBufR = noiseBufL.copyOf()
+        val inRms = rms(noiseBufL, start = sr)
+        clean.processStereoInPlace(noiseBufL, noiseBufR)
+        assertTrue(noiseBufL.all { it.isFinite() })
+        val outRms = rms(noiseBufL, start = sr)
+        assertTrue("expected steady noise reduction ($inRms -> $outRms)", outRms < inRms)
+    }
+
+    @Test
+    fun bsplineColorWheelsAndScopesWorkAccurately() {
+        val identity = app.pi.film.color.FilmBSpline.Curve(listOf(0f to 0f, 0.5f to 0.5f, 1f to 1f))
+        assertTrue(app.pi.film.color.FilmBSpline.isIdentity(identity, app.pi.film.color.FilmBSpline.SplineType.RGB))
+
+        val sCurve = app.pi.film.color.FilmBSpline.Curve(listOf(0f to 0f, 0.25f to 0.18f, 0.75f to 0.82f, 1f to 1f))
+        val fit = app.pi.film.color.FilmBSpline.fitCurve(sCurve, app.pi.film.color.FilmBSpline.SplineType.RGB)
+        assertTrue(fit != null)
+        assertEquals(0.0, app.pi.film.color.FilmBSpline.evalCurve(fit, 0.0), 1e-4)
+        assertEquals(0.18, app.pi.film.color.FilmBSpline.evalCurve(fit, 0.25), 1e-3)
+        assertEquals(0.5, app.pi.film.color.FilmBSpline.evalCurve(fit, 0.5), 0.02)
+        assertEquals(0.82, app.pi.film.color.FilmBSpline.evalCurve(fit, 0.75), 1e-3)
+        assertEquals(1.0, app.pi.film.color.FilmBSpline.evalCurve(fit, 1.0), 1e-4)
+
+        // Color wheel puck round-trip.
+        val wheel = app.pi.film.color.FilmColorWheels.fromPuck(
+            app.pi.film.color.FilmColorWheels.WheelValue(1f, 1f, 1f, 1f),
+            hue = 0.25f,
+            distance = 0.5f,
+        )
+        val puck = app.pi.film.color.FilmColorWheels.toPuck(wheel)
+        assertEquals(0.25f, puck.hue, 0.02f)
+        assertEquals(0.5f, puck.distance, 0.02f)
+
+        // Scopes compute valid histogram & waveform densities.
+        val px = IntArray(40 * 20) { 0xFFFF8040.toInt() }
+        val scope = app.pi.film.color.FilmScopeData.computeFromArgb(px, 40, 20)
+        assertTrue(scope.histR.sum() == scope.histG.sum())
+        assertTrue(scope.maxWave > 0)
+    }
+
     private fun rms(buf: FloatArray, start: Int = 0): Double {
         var sum = 0.0
         var count = 0
