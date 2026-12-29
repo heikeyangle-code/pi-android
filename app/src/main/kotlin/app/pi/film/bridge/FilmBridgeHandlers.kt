@@ -29,6 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
  * Localhost bridge handlers for `/app/film/` endpoints, backing:
@@ -421,8 +422,8 @@ object FilmBridgeHandlers {
                 val mmr = android.media.MediaMetadataRetriever()
                 try {
                     mmr.setDataSource(file.absolutePath)
-                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_WIDTH)?.toIntOrNull()?.let { put("width", it) }
-                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HEIGHT)?.toIntOrNull()?.let { put("height", it) }
+                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?.let { put("width", it) }
+                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?.let { put("height", it) }
                     val hasAudio = !mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO).isNullOrBlank()
                     put("hasAudio", hasAudio)
                     val hasVideo = !mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO).isNullOrBlank()

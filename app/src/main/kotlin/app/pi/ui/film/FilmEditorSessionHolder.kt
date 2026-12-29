@@ -705,10 +705,10 @@ object FilmEditorSessionHolder {
         var idx = 2
         while ("${clip.id}-copy$idx" in existing || "${clip.id}-copy$idx" == clip.id) idx++
         val newId = "${clip.id}-copy$idx"
-        val trackEnd = track.clips.maxOfOrNull { it.atSec + clipDurationSec(it) } ?: 0.0
+        val trackEnd = track.clips.maxOfOrNull { it.atSec + st.clipDurationSec(it) } ?: 0.0
         val copy = clip.copy(
             id = newId,
-            atSec = maxOf(trackEnd, clip.atSec + clipDurationSec(clip)),
+            atSec = maxOf(trackEnd, clip.atSec + st.clipDurationSec(clip)),
             span = null,
             rawSrcAttr = null,
         )

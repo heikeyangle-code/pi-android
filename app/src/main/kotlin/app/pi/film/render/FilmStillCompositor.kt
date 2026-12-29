@@ -58,7 +58,7 @@ object FilmStillCompositor {
             val clip = layer.clip
             val placement = FilmCompiler.parseClipPlacement(clip, plan.width, plan.height)
             val localFilmSec = (timeSec - clip.atSec).coerceAtLeast(0.0)
-            val bitmap: Bitmap? = when (clip.kind) {
+            val bitmap: Bitmap = when (clip.kind) {
                 FilmClipKind.PAGE -> renderPageBitmap(context, plan, projectDir, clip, localFilmSec, w, h)
                 FilmClipKind.STILL -> decodeStill(projectDir, clip)
                 FilmClipKind.VIDEO -> decodeVideoFrame(projectDir, clip, localFilmSec)

@@ -537,8 +537,6 @@ internal fun FilmDirectorScreen(
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-@OptIn(UnstableApi::class)
-@SuppressLint("SetJavaScriptEnabled")
 @OptIn(UnstableApi::class, androidx.media3.common.util.ExperimentalApi::class)
 @Composable
 private fun ScreeningCanvas(
@@ -1198,7 +1196,7 @@ private fun SemanticTimelineRuler(
                             val id = dragClipId
                             val clip = id?.let { state.doc?.findClip(it)?.second }
                             if (clip != null && abs(dragAccumSec) > 0.01f) {
-                                val delta = dragAccumSec
+                                val delta = dragAccumSec.toDouble()
                                 when (dragMode) {
                                     -1 -> {
                                         val inBase = clip.fragment.startSec ?: 0.0

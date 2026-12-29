@@ -1569,8 +1569,8 @@ internal object StudioMedia3Pipeline {
         val mmr = android.media.MediaMetadataRetriever()
         return try {
             mmr.setDataSource(file.absolutePath)
-            val w = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_WIDTH)?.toIntOrNull()
-            val h = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HEIGHT)?.toIntOrNull()
+            val w = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+            val h = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
             if (w != null && h != null && w > 0 && h > 0) w to h else null
         } catch (_: Throwable) {
             null

@@ -7,6 +7,7 @@ import app.pi.film.doc.FilmClip
 import app.pi.film.doc.FilmClipKind
 import app.pi.film.doc.FilmDoc
 import app.pi.film.doc.FilmOverride
+import java.io.File
 import app.pi.film.doc.FilmProtocol
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
