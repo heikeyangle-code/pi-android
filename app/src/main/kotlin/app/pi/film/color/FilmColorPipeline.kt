@@ -67,19 +67,20 @@ object FilmColorPipeline {
         val style = clip.style
         val urls = lutUrls(style)
         val now1 = FilmColorOps.colorNow(style, 1)
-        val chain = ArrayList<FilmColorOp>()
+        val parts = ArrayList<Pair<String, List<FilmColorOp>>>()
         var ownLayerFound = false
         for (url in urls) {
+            val role = roleOf(url)
             val file = if (url.startsWith("/")) File(url) else File(projectDir, url)
             if (!file.isFile) continue
             val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
             var ops = runCatching { FilmCtfCodec.parseColorTransform(text, file.name) }.getOrNull() ?: continue
-            when (roleOf(url)) {
+            when (role) {
                 "layer" -> {
                     val n = layerNumber(url)
                     val now = if (n == 1) now1 else FilmColorOps.colorNow(style, n)
                     val built = FilmColorOps.buildLayerOps(now)
-                    ownLayerFound = ownLayerFound || n == 1
+                    if (n == 1) ownLayerFound = true
                     if (built.isNotEmpty() || now.values.isNotEmpty()) {
                         ops = ops.filterNot { isManagedOp(it) } + built
                     }
@@ -103,23 +104,19 @@ object FilmColorPipeline {
                     }
                 }
             }
-            chain.addAll(ops)
+            parts.add(url to ops)
         }
-        // No own layer file in the chain but CSS --color-* numbers given: insert the own layer before the output.
+        // No own layer file in the chain but CSS --color-* numbers given: insert the own layer before the output
+        // file (upstream chain order: input, looks/layers, output), or at the end when there is no output file.
         if (!ownLayerFound && now1.values.isNotEmpty()) {
             val built = FilmColorOps.buildLayerOps(now1)
             if (built.isNotEmpty()) {
-                val outIdx = urls.indexOfFirst { roleOf(it) == "output" }
-                if (outIdx >= 0) {
-                    // place before the output file's ops by rebuilding chain prefix lengths is complex; append before last
-                    // output ops if present, else append.
-                    val lastOut = chain.indexOfLast { it.type == "gradingPrimary" && it.style == "log" && it.inverse }
-                    chain.addAll(built)
-                } else {
-                    chain.addAll(built)
-                }
+                val outIdx = parts.indexOfFirst { roleOf(it.first) == "output" }
+                if (outIdx >= 0) parts.add(outIdx, "" to built) else parts.add("" to built)
             }
         }
+        val chain = ArrayList<FilmColorOp>()
+        for (p in parts) chain.addAll(p.second)
         if (chain.isEmpty()) return null
         val baked = FilmColorOps.bake(chain, size = 33)
         return Resolved(chain, baked)
