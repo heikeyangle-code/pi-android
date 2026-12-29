@@ -126,6 +126,8 @@ class FilmFillGlEffect(
         object : BaseGlShaderProgram(useHdr, 1) {
             private val blur = app.pi.bridge.studio.StudioSeparableGaussianBlur()
             private val finishRenderer = FilmFinishRenderer()
+            private val cssFilterRenderer = FilmCssFilterRenderer()
+            private val cssSegments = FilmCssFilterMath.buildSegments(cssFilter.chain)
             private val compProgram: GlProgram = GlProgram(VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER).apply {
                 setBufferAttribute(
                     "aFramePosition",
@@ -166,15 +168,6 @@ class FilmFillGlEffect(
                 return ok
             }
 
-            private fun setCssFilterUniforms(p: GlProgram) {
-                p.setFloatUniform("uBrightness", cssFilter.brightness)
-                p.setFloatUniform("uContrast", cssFilter.contrast)
-                p.setFloatUniform("uSaturate", cssFilter.saturate)
-                p.setFloatUniform("uGrayscale", cssFilter.grayscale)
-                p.setFloatUniform("uSepia", cssFilter.sepia)
-                p.setFloatUniform("uHueRotate", cssFilter.hueRotateDeg * (Math.PI.toFloat() / 180f))
-                p.setFloatUniform("uInvert", cssFilter.invert)
-            }
 
             override fun configure(inputWidth: Int, inputHeight: Int): Size = Size(outW, outH)
 
@@ -223,17 +216,18 @@ class FilmFillGlEffect(
                             bg.setFloatUniform("uContH", contentRect[3])
                             bg.setFloatUniform("uPadAspect", pw.toFloat() / ph.coerceAtLeast(1))
                             bg.setFloatUniform("uSrcAspect", srcAspect.coerceAtLeast(1e-4f))
-                            setCssFilterUniforms(bg)
                             bg.bindAttributesAndUniforms()
                             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                            blurTex = blur.blurIfNeeded(padTex, pw, ph, sigmaCanvas)
+                            // Upstream order: blur the graded picture into the fill canvas, then the clip's CSS filter.
+                            val blurredPad = blur.blurIfNeeded(padTex, pw, ph, sigmaCanvas)
+                            blurTex = cssFilterRenderer.render(blurredPad, pw, ph, cssSegments, pxScale = 0.25f)
                         }
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
                         GLES20.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
                     }
 
                     // Foreground finish (exact upstream finish.mjs pipeline) on the input picture; background keeps raw.
-                    val fgTex = finishRenderer.render(
+                    val finishedFg = finishRenderer.render(
                         inputTexId = inputTexId,
                         w = inW.coerceAtLeast(1),
                         h = inH.coerceAtLeast(1),
@@ -242,12 +236,11 @@ class FilmFillGlEffect(
                         u = max(outW, outH) / 1920f,
                         timeSec = presentationTimeUs / 1_000_000.0,
                     )
+                    val fgTex = cssFilterRenderer.render(finishedFg, inW.coerceAtLeast(1), inH.coerceAtLeast(1), cssSegments, pxScale = 1f)
                     compProgram.use()
                     compProgram.setSamplerTexIdUniform("uFgSampler", fgTex, 0)
                     compProgram.setSamplerTexIdUniform("uBlurSampler", blurTex, 1)
                     compProgram.setFloatUniform("uStageAspect", outW.toFloat() / outH.coerceAtLeast(1))
-                    // css filter uniforms
-                    setCssFilterUniforms(compProgram)
                     // geometry
                     val byV = 1f - boxY.coerceIn(0f, 1f) - boxH.coerceIn(0.001f, 1f)
                     compProgram.setFloatUniform("uBoxX", boxX.coerceIn(0f, 1f))
@@ -292,6 +285,7 @@ class FilmFillGlEffect(
                 bgProgram = null
                 runCatching { blur.release() }
                 runCatching { finishRenderer.release() }
+                runCatching { cssFilterRenderer.release() }
                 if (padFbo != 0) runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(padFbo), 0) }
                 if (padTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(padTex), 0) }
                 padFbo = 0
@@ -320,9 +314,7 @@ class FilmFillGlEffect(
             uniform float uContH;
             uniform float uPadAspect;
             uniform float uSrcAspect;
-            ${FilmCssFilterGlsl.UNIFORMS}
             varying vec2 vTexSamplingCoord;
-            ${FilmCssFilterGlsl.FUNCTIONS}
             void main() {
                 vec2 uv = vTexSamplingCoord;
                 vec2 srcUv = 0.5 + (uv - 0.5) * vec2(
@@ -334,7 +326,6 @@ class FilmFillGlEffect(
                     uContY + clamp(srcUv.y, 0.0, 1.0) * uContH
                 );
                 vec3 c = texture2D(uTexSampler, texUv).rgb;
-                c = applyCssFilter(c);
                 gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
             }
         """
@@ -344,7 +335,6 @@ class FilmFillGlEffect(
             uniform sampler2D uFgSampler;
             uniform sampler2D uBlurSampler;
             uniform float uStageAspect;
-            ${FilmCssFilterGlsl.UNIFORMS}
             uniform float uBoxX;
             uniform float uBoxY;
             uniform float uBoxW;
@@ -367,7 +357,6 @@ class FilmFillGlEffect(
             uniform float uPadW;
             uniform float uPadH;
             varying vec2 vTexSamplingCoord;
-            ${FilmCssFilterGlsl.FUNCTIONS}
 
             void main() {
                 vec2 p = vTexSamplingCoord;
@@ -400,9 +389,7 @@ class FilmFillGlEffect(
                 float fgAlpha = 0.0;
                 if (inContent) {
                     vec2 uv = clamp(bp, 0.0, 1.0);
-                    vec3 c = texture2D(uFgSampler, uv).rgb;
-                    c = applyCssFilter(c);
-                    fg = clamp(c, 0.0, 1.0);
+                    fg = clamp(texture2D(uFgSampler, uv).rgb, 0.0, 1.0);
                     fgAlpha = 1.0;
                 }
                 vec3 outColor = (uPlain > 0.5) ? (inContent ? fg : bg) : mix(bg, fg, fgAlpha);

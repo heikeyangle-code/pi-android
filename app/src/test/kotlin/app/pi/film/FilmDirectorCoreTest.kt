@@ -891,4 +891,31 @@ class FilmDirectorCoreTest {
         assertEquals(0.5f, two[1].grain, 1e-4f)
         assertTrue(app.pi.film.treat.FilmFinishParser.parseLayers("left: 0px").isEmpty())
     }
+
+    @Test
+    fun cssFilterParserFollowsW3cOrderAndFunctions() {
+        val p = app.pi.film.treat.FilmCssFilterParser.parse(
+            "filter: brightness(120%) contrast(90%) grayscale(50%) hue-rotate(30deg) blur(4px) drop-shadow(2px 3px 5px rgba(0,0,0,0.5))",
+        )
+        assertEquals(6, p.chain.size)
+        assertEquals("brightness", p.chain[0].name)
+        assertEquals(1.2f, p.chain[0].value, 1e-4f)
+        assertEquals("contrast", p.chain[1].name)
+        assertEquals(0.9f, p.chain[1].value, 1e-4f)
+        assertEquals("blur", p.chain[4].name)
+        assertEquals(4f, p.chain[4].value, 1e-4f)
+        val ds = p.chain[5]
+        assertEquals("drop-shadow", ds.name)
+        assertEquals(2f, ds.dx, 1e-4f)
+        assertEquals(3f, ds.dy, 1e-4f)
+        assertEquals(5f, ds.blur, 1e-4f)
+        // brightness+contrast+grayscale+hue-rotate compose into one matrix, then blur, then drop-shadow
+        val segs = app.pi.film.treat.FilmCssFilterMath.buildSegments(p.chain)
+        assertEquals(3, segs.size)
+        assertTrue(segs[0] is app.pi.film.treat.FilmCssFilterMath.Segment.Matrix)
+        assertTrue(segs[1] is app.pi.film.treat.FilmCssFilterMath.Segment.Blur)
+        assertTrue(segs[2] is app.pi.film.treat.FilmCssFilterMath.Segment.DropShadow)
+        assertTrue(app.pi.film.treat.FilmCssFilterParser.parse("filter: none").chain.isEmpty())
+        assertTrue(app.pi.film.treat.FilmCssFilterParser.parse("filter: brightness(1) bogus(2)").chain.isEmpty())
+    }
 }

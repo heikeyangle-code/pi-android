@@ -1081,15 +1081,7 @@ internal object StudioMedia3Pipeline {
                         pageEffects.add(layerEffect)
                         appendColorEffects(pageEffects, pageLayer.colorGrade)
                         val pageFilter = app.pi.film.treat.FilmCssFilterParser.parse(pageClip.style)
-                        val pageFilterEffect = app.pi.film.treat.FilmCssFilterGlEffect(
-                            brightness = pageFilter.brightness,
-                            contrast = pageFilter.contrast,
-                            saturate = pageFilter.saturate,
-                            grayscale = pageFilter.grayscale,
-                            sepia = pageFilter.sepia,
-                            hueRotateDeg = pageFilter.hueRotateDeg,
-                            invert = pageFilter.invert,
-                        )
+                        val pageFilterEffect = app.pi.film.treat.FilmCssFilterGlEffect(parsed = pageFilter)
                         if (!pageFilterEffect.isNoOp()) pageEffects.add(pageFilterEffect)
                         val edited = EditedMediaItem.Builder(spacerItem)
                             .setFrameRate(plan.fps)
@@ -1311,15 +1303,7 @@ internal object StudioMedia3Pipeline {
                                     ),
                                 )
                             }
-                            val cssFilterEffect = app.pi.film.treat.FilmCssFilterGlEffect(
-                                brightness = cssFilter.brightness,
-                                contrast = cssFilter.contrast,
-                                saturate = cssFilter.saturate,
-                                grayscale = cssFilter.grayscale,
-                                sepia = cssFilter.sepia,
-                                hueRotateDeg = cssFilter.hueRotateDeg,
-                                invert = cssFilter.invert,
-                            )
+                            val cssFilterEffect = app.pi.film.treat.FilmCssFilterGlEffect(parsed = cssFilter)
                             if (!cssFilterEffect.isNoOp()) videoEffects.add(cssFilterEffect)
                         }
                         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
