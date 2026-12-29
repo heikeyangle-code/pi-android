@@ -63,8 +63,8 @@ class FilmCanvasStore(private val projectDir: File) {
         private const val MAX_NODES = 2000
         private const val MAX_EDGES = 4000
         private const val FAR = 1e6
-        private const val SIZE_MIN = 40
-        private const val SIZE_MAX = 8000
+        private const val SIZE_MIN = 40.0
+        private const val SIZE_MAX = 8000.0
         private const val SHORT_MAX = 120
         private const val NAME_MAX = 80
         private const val VERSIONS_MAX = 50

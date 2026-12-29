@@ -312,9 +312,11 @@ class FilmLibrary(
         val items = shard.optJSONArray("items") ?: JSONArray()
         val out = JSONArray()
         val max = limit.coerceIn(1, 2000)
-        for (i in 0 until items.length() && out.length() < max) {
-            val rec = items.optJSONObject(i) ?: continue
-            if (!matches(rec, query, kind)) continue
+        var i = 0
+        while (i < items.length() && out.length() < max) {
+            val rec = items.optJSONObject(i)
+            i++
+            if (rec == null || !matches(rec, query, kind)) continue
             out.put(itemSummary(rec, pack))
         }
         return JSONObject().apply {
@@ -333,16 +335,21 @@ class FilmLibrary(
         val out = JSONArray()
         val warnings = JSONArray()
         val max = limit.coerceIn(1, 200)
-        for (i in 0 until packs.length() && out.length() < max) {
-            val pack = packs.optJSONObject(i) ?: continue
+        var i = 0
+        while (i < packs.length() && out.length() < max) {
+            val pack = packs.optJSONObject(i)
+            i++
+            if (pack == null) continue
             val shard = runCatching { shardFor(pack) }.getOrElse { err ->
                 warnings.put("${pack.optString("id")}: ${err.message}")
                 continue
             }
             val items = shard.optJSONArray("items") ?: continue
-            for (j in 0 until items.length() && out.length() < max) {
-                val rec = items.optJSONObject(j) ?: continue
-                if (!matches(rec, query, kind)) continue
+            var j = 0
+            while (j < items.length() && out.length() < max) {
+                val rec = items.optJSONObject(j)
+                j++
+                if (rec == null || !matches(rec, query, kind)) continue
                 out.put(itemSummary(rec, pack))
             }
         }
