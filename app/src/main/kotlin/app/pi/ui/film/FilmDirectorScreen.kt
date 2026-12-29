@@ -1983,6 +1983,10 @@ private fun ColorPanel(state: FilmEditorUiState) {
     }
 
     LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -2003,10 +2007,6 @@ private fun ColorPanel(state: FilmEditorUiState) {
                 }
             }
         }
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
         state.scopeData?.let { scope ->
             item {
                 Row(
