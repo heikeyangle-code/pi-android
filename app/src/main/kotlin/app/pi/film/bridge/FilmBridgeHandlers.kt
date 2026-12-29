@@ -180,7 +180,7 @@ object FilmBridgeHandlers {
                         aiState = ai,
                     )
                     if (theirsRes.ok) {
-                        val merge = runCatching { app.pi.film.doc.FilmMerge.merge3(baseDoc, doc, theirsRes.doc) }.getOrNull()
+                        val merge = runCatching { app.pi.film.doc.FilmPersonMerge.merge3(baseDoc, doc, theirsRes.doc) }.getOrNull()
                         if (merge != null) {
                             val mergedDoc = merge.doc
                             val diff = FilmDiff.diff(doc, mergedDoc)

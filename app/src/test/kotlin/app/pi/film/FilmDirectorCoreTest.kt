@@ -829,7 +829,7 @@ class FilmDirectorCoreTest {
             actor = FilmOpActor.AGENT,
         )
         assertTrue(theirsRes.ok)
-        val merged = app.pi.film.doc.FilmMerge.merge3(base, oursRes.doc, theirsRes.doc)
+        val merged = app.pi.film.doc.FilmPersonMerge.merge3(base, oursRes.doc, theirsRes.doc)
         assertNotNull(merged)
         assertFalse(merged!!.clash)
         val a = merged.doc.findClip("a")!!.second
@@ -846,7 +846,7 @@ class FilmDirectorCoreTest {
             actor = FilmOpActor.AGENT,
         )
         assertTrue(theirsConflict.ok)
-        val clash = app.pi.film.doc.FilmMerge.merge3(base, oursRes.doc, theirsConflict.doc)
+        val clash = app.pi.film.doc.FilmPersonMerge.merge3(base, oursRes.doc, theirsConflict.doc)
         assertNotNull(clash)
         assertTrue(clash!!.clash)
         assertEquals(2.0, clash.doc.findClip("b")!!.second.speed, 1e-6)

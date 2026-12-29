@@ -16,7 +16,7 @@ Upstream OpenFilm routes a task through one root skill to per-task skills: `film
 | Make / change a film, write `film.html` or pages (`film`) | **`film` tool** on a `film.html` project (init if none) |
 | Put project files on the timeline, trim, order, keyframes, captions, review (`cut`) | **`film` tool** ops (`add_clip` / `trim_clip` / `move_clip` / `split_clip` / `set_override` …) + Director Console |
 | Mix the film's sound, measure, repair dialogue (`sound`) | **`film`** `action="mix"` / `action="probe"`; per-clip `overrides.audio` / `audioRepair` |
-| Find / bring media into `assets/` (`media`) | **`media_library` tool** (device gallery) or **`film` `action="library"`** (OpenFilm Community library: packs/items/search/install/install_pack; catalog always refreshes so new upstream packs appear; installs to `assets/library/…`). AI media providers (HeyGen etc.) are not ported |
+| Find / bring media into `assets/` (`media`) | **`media_library` tool** (device gallery) or **`film` `action="library"`** (OpenFilm Community library: packs/items/search/install/install_pack; catalog always refreshes so new upstream packs appear; installs to `assets/library/…`). |
 | Storyboard / canvas board (`canvas`) | **`film` `action="canvas"`** on `.openfilm/canvas.json` (list/get/apply/add/create/delete/ordered; steps: add/set/remove/wire/unwire/version, rev + base stale check) + Director Console 分镜 tab「送到时间轴」 |
 | Watch the film, point at what to change (`screening`) | native **Director Console** (user side) + `film` `action="look"` / `probe` / `diff` (AI side) |
 
@@ -66,7 +66,7 @@ Boundary with `studio` (HyperFrames):
 - Write: `film(action="canvas", canvasAction="apply", projectDir, board, base=<rev>, steps=[...])`. Steps: `add` (`kind`: `note`|`file`|`group`|`cut`|`image`|`video`|`sfx`|`music`|`tts`, with `path` for file/project files, `text` for note, `inputs`, `around`, `group`, `x`,`y`,`w`,`h`), `set`, `remove`, `wire` (`from`,`to`,`order?`), `unwire`, `version` (`id`,`path`). If the board changed since `base`, returns `{stale:true, rev, canvas}` — re-read and retry.
 - Add project files in a row: `canvasAction="add", files=["assets/a.mp4","assets/b.png"]`.
 - Storyboard → timeline: wire each shot's file node (or its image/video node) into one `cut` node in order; the Director Console 分镜 tab can send it to `film.html` (`canvasAction="ordered"` returns the paths in cut order).
-- Making nodes (`image`/`video`/`sfx`/`music`/`tts`) are stored as data; generating media needs cloud services not available offline — create files with `media_library`/local files and attach them with `version`.
+- Making nodes (`image`/`video`/`sfx`/`music`/`tts`) keep the prompt/options; attach a produced file as a new version with `{op:"version", id, path}`.
 
 ## Community Library (Assets)
 
@@ -100,12 +100,6 @@ Pass `ops: [{ "op": "<name>", ... }]` with `baseRev` from `inspect`:
 - `film(action="probe", projectDir)` reports each clip's media facts (duration/width/height/hasAudio), loudness (LUFS/dBTP), and speech/silence ranges for timing decisions.
 - `film(action="diff", projectDir, entryId="...")` shows exactly what changed vs a history snapshot (clips added/removed/modified, affected time ranges).
 - After every edit batch: `look` the touched moments, then `diff` to confirm only intended clips changed.
-
-## Honest Android Differences (vs Desktop OpenFilm References)
-
-- `film render --loudness` is not a render flag; normalize with `film(action="mix", targetLufs=-14)` first (or `pimedia film mix --target-lufs -14`).
-- Hardware-rendered clip FX: `--color-*` (ACEScct), `--of-lut` (`.cube`/`.ctf`/`.clf`), `--of-stabilize`, `--of-deflicker`, `--of-sharpen`, `--of-clarity`, `--of-grain`, `--of-vignette`, `--of-denoise` (edge-preserving spatial pass), `--of-flip`, `--of-fill` (blur [0..100] or a CSS color filling the stage behind the clip), CSS `filter` (brightness/contrast/saturate/grayscale/sepia/hue-rotate/invert), clip CSS `animation` + film `@keyframes` (translate/scale/rotate/opacity), speed-curve, audio DSP (`enhance`, `denoise`, `dereverb`, `place`, `wet`, `eq`, `channels`, `balance`, `voiceClean`, `duck`, `volume` keyframes, `pitch`/`voice` presets, `audioRepair` WAV).
-- Preserved verbatim for desktop compatibility but **not yet hardware-rendered on Android**: `--of-cutout`, `--of-erase`, `--of-place` (per-layer masks), `--of-motion-blur`, `--of-slow-motion` (flow/blend interpolation), `reverse` (plays forward with a warning), CSS `clip-path`/`mask`/`mix-blend-mode` on `<video>`/`<img>` clips.
 
 ## Bundled Upstream References (Complete & Preserved)
 

@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-data class FilmMergeResult(
+data class FilmPersonMergeResult(
     val doc: FilmDoc,
     val clash: Boolean,
     val mergedUnits: Int,
@@ -21,11 +21,11 @@ data class FilmMergeResult(
  *  - changed by one side only -> that side's value;
  *  - changed by both differently -> the person's (ours) value and the merge is flagged `clash`.
  */
-object FilmMerge {
+object FilmPersonMerge {
 
     private const val NONE = "-"
 
-    fun merge3(base: FilmDoc, ours: FilmDoc, theirs: FilmDoc): FilmMergeResult? {
+    fun merge3(base: FilmDoc, ours: FilmDoc, theirs: FilmDoc): FilmPersonMergeResult? {
         val baseU = unitsOf(filmValue(base))
         val oursU = unitsOf(filmValue(ours))
         val theirsU = unitsOf(filmValue(theirs))
@@ -50,7 +50,7 @@ object FilmMerge {
             if (pick != NONE) merged[k] = pick
         }
         val doc = rebuild(ours, theirs, merged) ?: return null
-        return FilmMergeResult(doc, conflicts.isNotEmpty(), merged.size, conflicts)
+        return FilmPersonMergeResult(doc, conflicts.isNotEmpty(), merged.size, conflicts)
     }
 
     // ── film -> value ─────────────────────────────────────────────────────────────────
