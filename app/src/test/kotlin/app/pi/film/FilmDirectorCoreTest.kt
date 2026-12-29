@@ -871,4 +871,24 @@ class FilmDirectorCoreTest {
         assertNull(app.pi.film.treat.FilmFillParser.parse("--of-fill: none"))
         assertNull(app.pi.film.treat.FilmFillParser.parse("left: 0px"))
     }
+
+    @Test
+    fun finishParserReadsLayersAndClampsUpstreamRanges() {
+        val layers = app.pi.film.treat.FilmFinishParser.parseLayers(
+            "left:0; --of-sharpen: 0.4; --of-clarity: -0.3; --of-grain: 0.6; --of-vignette: 0.25",
+        )
+        assertEquals(1, layers.size)
+        assertEquals(0.4f, layers[0].sharpen, 1e-4f)
+        assertEquals(-0.3f, layers[0].clarity, 1e-4f)
+        assertEquals(0.6f, layers[0].grain, 1e-4f)
+        assertEquals(0.25f, layers[0].vignette, 1e-4f)
+        val two = app.pi.film.treat.FilmFinishParser.parseLayers(
+            "--of-sharpen: 2.5; --of-grain-2: 0.5; --of-vignette: -3",
+        )
+        assertEquals(2, two.size)
+        assertEquals(1f, two[0].sharpen, 1e-4f)
+        assertEquals(-1f, two[0].vignette, 1e-4f)
+        assertEquals(0.5f, two[1].grain, 1e-4f)
+        assertTrue(app.pi.film.treat.FilmFinishParser.parseLayers("left: 0px").isEmpty())
+    }
 }

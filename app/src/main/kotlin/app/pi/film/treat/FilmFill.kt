@@ -104,7 +104,7 @@ class FilmFillGlEffect(
     private val flipX: Boolean,
     private val flipY: Boolean,
     private val fill: FilmFillSpec,
-    private val finish: FilmTreatSpec,
+    private val finishLayers: List<FilmFinishSpec>,
     private val cssFilter: FilmCssFilterParsed,
 ) : GlEffect {
 
@@ -125,6 +125,7 @@ class FilmFillGlEffect(
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
         object : BaseGlShaderProgram(useHdr, 1) {
             private val blur = app.pi.bridge.studio.StudioSeparableGaussianBlur()
+            private val finishRenderer = FilmFinishRenderer()
             private val compProgram: GlProgram = GlProgram(VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER).apply {
                 setBufferAttribute(
                     "aFramePosition",
@@ -231,18 +232,19 @@ class FilmFillGlEffect(
                         GLES20.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
                     }
 
+                    // Foreground finish (exact upstream finish.mjs pipeline) on the input picture; background keeps raw.
+                    val fgTex = finishRenderer.render(
+                        inputTexId = inputTexId,
+                        w = inW.coerceAtLeast(1),
+                        h = inH.coerceAtLeast(1),
+                        layers = finishLayers,
+                        pictureRect = contentRect,
+                        u = max(outW, outH) / 1920f,
+                        timeSec = presentationTimeUs / 1_000_000.0,
+                    )
                     compProgram.use()
-                    compProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                    compProgram.setSamplerTexIdUniform("uFgSampler", fgTex, 0)
                     compProgram.setSamplerTexIdUniform("uBlurSampler", blurTex, 1)
-                    // finish uniforms
-                    compProgram.setFloatsUniform("uTexel", floatArrayOf(1f / inW.coerceAtLeast(1), 1f / inH.coerceAtLeast(1)))
-                    compProgram.setFloatUniform("uSharpen", finish.sharpen)
-                    compProgram.setFloatUniform("uClarity", finish.clarity)
-                    compProgram.setFloatUniform("uGrain", finish.grain)
-                    compProgram.setFloatUniform("uVignette", finish.vignette)
-                    compProgram.setFloatUniform("uDenoise", finish.denoiseStrength / 100f)
-                    val seed = Math.floor((presentationTimeUs / 1_000_000.0) * 24.0 + 1e-4).toInt() % 9973
-                    compProgram.setFloatUniform("uGrainSeed", seed.toFloat())
                     compProgram.setFloatUniform("uStageAspect", outW.toFloat() / outH.coerceAtLeast(1))
                     // css filter uniforms
                     setCssFilterUniforms(compProgram)
@@ -289,6 +291,7 @@ class FilmFillGlEffect(
                 runCatching { bgProgram?.delete() }
                 bgProgram = null
                 runCatching { blur.release() }
+                runCatching { finishRenderer.release() }
                 if (padFbo != 0) runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(padFbo), 0) }
                 if (padTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(padTex), 0) }
                 padFbo = 0
@@ -338,9 +341,9 @@ class FilmFillGlEffect(
 
         private val COMPOSITE_FRAGMENT_SHADER = """
             precision highp float;
-            uniform sampler2D uTexSampler;
+            uniform sampler2D uFgSampler;
             uniform sampler2D uBlurSampler;
-            ${FilmFinishGlsl.UNIFORMS}
+            uniform float uStageAspect;
             ${FilmCssFilterGlsl.UNIFORMS}
             uniform float uBoxX;
             uniform float uBoxY;
@@ -364,7 +367,6 @@ class FilmFillGlEffect(
             uniform float uPadW;
             uniform float uPadH;
             varying vec2 vTexSamplingCoord;
-            ${FilmFinishGlsl.FUNCTIONS}
             ${FilmCssFilterGlsl.FUNCTIONS}
 
             void main() {
@@ -398,8 +400,7 @@ class FilmFillGlEffect(
                 float fgAlpha = 0.0;
                 if (inContent) {
                     vec2 uv = clamp(bp, 0.0, 1.0);
-                    vec3 c = texture2D(uTexSampler, uv).rgb;
-                    c = applyFinish(c, uv);
+                    vec3 c = texture2D(uFgSampler, uv).rgb;
                     c = applyCssFilter(c);
                     fg = clamp(c, 0.0, 1.0);
                     fgAlpha = 1.0;

@@ -1154,8 +1154,12 @@ internal object StudioMedia3Pipeline {
                         val fillSpec = if (c.kind != app.pi.film.doc.FilmClipKind.PAGE) {
                             app.pi.film.treat.FilmFillParser.parse(c.style)
                         } else null
+                        val finishLayers = if (c.kind != app.pi.film.doc.FilmClipKind.PAGE) {
+                            app.pi.film.treat.FilmFinishParser.parseLayers(c.style)
+                        } else emptyList()
                         val needsProbeSize = c.kind != app.pi.film.doc.FilmClipKind.PAGE &&
                             (fillSpec != null ||
+                                finishLayers.any { kotlin.math.abs(it.vignette) > 1e-4f } ||
                                 c.style.orEmpty().contains("width", ignoreCase = true) != c.style.orEmpty().contains("height", ignoreCase = true))
                         val ownSize = if (needsProbeSize) probeMediaSize(srcFile) else null
                         val placement = app.pi.film.render.FilmCompiler.parseClipPlacement(c, plan.width, plan.height, ownSize = ownSize)
@@ -1172,12 +1176,9 @@ internal object StudioMedia3Pipeline {
                         }
                         val srcAspect = ownSize?.let { it.first.toFloat() / it.second.coerceAtLeast(1) }
                             ?: (boxW.toFloat() / boxH.coerceAtLeast(1))
-                        // Upstream fillPlan: a plain axis-aligned picture whose own rectangle already covers the
-                        // whole stage has nothing to fill (no background pass needed).
-                        val fillPlain = kotlin.math.abs(placement.rotateDeg) < 0.01f
-                        val fillCoversStage = fillSpec != null && fillPlain && run {
+                        val pictureRectInBox = run {
                             val boxAspect = (placement.width * evenW) / (placement.height * evenH).coerceAtLeast(1e-4f)
-                            val rects = if (placement.coverFit) {
+                            if (placement.coverFit) {
                                 floatArrayOf(0f, 0f, 1f, 1f)
                             } else if (srcAspect > boxAspect) {
                                 val chh = boxAspect / srcAspect
@@ -1186,11 +1187,16 @@ internal object StudioMedia3Pipeline {
                                 val cww = srcAspect / boxAspect
                                 floatArrayOf((1f - cww) * 0.5f, 0f, cww, 1f)
                             }
-                            val px = placement.x + rects[0] * placement.width
-                            val py = placement.y + rects[1] * placement.height
+                        }
+                        // Upstream fillPlan: a plain axis-aligned picture whose own rectangle already covers the
+                        // whole stage has nothing to fill (no background pass needed).
+                        val fillPlain = kotlin.math.abs(placement.rotateDeg) < 0.01f
+                        val fillCoversStage = fillSpec != null && fillPlain && run {
+                            val px = placement.x + pictureRectInBox[0] * placement.width
+                            val py = placement.y + pictureRectInBox[1] * placement.height
                             px <= 0.001f && py <= 0.001f &&
-                                px + rects[2] * placement.width >= 0.999f &&
-                                py + rects[3] * placement.height >= 0.999f
+                                px + pictureRectInBox[2] * placement.width >= 0.999f &&
+                                py + pictureRectInBox[3] * placement.height >= 0.999f
                         }
                         val useFill = fillSpec != null && !fillCoversStage
                         val normRect: StudioTimelineIr.NormalizedRect? = if (useFill) {
@@ -1290,20 +1296,16 @@ internal object StudioMedia3Pipeline {
                                     flipX = treatSpec.flipX,
                                     flipY = treatSpec.flipY,
                                     fill = fillSpec!!,
-                                    finish = treatSpec,
+                                    finishLayers = finishLayers,
                                     cssFilter = cssFilter,
                                 ),
                             )
                         } else {
-                            if (treatSpec.sharpen > 0f || treatSpec.clarity != 0f || treatSpec.grain > 0f ||
-                                treatSpec.vignette != 0f || treatSpec.denoiseStrength > 0f) {
+                            if (finishLayers.isNotEmpty()) {
                                 videoEffects.add(
                                     app.pi.film.treat.FilmFinishGlEffect(
-                                        sharpen = treatSpec.sharpen,
-                                        clarity = treatSpec.clarity,
-                                        grain = treatSpec.grain,
-                                        vignette = treatSpec.vignette,
-                                        denoise = treatSpec.denoiseStrength / 100f,
+                                        layers = finishLayers,
+                                        pictureRect = pictureRectInBox,
                                         stageWidth = plan.width.toFloat(),
                                         stageHeight = plan.height.toFloat(),
                                     ),
