@@ -161,6 +161,67 @@ object FilmBridgeHandlers {
             aiState = ai,
         )
         if (!res.ok) {
+            // Upstream person-merge: when the person edited film.html since the agent read it, merge
+            // the agent's ops (applied on the base snapshot) over the person's changes unit by unit
+            // instead of refusing outright. Person's value wins on a clash.
+            if (res.error?.code == "REV_CONFLICT" && !baseRev.isNullOrBlank()) {
+                val store = FilmHistoryStore(dir)
+                val snap = store.list().firstOrNull { e ->
+                    e.rev == baseRev || e.rev.startsWith(baseRev) || baseRev.startsWith(e.rev)
+                }
+                val baseHtml = snap?.let { store.readSnapshotHtml(it.id) }
+                val baseDoc = baseHtml?.let { runCatching { FilmDocParser.parse(it) }.getOrNull() }
+                if (baseDoc != null) {
+                    val theirsRes = FilmOpEngine.applyBatch(
+                        doc = baseDoc,
+                        ops = ops,
+                        actor = actor,
+                        markers = markers,
+                        aiState = ai,
+                    )
+                    if (theirsRes.ok) {
+                        val merge = runCatching { app.pi.film.doc.FilmMerge.merge3(baseDoc, doc, theirsRes.doc) }.getOrNull()
+                        if (merge != null) {
+                            val mergedDoc = merge.doc
+                            val diff = FilmDiff.diff(doc, mergedDoc)
+                            val affected = LinkedHashSet<String>()
+                            affected.addAll(diff.affectedClipIds)
+                            affected.addAll(theirsRes.affectedClipIds)
+                            val warnings = ArrayList<String>()
+                            warnings.addAll(theirsRes.warnings)
+                            if (merge.clash) {
+                                warnings.add("merge clash: person's value kept for ${merge.conflicts.take(12).joinToString(", ")}")
+                            }
+                            if (!dryRun) {
+                                val history = FilmHistoryStore(dir)
+                                history.record(
+                                    filmHtml = doc.rawHtml,
+                                    actor = actor.name.lowercase(),
+                                    label = "Before: $label (merged over person edits)",
+                                    affectedClipIds = affected.toList(),
+                                    summary = diff.changes.joinToString("; ") { it.summary }.take(240),
+                                    markersJson = FilmSidecarStore.encodeMarkers(markers),
+                                    aiJson = FilmSidecarStore.encodeAiState(ai),
+                                )
+                                writeAtomic(filmFile, mergedDoc.rawHtml)
+                                FilmSidecarStore.saveMarkers(dir, theirsRes.markers)
+                                FilmSidecarStore.saveAiState(dir, theirsRes.aiState)
+                                runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
+                            }
+                            return JSONObject()
+                                .put("ok", true)
+                                .put("merged", true)
+                                .put("clash", merge.clash)
+                                .put("conflicts", JSONArray(merge.conflicts))
+                                .put("dryRun", dryRun)
+                                .put("rev", mergedDoc.contentRev())
+                                .put("affectedClipIds", JSONArray(affected.toList()))
+                                .put("changes", JSONArray(diff.changes.map { it.summary }))
+                                .put("warnings", JSONArray(warnings))
+                        }
+                    }
+                }
+            }
             return JSONObject()
                 .put("ok", false)
                 .put("rev", res.rev)

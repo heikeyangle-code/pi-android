@@ -799,4 +799,55 @@ class FilmDirectorCoreTest {
             project.deleteRecursively()
         }
     }
+
+    @Test
+    fun threeWayMergeKeepsPersonEditsAndMergesAgentChanges() {
+        val baseHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=100, height=100"></head><body>
+            <section>
+              <video id="a" src="a.mp4#t=0,2" at="0"></video>
+              <video id="b" src="b.mp4#t=0,2" at="2"></video>
+            </section>
+            </body></html>
+        """.trimIndent()
+        val base = FilmDocParser.parse(baseHtml)
+        // person moves clip b to 3s and changes its speed
+        val oursRes = FilmOpEngine.applyBatch(
+            base,
+            listOf(
+                FilmOp.MoveClip("b", 3.0),
+                FilmOp.UpdateClipAttrs("b", speed = 2.0),
+            ),
+            actor = FilmOpActor.USER,
+        )
+        assertTrue(oursRes.ok)
+        // agent (from base) changes clip a's volume and adds a style on a
+        val theirsRes = FilmOpEngine.applyBatch(
+            base,
+            listOf(FilmOp.UpdateClipAttrs("a", volume = 0.5, style = "left:10px")),
+            actor = FilmOpActor.AGENT,
+        )
+        assertTrue(theirsRes.ok)
+        val merged = app.pi.film.doc.FilmMerge.merge3(base, oursRes.doc, theirsRes.doc)
+        assertNotNull(merged)
+        assertFalse(merged!!.clash)
+        val a = merged.doc.findClip("a")!!.second
+        val b = merged.doc.findClip("b")!!.second
+        assertEquals(0.5, a.volume, 1e-6)
+        assertEquals("left:10px", a.style)
+        assertEquals(3.0, b.atSec, 1e-6)
+        assertEquals(2.0, b.speed, 1e-6)
+
+        // conflict: both change the same field differently -> person's wins and clash is flagged
+        val theirsConflict = FilmOpEngine.applyBatch(
+            base,
+            listOf(FilmOp.UpdateClipAttrs("b", speed = 0.5)),
+            actor = FilmOpActor.AGENT,
+        )
+        assertTrue(theirsConflict.ok)
+        val clash = app.pi.film.doc.FilmMerge.merge3(base, oursRes.doc, theirsConflict.doc)
+        assertNotNull(clash)
+        assertTrue(clash!!.clash)
+        assertEquals(2.0, clash.doc.findClip("b")!!.second.speed, 1e-6)
+    }
 }

@@ -7,24 +7,6 @@ description: Author and render deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/Web
 
 HyperFrames turns a single deterministic `index.html` composition into a frame-accurate hardware-encoded video. On Pi Android, **there is no desktop Framey app, no cloud login, and no telemetry** — Media3 handles hardware `<video>` decode, multi-track `<audio>` mixing, and `MediaCodec` encoding while HyperFrames owns all visual layout, typography, captions, transitions, color styling, and motion through a zero-copy system WebView OES overlay.
 
-## Scope on Pi Android (What Was Ported / When to Use Studio)
-
-Upstream HyperFrames (heygen-com/hyperframes) is an HTML-native AI video editor: `index.html` root composition + sub-compositions, `class="clip"` with `data-start` / `data-duration` / `data-track-index`, GSAP/CSS/Lottie/Three.js/WAAPI timelines, headless-Chrome + FFmpeg render, a catalog of ~450 blocks, a desktop Studio app, and 10 skills (`hyperframes`, `hyperframes-cli`, `hyperframes-registry`, `media-use`, `reverse-any-video`, `style-sampling`, `figma`, `slideshow`, …).
-
-Ported into this App (`studio` tool + `pimedia` CLI):
-- the HTML→video render contract (Media3 hardware decode/encode + WebView OES overlay, 3 tiers), flat `clips`/`audioTracks`/effects/audioEffects timelines, the 461-item offline registry (`pimedia catalog/add`), 3 CSS themes, 13 frame presets, 13 WebGL shader transitions, and the craft docs under `references/`.
-- Not ported: desktop Studio app, cloud render / Lambda, usage/credits, `doctor`/`memory`/`history`/`timeline`/`snapshot --review` CLI workflow, `media-use` (HeyGen generation), `figma`, `slideshow`, `style-sampling`, `reverse-any-video` rebuild pipeline.
-
-When to use `studio` on Pi Android:
-- A standalone **HyperFrames composition** (`index.html`): motion graphics, kinetic captions, charts/maps, title cards, WebGL transitions, overlays — rendered straight to MP4.
-- A **flat clip/audio timeline** in JSON (`clips`, `audioTracks`, `effects`, `audioEffects`) when no film project is needed.
-- When the user explicitly asks for HyperFrames or one of the 461 catalog blocks.
-
-When to use `film` instead:
-- Any **multi-track editable film project** the user keeps in the Director Console (`film.html` + `.openfilm/`): several tracks, HTML layers above/between/below video, subtitles, grading, audio mix/DSP, locks, history/undo, NLE export (PR/达芬奇/FCPXML/OTIO/剪映), AI review via `look`/`probe`/`diff`.
-- A HyperFrames page can be embedded in a film as a `page` clip: expose `window.film.frame(t)` (plus optional `duration`, `width`, `height`) and reference the HTML file in `film.html`.
-- If the user will keep editing the result in the App, prefer `film`; if they want one HTML-composed video file out of a standalone composition, `studio` is right.
-
 ## Authoring Contract (Deterministic & Seek-Driven)
 
 1. **Root composition attributes** on `<div data-composition-id="root" data-width="1080" data-height="1920" data-fps="30" data-duration="10s">`:

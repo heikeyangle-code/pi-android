@@ -1196,11 +1196,10 @@ export default async function (pi: ExtensionAPI) {
 		name: "studio",
 		label: "Media Studio",
 		description:
-			"Low-level single-shot renderer: validate, preview, or hardware-render a Media3 clip timeline or ONE HyperFrames HTML/CSS/GSAP/Lottie/WebGL composition (index.html). Actions: check, still, preview, render, pdf, cache_clear. NOT for multi-clip films, subtitles, grading, mixing or NLE export — use `film` for those. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
+			"Validate, preview, or hardware-render Media3 video/audio timelines with native GPU/audio effects and HyperFrames HTML compositions. Actions: check, still, preview, render, pdf, cache_clear. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
 		promptSnippet:
-			"HyperFrames HTML composition (index.html / flat clip timeline) renderer; use `film` for editable film.html projects",
+			"Validate, preview, or hardware-render Media3 timelines (GPU effects, audio processors, speed curves) and HyperFrames HTML compositions",
 		promptGuidelines: [
-			"For any multi-clip film, subtitles, color grade, audio mix, history or NLE export use the `film` tool instead (film.html project); use studio only for a single HyperFrames HTML animation or a flat JSON clip timeline.",
 			"Use studio with clips/audioTracks, native Media3 GPU effects (crop, scale_rotate, lanczos, brightness, contrast, hsl, rgb, filter, lut, blur, blur_bg, alpha, fps, text, image), audioEffects (skip_silence, pitch, channel_mix, channel_map, gain_curve), and speedSegments for fast Tier 0/1 hardware edits.",
 			"Use studio with HyperFrames HTML/CSS/SVG/GSAP/Lottie/WebGL (htmlPath/projectDir, offline pimedia CLI on PATH) only when animated graphics, rich captions, or custom shaders are needed.",
 			'Use studio(action="check") before rendering to validate assets, effects, and tier; inspect results via studio(action="still") or verifyFrames=3 with inlineImage=true.',
@@ -1457,7 +1456,6 @@ export default async function (pi: ExtensionAPI) {
 		promptSnippet:
 			"Default video/film editor: multi-track film.html projects (inspect/look/probe/diff/apply/history/markers/mix/render/export)",
 		promptGuidelines: [
-			"Use `film` for any multi-clip film, subtitle, color grade, audio mix, render or export request (init a project if none exists). Use `studio` only for a single HyperFrames HTML animation or flat clip list.",
 			'Always run film(action="inspect", projectDir) before film(action="apply") and pass baseRev to avoid overwriting user edits.',
 			'Before finalizing a change, call film(action="look", timesSec=[...]) to actually see the composed frames; use probe for loudness/speech timing and diff to review what changed.',
 			"Store visual/text/audio tweaks in clip overrides via ops; never mutate locked tracks or human-locked properties.",
