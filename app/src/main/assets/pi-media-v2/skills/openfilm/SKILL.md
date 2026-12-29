@@ -9,19 +9,21 @@ Pi Android runs OpenFilm **natively inside the App** using the Jetpack Media3 1.
 
 ## Which Tool When (Read This First)
 
-One default front door for all video/film work: **`film`**.
+Upstream OpenFilm routes a task through one root skill to per-task skills: `film` (how `film.html` is written, played, rendered — read whole before making or changing a film), `cut` (timeline edits, keyframes the person drags), `sound` (mix, analyze, repair), `media` (bring media into `assets/`), `canvas` (storyboard board), and the Screening UI plugin (watch the film and point at what to change). On Pi Android **all of these are one tool: `film`**, with the native Compose Director Console as Cut + Screening, and the upstream skill texts preserved verbatim under `references/`.
 
-| What the user wants | Use this | Not this |
-| --- | --- | --- |
-| 做/剪一条视频、多轨影片、加字幕、调色、混音、导出（剪映 / PR / 达芬奇 / FCPXML / SRT / VTT）、AI 审片 | **`film` tool** on a `film.html` project | `studio`, raw ffmpeg/CLI scripts |
-| 只是做一个「单个 HTML 动画画面」（HyperFrames：GSAP / CSS / Lottie / WebGL / 片头 / 文字动效），或把几段现成片段按 JSON 时间线直接合成 | `studio` tool (+ HyperFrames skill) | `film` multi-track ops |
-| 找素材、看素材、抽帧、量响度/节拍 | `media_library` tool | `film` / `studio` |
-| 拆解/复刻一条参考视频 | `reverse-any-video` skill, then build the result with `film` | — |
+| What the user wants (upstream skill) | On Pi Android |
+| --- | --- |
+| Make / change a film, write `film.html` or pages (`film`) | **`film` tool** on a `film.html` project (init if none) |
+| Put project files on the timeline, trim, order, keyframes, captions, review (`cut`) | **`film` tool** ops (`add_clip` / `trim_clip` / `move_clip` / `split_clip` / `set_override` …) + Director Console |
+| Mix the film's sound, measure, repair dialogue (`sound`) | **`film`** `action="mix"` / `action="probe"`; per-clip `overrides.audio` / `audioRepair` |
+| Find / bring media into `assets/` (`media`) | **`media_library` tool** (device gallery) or copy files into the project; OpenFilm's AI media providers / community library are not ported |
+| Storyboard / canvas board (`canvas`) | not ported — write shots straight into `film.html` (upstream `references/canvas.md` kept for reference) |
+| Watch the film, point at what to change (`screening`) | native **Director Console** (user side) + `film` `action="look"` / `probe` / `diff` (AI side) |
 
-Rules:
-- If the user says「剪个片子 / 做个视频 / 多轨 / 加字幕 / 配乐 / 调色 / 导出」→ **`film`**（若还没有工程，先 `film(action="init")`）。
-- If the user only wants one animated HTML/CSS/GSAP/WebGL shot (no multi-track timeline, no film project) → **`studio`**.
-- `pimedia film ...` CLI and the `film` tool hit the exact same `/app/film/*` bridge — **prefer the `film` tool**; use `pimedia` only in terminal-oriented tasks or HyperFrames scaffold (`pimedia init/catalog/add`).
+Boundary with `studio` (HyperFrames):
+- **`film` is the project of record in this App**: `film.html` + `.openfilm/` + Director Console (human co-editing, locks, history, NLE export). Use it for anything the user will keep, edit, review or export.
+- **`studio` is the HyperFrames HTML→video engine** ported into this App (single `index.html` composition + flat clip/audio timeline + 461 offline catalog blocks). Use it for a standalone HTML motion-graphics / kinetic-captions / chart / title / WebGL-transition render, or when the user explicitly asks for HyperFrames. A HyperFrames page can be dropped into a film as a `page` clip once it exposes `window.film.frame(t)`.
+- `pimedia film ...` CLI and the `film` tool hit the same `/app/film/*` bridge — prefer the `film` tool; `pimedia` is for terminal/HyperFrames scaffold (`pimedia init/catalog/add`).
 - The native Director Console (`film.html` + `.openfilm/`) is the single source of truth: the user may be watching/editing it live. Always `inspect` → `apply(baseRev)` → `look`/`diff`.
 
 ## Authoring & Collaboration Contract

@@ -1198,7 +1198,7 @@ export default async function (pi: ExtensionAPI) {
 		description:
 			"Low-level single-shot renderer: validate, preview, or hardware-render a Media3 clip timeline or ONE HyperFrames HTML/CSS/GSAP/Lottie/WebGL composition (index.html). Actions: check, still, preview, render, pdf, cache_clear. NOT for multi-clip films, subtitles, grading, mixing or NLE export — use `film` for those. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
 		promptSnippet:
-			"Single-shot Media3/HyperFrames renderer (one HTML animation or flat clip list); use `film` for multi-track films",
+			"HyperFrames HTML composition (index.html / flat clip timeline) renderer; use `film` for editable film.html projects",
 		promptGuidelines: [
 			"For any multi-clip film, subtitles, color grade, audio mix, history or NLE export use the `film` tool instead (film.html project); use studio only for a single HyperFrames HTML animation or a flat JSON clip timeline.",
 			"Use studio with clips/audioTracks, native Media3 GPU effects (crop, scale_rotate, lanczos, brightness, contrast, hsl, rgb, filter, lut, blur, blur_bg, alpha, fps, text, image), audioEffects (skip_silence, pitch, channel_mix, channel_map, gain_curve), and speedSegments for fast Tier 0/1 hardware edits.",
@@ -1421,7 +1421,7 @@ export default async function (pi: ExtensionAPI) {
 		name: "film",
 		label: "Film Director",
 		description:
-			"Default front door for all video/film work: create, edit, review, mix, render and export OpenFilm Protocol 0.1 film projects (film.html + .openfilm/{markers.json,ai.json,history/}) that the user edits live in the native Director Console. Read: inspect, look (composed frames/contact sheet), probe (media/loudness/VAD), diff (vs snapshot). Write: apply (atomic ops), markers, mix, history/restore. Deliver: render (MP4), export (xmeml for Premiere/Resolve, fcpxml, otio, jianying draft, srt/vtt). Supports M0-M3 multi-layer HTML/video compositing, ACEScct color/CTF/LUT, audio DSP (VoiceClean, VoiceEnhance, STFT Clean, 15 Place presets, EQ), GPU stabilize/deflicker, speed-curve, captions, and respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) with baseRev optimistic concurrency.",
+			"Project-of-record editor for OpenFilm Protocol 0.1 film projects (film.html + native Director Console): create, edit, review, mix, render and export (film.html + .openfilm/{markers.json,ai.json,history/}) that the user edits live in the native Director Console. Read: inspect, look (composed frames/contact sheet), probe (media/loudness/VAD), diff (vs snapshot). Write: apply (atomic ops), markers, mix, history/restore. Deliver: render (MP4), export (xmeml for Premiere/Resolve, fcpxml, otio, jianying draft, srt/vtt). Supports M0-M3 multi-layer HTML/video compositing, ACEScct color/CTF/LUT, audio DSP (VoiceClean, VoiceEnhance, STFT Clean, 15 Place presets, EQ), GPU stabilize/deflicker, speed-curve, captions (reverse/cutout/masks are preserved in film.html but not rendered on Android yet), and respects user locks (TRACK_LOCKED, CLIP_LOCKED, HUMAN_LOCKED) with baseRev optimistic concurrency.",
 		promptSnippet:
 			"Default video/film editor: multi-track film.html projects (inspect/look/probe/diff/apply/history/markers/mix/render/export)",
 		promptGuidelines: [
