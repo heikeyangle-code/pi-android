@@ -160,6 +160,12 @@ object FilmEditorSessionHolder {
     }
     private var settleFrameJob: Job? = null
     private var playbackJob: Job? = null
+    private var openProjectJob: Job? = null
+    private var watchDebounceJob: Job? = null
+    @Volatile
+    private var watchedDirPath: String? = null
+    @Suppress("DEPRECATION")
+    private var filmFileObserver: android.os.FileObserver? = null
 
     fun clearCaches(aggressive: Boolean) {
         if (aggressive) {
@@ -167,6 +173,41 @@ object FilmEditorSessionHolder {
             _state.update { it.copy(scrubPreviewBitmap = null, clipThumbnails = emptyMap()) }
         } else {
             frameCache.trimToSize(8 * 1024)
+        }
+    }
+
+    private fun stopWatching() {
+        watchDebounceJob?.cancel()
+        watchDebounceJob = null
+        runCatching { filmFileObserver?.stopWatching() }
+        filmFileObserver = null
+        watchedDirPath = null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startWatching(dir: File) {
+        val abs = dir.absolutePath
+        if (watchedDirPath == abs && filmFileObserver != null) return
+        stopWatching()
+        watchedDirPath = abs
+        val mask = android.os.FileObserver.CLOSE_WRITE or
+            android.os.FileObserver.MOVED_TO or
+            android.os.FileObserver.MODIFY
+        val observer = object : android.os.FileObserver(abs, mask) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == null || !path.equals(FilmProtocol.FILM_FILE, ignoreCase = true)) return
+                watchDebounceJob?.cancel()
+                watchDebounceJob = scope.launch {
+                    delay(250L)
+                    if (_state.value.projectDir == abs) {
+                        openProject(abs, expand = _state.value.isExpanded, preservePosition = true)
+                    }
+                }
+            }
+        }
+        runCatching {
+            observer.startWatching()
+            filmFileObserver = observer
         }
     }
 
@@ -181,10 +222,9 @@ object FilmEditorSessionHolder {
         val abs = dir.absolutePath
         val cur = _state.value
         if (cur.projectDir == abs) {
-            // Preserve current expand/playhead state; just refresh the doc/rev/sidecars.
-            openProject(abs, expand = cur.isExpanded)
-        } else {
-            openProject(abs, expand = false)
+            openProject(abs, expand = cur.isExpanded, preservePosition = true)
+        } else if (!cur.isExpanded) {
+            openProject(abs, expand = false, preservePosition = false)
         }
     }
 
@@ -192,13 +232,35 @@ object FilmEditorSessionHolder {
         projectDir: String,
         initialRef: FilmRef? = null,
         expand: Boolean = true,
+        preservePosition: Boolean = false,
     ) {
         val dir = File(projectDir)
         if (!dir.exists()) {
             _state.update { it.copy(errorMessage = "Project folder not found: $projectDir") }
             return
         }
-        scope.launch {
+        val abs = dir.absolutePath
+        val cur = _state.value
+        val switchingProject = cur.projectDir != abs
+        val keepPos = preservePosition && !switchingProject && initialRef == null
+
+        // Cancel any previous in-flight project load so rapid A -> B switches can never race.
+        openProjectJob?.cancel()
+        if (switchingProject) {
+            stopPlayback()
+            frameCache.evictAll()
+            _state.update {
+                FilmEditorUiState(
+                    projectDir = abs,
+                    projectName = dir.name.ifBlank { "Film" },
+                    activeTab = it.activeTab,
+                    isExpanded = expand,
+                    isCollapsedToComposer = !expand,
+                )
+            }
+        }
+
+        openProjectJob = scope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val filmFile = File(dir, FilmProtocol.FILM_FILE)
                 if (!filmFile.isFile) {
@@ -217,25 +279,42 @@ object FilmEditorSessionHolder {
                 val cues = loadAllCues(dir, doc)
                 LoadedProject(doc, markers, history, plan.totalDurationSec, cues, plan.tier.name.substringBefore('_'), plan.requiredWebViewLayers, plan.warnings, durations)
             }
-            val targetTime = (initialRef?.startSec ?: 0.0).coerceIn(0.0, loaded.durationSec.coerceAtLeast(0.1))
-            val targetBox = if (initialRef?.hasBox == true) {
+            val latest = _state.value
+            if (latest.projectDir != null && latest.projectDir != abs) return@launch
+
+            val nextRev = loaded.doc.contentRev()
+            if (keepPos && latest.rev == nextRev && latest.doc != null) {
+                // Identical content (e.g. our own write triggered FileObserver) — skip redundant reload.
+                return@launch
+            }
+            val targetTime = if (keepPos) {
+                latest.playheadSec.coerceIn(0.0, loaded.durationSec.coerceAtLeast(0.1))
+            } else {
+                (initialRef?.startSec ?: 0.0).coerceIn(0.0, loaded.durationSec.coerceAtLeast(0.1))
+            }
+            val targetBox = if (keepPos) {
+                latest.selectedBox
+            } else if (initialRef?.hasBox == true) {
                 FilmNormalizedBox(initialRef.boxX!!, initialRef.boxY!!, initialRef.boxW!!, initialRef.boxH!!)
             } else null
-            val firstClip = initialRef?.clipId?.takeIf { loaded.doc.findClip(it) != null }
-                ?: loaded.doc.allClips().firstOrNull()?.id
+            val targetClip = when {
+                initialRef?.clipId != null && loaded.doc.findClip(initialRef.clipId) != null -> initialRef.clipId
+                keepPos && latest.selectedClipId != null && loaded.doc.findClip(latest.selectedClipId) != null -> latest.selectedClipId
+                else -> loaded.doc.allClips().firstOrNull()?.id
+            }
 
             _state.update {
                 it.copy(
-                    projectDir = dir.absolutePath,
+                    projectDir = abs,
                     projectName = dir.name.ifBlank { "Film" },
                     doc = loaded.doc,
-                    rev = loaded.doc.contentRev(),
+                    rev = nextRev,
                     durationSec = loaded.durationSec,
                     playheadSec = targetTime,
-                    rangeStartSec = initialRef?.startSec,
-                    rangeEndSec = initialRef?.endSec,
+                    rangeStartSec = if (keepPos) it.rangeStartSec else initialRef?.startSec,
+                    rangeEndSec = if (keepPos) it.rangeEndSec else initialRef?.endSec,
                     selectedBox = targetBox,
-                    selectedClipId = firstClip,
+                    selectedClipId = targetClip,
                     markers = loaded.markers,
                     history = loaded.history,
                     cues = loaded.cues,
@@ -246,12 +325,13 @@ object FilmEditorSessionHolder {
                     isExpanded = expand,
                     isCollapsedToComposer = !expand,
                     errorMessage = null,
-                    statusMessage = null,
+                    statusMessage = if (keepPos) "Synced film.html" else null,
                 )
             }
+            startWatching(dir)
             requestSettledFrame(targetTime, immediate = true)
-            refreshWaveforms(dir.absolutePath, loaded.doc)
-            refreshClipThumbnails(dir.absolutePath, loaded.doc)
+            refreshWaveforms(abs, loaded.doc)
+            refreshClipThumbnails(abs, loaded.doc)
         }
     }
 
@@ -291,6 +371,9 @@ object FilmEditorSessionHolder {
     }
 
     fun closeProject() {
+        openProjectJob?.cancel()
+        openProjectJob = null
+        stopWatching()
         stopPlayback()
         frameCache.evictAll()
         _state.value = FilmEditorUiState()

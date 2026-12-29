@@ -552,14 +552,24 @@ private fun ScreeningCanvas(
             (if (src.startsWith("/")) File(src) else File(dir, src)).takeIf { it.isFile }
         } else null
     }
-    val activeGrade = state.liveGradeOverride ?: remember(state.selectedClip?.style) {
-        FilmColorGrade.fromCssStyle(state.selectedClip?.style)
+    val videoGrade = if (state.liveGradeOverride != null && state.selectedClipId == activeVideo?.id) {
+        state.liveGradeOverride
+    } else {
+        remember(activeVideo?.style) { FilmColorGrade.fromCssStyle(activeVideo?.style) }
     }
-    val colorMatrixArray = remember(activeGrade) {
-        if (activeGrade.isIdentity()) null else buildColorMatrixValues(activeGrade)
+    val pageGrade = if (state.liveGradeOverride != null && state.selectedClipId == activePage?.id) {
+        state.liveGradeOverride
+    } else {
+        remember(activePage?.style) { FilmColorGrade.fromCssStyle(activePage?.style) }
     }
-    val liveColorFilter = remember(colorMatrixArray) {
-        colorMatrixArray?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
+    val videoColorMatrix = remember(videoGrade) {
+        if (videoGrade.isIdentity()) null else buildColorMatrixValues(videoGrade)
+    }
+    val pageColorMatrix = remember(pageGrade) {
+        if (pageGrade.isIdentity()) null else buildColorMatrixValues(pageGrade)
+    }
+    val liveColorFilter = remember(videoColorMatrix) {
+        videoColorMatrix?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
     }
 
     // Real Media3 hardware ExoPlayer for smooth 60fps video + audio playback.
@@ -670,11 +680,11 @@ private fun ScreeningCanvas(
     }
 
     // Apply live GPU color filter directly onto TextureView on Android 12+ (API 31+).
-    LaunchedEffect(colorMatrixArray, textureViewRef) {
+    LaunchedEffect(videoColorMatrix, textureViewRef) {
         val tv = textureViewRef ?: return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             tv.setRenderEffect(
-                colorMatrixArray?.let {
+                videoColorMatrix?.let {
                     RenderEffect.createColorFilterEffect(AndroidColorMatrixColorFilter(it))
                 },
             )
@@ -694,6 +704,17 @@ private fun ScreeningCanvas(
     }
     var overlayWebView by remember { mutableStateOf<WebView?>(null) }
     var loadedOverlaySrc by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pageColorMatrix, overlayWebView) {
+        val wv = overlayWebView ?: return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            wv.setRenderEffect(
+                pageColorMatrix?.let {
+                    RenderEffect.createColorFilterEffect(AndroidColorMatrixColorFilter(it))
+                },
+            )
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -1450,10 +1471,10 @@ private fun TrackCard(
 @Composable
 private fun ColorPanel(state: FilmEditorUiState) {
     val clip = state.selectedClip
-    if (clip == null || (clip.kind != FilmClipKind.VIDEO && clip.kind != FilmClipKind.STILL)) {
-        val firstMedia = state.doc?.tracks
+    if (clip == null || clip.kind == FilmClipKind.SOUND) {
+        val firstVisual = state.doc?.tracks
             ?.flatMap { t -> t.clips.map { c -> t.index to c } }
-            ?.firstOrNull { (_, c) -> c.kind == FilmClipKind.VIDEO || c.kind == FilmClipKind.STILL }
+            ?.firstOrNull { (_, c) -> c.kind == FilmClipKind.VIDEO || c.kind == FilmClipKind.STILL || c.kind == FilmClipKind.PAGE }
         Column(
             modifier = Modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
@@ -1461,16 +1482,16 @@ private fun ColorPanel(state: FilmEditorUiState) {
         ) {
             Text(
                 text = if (clip == null) {
-                    tr("请先在剪辑中选中一个视频或图片片段", "Select a video or image clip in Cut tab first")
+                    tr("请先在剪辑中选中一个画面片段", "Select a visual clip in Cut tab first")
                 } else {
-                    tr("ACEScct 调色仅作用于视频/图片片段（当前选中：${clip.id}）", "ACEScct color applies only to video/image clips (selected: ${clip.id})")
+                    tr("纯音频片段不支持调色（当前选中：${clip.id}）", "Audio clips cannot be color-graded (selected: ${clip.id})")
                 },
                 color = StudioColors.Muted,
                 fontSize = 12.sp,
             )
-            if (firstMedia != null) {
-                ChipToggle(tr("切换到 ${firstMedia.second.id}", "Switch to ${firstMedia.second.id}"), active = true) {
-                    FilmEditorSessionHolder.selectClip(firstMedia.second.id, firstMedia.first)
+            if (firstVisual != null) {
+                ChipToggle(tr("切换到 ${firstVisual.second.id}", "Switch to ${firstVisual.second.id}"), active = true) {
+                    FilmEditorSessionHolder.selectClip(firstVisual.second.id, firstVisual.first)
                 }
             }
         }
@@ -1505,6 +1526,7 @@ private fun ColorPanel(state: FilmEditorUiState) {
         fade = fade,
         lutPath = initial.lutPath,
         lutStrength = initial.lutStrength,
+        lutChain = initial.lutChain,
     )
 
     fun preview() = FilmEditorSessionHolder.setLiveGradeOverride(currentGrade())

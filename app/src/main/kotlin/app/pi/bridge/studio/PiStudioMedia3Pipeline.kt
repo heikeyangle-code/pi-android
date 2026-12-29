@@ -966,6 +966,32 @@ internal object StudioMedia3Pipeline {
         val compositorSpansByInputId = ArrayList<List<MultiLayerSpan>?>()
         var hasCustomPlacement = false
         val lutCache = HashMap<String, app.pi.film.color.CubeLut>()
+        fun appendColorEffects(target: MutableList<Effect>, grade: app.pi.film.color.FilmColorGrade) {
+            if (grade.isIdentity()) return
+            val chain = grade.effectiveLutChain()
+            val inlineGradeOnly = grade.copy(lutPath = null, lutChain = emptyList())
+            if (!inlineGradeOnly.isIdentity()) {
+                target.add(app.pi.film.color.FilmColorGlEffect(inlineGradeOnly))
+            }
+            for (rawEntry in chain) {
+                val f = if (rawEntry.startsWith("/")) File(rawEntry) else File(projectDir, rawEntry)
+                if (!f.isFile) continue
+                val isCtf = f.extension.equals("ctf", ignoreCase = true) || f.extension.equals("clf", ignoreCase = true)
+                if (isCtf) {
+                    val parsed = runCatching {
+                        app.pi.film.color.FilmCtfParser.parseAdjustGrade(f.readText(Charsets.UTF_8))
+                    }.getOrNull()
+                    if (parsed != null && !parsed.isIdentity()) {
+                        target.add(app.pi.film.color.FilmColorGlEffect(parsed))
+                    }
+                } else {
+                    val lut = lutCache.getOrPut(f.absolutePath) {
+                        app.pi.film.color.CubeLutParser.parse(f.readText(Charsets.UTF_8))
+                    }
+                    target.add(app.pi.film.color.CubeLutGlEffect(lut, grade.lutStrength))
+                }
+            }
+        }
 
         // Iterate front-to-back: zGroupIndex 0 is topmost (Media3 inputId 0).
         for (group in plan.layerGroups.sortedBy { it.zGroupIndex }) {
@@ -1026,10 +1052,14 @@ internal object StudioMedia3Pipeline {
                             layerMode = true,
                             onFrameProgress = onWebViewFrameProgress,
                         )
+                        val pageEffects = ArrayList<Effect>(3)
+                        pageEffects.add(layerEffect)
+                        // Upstream OpenFilm page-grade parity: both shaders preserve straight alpha (src.a).
+                        appendColorEffects(pageEffects, pageLayer.colorGrade)
                         val edited = EditedMediaItem.Builder(spacerItem)
                             .setFrameRate(plan.fps)
                             .setRemoveAudio(true)
-                            .setEffects(Effects(emptyList(), listOf(layerEffect)))
+                            .setEffects(Effects(emptyList(), pageEffects))
                             .build()
                         seqBuilder.addItem(edited)
 
@@ -1152,25 +1182,7 @@ internal object StudioMedia3Pipeline {
                                 }
                             }
                         }
-                        val lutRaw = layer.colorGrade.lutPath?.takeIf { it.isNotBlank() }
-                        val lutFile = lutRaw?.let { if (it.startsWith("/")) File(it) else File(projectDir, it) }
-                        val isCtf = lutFile != null && lutFile.isFile &&
-                            (lutFile.extension.equals("ctf", ignoreCase = true) || lutFile.extension.equals("clf", ignoreCase = true))
-                        val effectiveGrade = if (isCtf && lutFile != null) {
-                            runCatching { app.pi.film.color.FilmCtfParser.parseAdjustGrade(lutFile.readText(Charsets.UTF_8)) }
-                                .getOrDefault(layer.colorGrade)
-                        } else {
-                            layer.colorGrade
-                        }
-                        if (!effectiveGrade.isIdentity()) {
-                            videoEffects.add(app.pi.film.color.FilmColorGlEffect(effectiveGrade))
-                        }
-                        if (lutFile != null && lutFile.isFile && !isCtf) {
-                            val lut = lutCache.getOrPut(lutFile.absolutePath) {
-                                app.pi.film.color.CubeLutParser.parse(lutFile.readText(Charsets.UTF_8))
-                            }
-                            videoEffects.add(app.pi.film.color.CubeLutGlEffect(lut, layer.colorGrade.lutStrength))
-                        }
+                        appendColorEffects(videoEffects, layer.colorGrade)
                         val editedBuilder = EditedMediaItem.Builder(itemBuilder.build())
                             .setFrameRate(plan.fps)
                             .setRemoveAudio(true)

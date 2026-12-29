@@ -384,5 +384,22 @@ class FilmDirectorCoreTest {
         assertEquals(2, autoVolPlan.audioClips.single().volumeKeys.size)
         assertEquals(10.0, autoVolPlan.audioClips.single().duckDb!!, 1e-6)
     }
+
+    @Test
+    fun upstreamLutChainAndPageGradeParity() {
+        val g = app.pi.film.color.FilmColorGrade.fromCssStyle(
+            """left: 0; --of-lut: url(looks/in.ctf) url("looks/film.cube"); --of-lut-strength: 0.75; --color-exposure: 0.5""",
+        )
+        assertEquals(listOf("looks/in.ctf", "looks/film.cube"), g.effectiveLutChain())
+        assertEquals("looks/in.ctf", g.lutPath)
+        assertEquals(0.75f, g.lutStrength, 1e-5f)
+        assertEquals(0.5f, g.exposure, 1e-5f)
+        val css = g.toCssProperties()["--of-lut"]
+        assertEquals("url(looks/in.ctf) url(looks/film.cube)", css)
+
+        // Single bare path remains supported for backward compatibility.
+        val bare = app.pi.film.color.FilmColorGrade.fromCssStyle("--of-lut: luts/warm.cube")
+        assertEquals(listOf("luts/warm.cube"), bare.effectiveLutChain())
+    }
 }
 

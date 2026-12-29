@@ -157,11 +157,19 @@ data class FilmColorGrade(
     val gain: FloatArray = floatArrayOf(1f, 1f, 1f),
     val lutPath: String? = null,
     val lutStrength: Float = 1f,     // 0..1
+    val lutChain: List<String> = emptyList(),
 ) {
+    /** All LUT/CTF paths in authored order (handles both single `lutPath` and upstream multi-`url(...)` chains). */
+    fun effectiveLutChain(): List<String> = when {
+        lutChain.isNotEmpty() -> lutChain
+        !lutPath.isNullOrBlank() -> parseLutChain(lutPath)
+        else -> emptyList()
+    }
+
     fun isIdentity(): Boolean =
         exposure == 0f && contrast == 0f && highlights == 0f && shadows == 0f &&
             whites == 0f && blacks == 0f && brilliance == 0f && temperature == 0f && tint == 0f &&
-            saturation == 0f && vibrance == 0f && fade == 0f && lutPath.isNullOrBlank() &&
+            saturation == 0f && vibrance == 0f && fade == 0f && lutPath.isNullOrBlank() && lutChain.isEmpty() &&
             lift.all { it == 0f } && gamma.all { it == 1f } && gain.all { it == 1f }
 
     /** Evaluates one sRGB pixel in ACEScct working space using OpenFilm `adjust.mjs` constants. */
@@ -283,8 +291,16 @@ data class FilmColorGrade(
         if (saturation != 0f) put("--color-saturation", saturation.toString())
         if (vibrance != 0f) put("--color-vibrance", vibrance.toString())
         if (fade != 0f) put("--color-fade", fade.toString())
-        lutPath?.takeIf { it.isNotBlank() }?.let { put("--of-lut", it) }
-        if (lutStrength != 1f && !lutPath.isNullOrBlank()) put("--of-lut-strength", lutStrength.toString())
+        val chain = effectiveLutChain()
+        if (chain.isNotEmpty()) {
+            put(
+                "--of-lut",
+                chain.joinToString(" ") { u ->
+                    if (u.contains(' ') || u.contains('(') || u.contains(')')) "url(\"$u\")" else "url($u)"
+                },
+            )
+            if (lutStrength != 1f) put("--of-lut-strength", lutStrength.toString())
+        }
     }
 
     companion object {
@@ -305,6 +321,18 @@ data class FilmColorGrade(
         const val ACES_CCT_MID_GREY = 0.4135884f
         const val PRIMARY_BLACK = 0.07290553f
         const val PRIMARY_WHITE = 0.65f
+
+        private val LUT_URL_RE = Regex("""url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)""", RegexOption.IGNORE_CASE)
+
+        /** Parses upstream OpenFilm `--of-lut` chains (`url(a.ctf) url("b.cube")`) or bare single paths. */
+        fun parseLutChain(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            val urls = LUT_URL_RE.findAll(raw).mapNotNull { m ->
+                (m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }).trim().takeIf { it.isNotEmpty() }
+            }.toList()
+            if (urls.isNotEmpty()) return urls
+            return raw.trim().trim('"', '\'').takeIf { it.isNotEmpty() }?.let { listOf(it) } ?: emptyList()
+        }
 
         /** Piecewise linear interpolation of OpenFilm `VIBRANCE = [[0.1, 0.06], [0.3, 0.09], [0.6, 0.04]]`. */
         fun vibranceBoost(sat: Float): Float = when {
@@ -345,7 +373,7 @@ data class FilmColorGrade(
                     m.groupValues[2].toFloatOrNull()?.let { map[m.groupValues[1].lowercase()] = it }
                 }
             val lutMatch = Regex("""--of-lut\s*:\s*([^;]+)""", RegexOption.IGNORE_CASE).find(style)
-            val lutVal = lutMatch?.groupValues?.get(1)?.trim()?.trim('"', '\'')?.takeIf { it.isNotEmpty() }
+            val chain = parseLutChain(lutMatch?.groupValues?.get(1))
             return FilmColorGrade(
                 exposure = map["--color-exposure"] ?: 0f,
                 contrast = map["--color-contrast"] ?: 0f,
@@ -359,8 +387,9 @@ data class FilmColorGrade(
                 saturation = map["--color-saturation"] ?: 0f,
                 vibrance = map["--color-vibrance"] ?: 0f,
                 fade = map["--color-fade"] ?: 0f,
-                lutPath = lutVal,
+                lutPath = chain.firstOrNull(),
                 lutStrength = (map["--of-lut-strength"] ?: 1f).coerceIn(0f, 1f),
+                lutChain = chain,
             )
         }
     }
