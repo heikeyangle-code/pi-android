@@ -1498,6 +1498,15 @@ internal object StudioMedia3Pipeline {
                 itemBuilder.setClippingConfiguration(cfg.build())
             }
             val atMs = (a.atSec * 1000.0).toLong().coerceAtLeast(0L)
+            val approxDurMs = if (outMs != null && outMs > inMs) {
+                if (a.speedCurve.size >= 2) {
+                    (app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(a.speedCurve, inMs / 1000.0, outMs / 1000.0) * 1000.0).toLong()
+                } else {
+                    ((outMs - inMs) / a.speed.coerceAtLeast(0.1)).toLong()
+                }
+            } else {
+                (totalDurMs - atMs).coerceAtLeast(100L)
+            }
             val audioProcs = ArrayList<AudioProcessor>(4)
             val dspProc = app.pi.film.audio.FilmAudioDspProcessor(
                 gainLinear = a.gainLinear,
@@ -1513,37 +1522,39 @@ internal object StudioMedia3Pipeline {
                 audioProcs.add(sonic)
             }
             if (a.volumeKeys.isNotEmpty()) {
-                val pts = a.volumeKeys
-                    .sortedBy { it.timeSec }
-                    .map {
-                        StudioMedia3Effects.VolumeAutomationPoint(
-                            timeMs = ((it.timeSec * 1000.0).toLong()).coerceAtLeast(0L),
-                            value = it.gain.toFloat().coerceIn(0f, 1f),
-                        )
-                    }
-                StudioMedia3Effects.buildVolumeAutomationGainProcessor(pts, itemOffsetMs = 0L)?.let {
-                    audioProcs.add(it)
+                // Upstream clipLevels: source-second volume points mapped onto the film (speed curve / reverse aware),
+                // then evaluated with the exact cube-root level line + named easings (film-doc.mjs levelAt).
+                val levels = app.pi.film.audio.FilmDucking.clipLevels(
+                    keys = a.volumeKeys,
+                    inSec = a.inSec,
+                    outSec = a.outSec,
+                    speed = a.speed,
+                    speedCurve = a.speedCurve,
+                    reverse = a.reverse,
+                )
+                app.pi.film.audio.FilmDucking.buildGainProvider(levels)?.let { gp ->
+                    audioProcs.add(androidx.media3.common.audio.GainProcessor(gp))
                 }
             }
             if (a.duckDb != null && a.duckDb > 0.0 && autoDuckWindows.isNotEmpty()) {
-                val duckGain = Math.pow(10.0, (-a.duckDb).coerceIn(-36.0, 0.0) / 20.0).toFloat()
-                StudioMedia3Effects.buildDuckingGainProcessor(
-                    duckWindowsMs = autoDuckWindows,
-                    duckGainLinear = duckGain,
-                    itemTimelineStartMs = atMs,
-                )?.let { audioProcs.add(it) }
+                // Upstream ducking.mjs: BEFORE=0.18 s, AFTER=0.65 s, HOLD=1.2 s dips merge, ease-in-out ramps.
+                val wordsSec = autoDuckWindows.map { it.first / 1000.0 to it.last / 1000.0 }
+                val heard = app.pi.film.audio.FilmDucking.Heard(
+                    src = a.src,
+                    at = a.atSec,
+                    from = a.inSec,
+                    to = a.outSec ?: (a.inSec + (approxDurMs / 1000.0) * a.speed.coerceAtLeast(0.1)),
+                    speed = a.speed,
+                    speedCurve = a.speedCurve,
+                    reverse = a.reverse,
+                )
+                val levels = app.pi.film.audio.FilmDucking.duckedLevels(heard, wordsSec, a.duckDb)
+                app.pi.film.audio.FilmDucking.buildGainProvider(levels)?.let { gp ->
+                    audioProcs.add(androidx.media3.common.audio.GainProcessor(gp))
+                }
             }
             val fadeInMs = (a.fadeInSec * 1000.0).toLong().coerceAtLeast(0L)
             val fadeOutMs = (a.fadeOutSec * 1000.0).toLong().coerceAtLeast(0L)
-            val approxDurMs = if (outMs != null && outMs > inMs) {
-                if (a.speedCurve.size >= 2) {
-                    (app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(a.speedCurve, inMs / 1000.0, outMs / 1000.0) * 1000.0).toLong()
-                } else {
-                    ((outMs - inMs) / a.speed.coerceAtLeast(0.1)).toLong()
-                }
-            } else {
-                (totalDurMs - atMs).coerceAtLeast(100L)
-            }
             if (fadeInMs > 0L || fadeOutMs > 0L) {
                 val fadeProc = StudioAudioGainFadeProcessor(
                     volume = 1f,

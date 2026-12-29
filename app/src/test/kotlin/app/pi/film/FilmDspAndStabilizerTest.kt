@@ -324,10 +324,10 @@ class FilmDspAndStabilizerTest {
 
     @Test
     fun bsplineColorWheelsAndScopesWorkAccurately() {
-        val identity = app.pi.film.color.FilmBSpline.Curve(listOf(0f to 0f, 0.5f to 0.5f, 1f to 1f))
+        val identity = app.pi.film.color.FilmBSpline.Curve(listOf(0.0 to 0.0, 0.5 to 0.5, 1.0 to 1.0))
         assertTrue(app.pi.film.color.FilmBSpline.isIdentity(identity, app.pi.film.color.FilmBSpline.SplineType.RGB))
 
-        val sCurve = app.pi.film.color.FilmBSpline.Curve(listOf(0f to 0f, 0.25f to 0.18f, 0.75f to 0.82f, 1f to 1f))
+        val sCurve = app.pi.film.color.FilmBSpline.Curve(listOf(0.0 to 0.0, 0.25 to 0.18, 0.75 to 0.82, 1.0 to 1.0))
         val fit = app.pi.film.color.FilmBSpline.fitCurve(sCurve, app.pi.film.color.FilmBSpline.SplineType.RGB)
         assertTrue(fit != null)
         assertEquals(0.0, app.pi.film.color.FilmBSpline.evalCurve(fit, 0.0), 1e-4)
