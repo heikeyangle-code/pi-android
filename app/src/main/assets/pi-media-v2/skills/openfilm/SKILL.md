@@ -66,8 +66,8 @@ Pass `ops: [{ "op": "<name>", ... }]` with `baseRev` from `inspect`:
 ## Honest Android Differences (vs Desktop OpenFilm References)
 
 - `film render --loudness` is not a render flag; normalize with `film(action="mix", targetLufs=-14)` first (or `pimedia film mix --target-lufs -14`).
-- Hardware-rendered clip FX: `--color-*` (ACEScct), `--of-lut` (`.cube`/`.ctf`/`.clf`), `--of-stabilize`, `--of-deflicker`, and audio DSP (`enhance`, `denoise`, `dereverb`, `place`, `wet`, `eq`, `channels`, `balance`, `voiceClean`, `duck`, `volume` keyframes).
-- Preserved verbatim for desktop compatibility but **not yet hardware-rendered on Android**: `--of-cutout`, `--of-erase`, `--of-sharpen`, `--of-vignette`, `--of-grain`, `--of-place`, `--of-fill`, `--of-flip`, `--of-motion-blur`, `--of-slow-motion`, `--of-denoise` (denoise is parsed but not yet applied in export).
+- Hardware-rendered clip FX: `--color-*` (ACEScct), `--of-lut` (`.cube`/`.ctf`/`.clf`), `--of-stabilize`, `--of-deflicker`, `--of-sharpen`, `--of-clarity`, `--of-grain`, `--of-vignette`, `--of-denoise` (edge-preserving spatial pass), `--of-flip`, CSS `filter` (brightness/contrast/saturate/grayscale/sepia/hue-rotate/invert), clip CSS `animation` + film `@keyframes` (translate/scale/rotate/opacity), speed-curve, audio DSP (`enhance`, `denoise`, `dereverb`, `place`, `wet`, `eq`, `channels`, `balance`, `voiceClean`, `duck`, `volume` keyframes, `pitch`/`voice` presets, `audioRepair` WAV).
+- Preserved verbatim for desktop compatibility but **not yet hardware-rendered on Android**: `--of-cutout`, `--of-erase`, `--of-place` (per-layer masks), `--of-fill` (blur fill; color fill not rendered), `--of-motion-blur`, `--of-slow-motion` (flow/blend interpolation), `reverse` (plays forward with a warning), CSS `clip-path`/`mask`/`mix-blend-mode` on `<video>`/`<img>` clips.
 
 ## Bundled Upstream References (Complete & Preserved)
 
@@ -76,3 +76,4 @@ Read these before complex edits:
 - `references/film-protocol.md` — Upstream `film` authoring skill.
 - `references/cut-and-review.md` — Upstream `cut` timeline editing & review skill.
 - `references/audio-and-color.md` — Upstream `sound` mixing & repair skill.
+- `references/canvas.md` — Upstream `canvas` storyboard board skill.
