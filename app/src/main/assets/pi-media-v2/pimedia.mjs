@@ -1395,6 +1395,22 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		if (flags.name !== undefined) body.name = String(flags.name);
 		if (flags.clip !== undefined) body.clip = String(flags.clip);
 		if (flags.color !== undefined) body.color = String(flags.color);
+		if (flags.query !== undefined) body.query = String(flags.query);
+		if (flags.kind !== undefined) body.kind = String(flags.kind);
+		if (flags.pack !== undefined) body.pack = String(flags.pack);
+		if (flags.item !== undefined) body.item = String(flags.item);
+		if (flags.limit !== undefined) body.limit = Number(flags.limit);
+		if (flags.force) body.force = true;
+		if (flags.board !== undefined) body.board = String(flags.board);
+		if (flags.steps !== undefined) body.steps = JSON.parse(String(flags.steps));
+		if (flags.files !== undefined) {
+			body.files = Array.isArray(flags.files)
+				? flags.files.map(String)
+				: String(flags.files).split(",").map((v) => v.trim()).filter(Boolean);
+		}
+		if (flags.from !== undefined) body.from = String(flags.from);
+		if (flags.cut !== undefined) body.cut = String(flags.cut);
+		if (flags.by !== undefined) body.by = String(flags.by);
 		if (sub === "init" || sub === "inspect" || sub === "apply" || sub === "mix" || sub === "export" || sub === "look" || sub === "probe" || sub === "diff") {
 			console.log(JSON.stringify(await call(`/app/film/${sub}`, body), null, 2));
 			return;
@@ -1414,6 +1430,53 @@ export async function main(rawArgs = process.argv.slice(2)) {
 			if (flags.clip) body.clip = String(flags.clip);
 			if (flags.color) body.color = String(flags.color);
 			console.log(JSON.stringify(await call("/app/film/markers", body), null, 2));
+			return;
+		}
+		if (sub === "canvas") {
+			const op = flags.op !== undefined
+				? String(flags.op)
+				: flags.steps !== undefined ? "apply"
+				: flags.files !== undefined ? "add"
+				: flags.list ? "list"
+				: flags.create ? "create"
+				: flags.delete ? "delete"
+				: flags.rename ? "rename"
+				: flags.ordered ? "ordered"
+				: "get";
+			body.subAction = op;
+			if (flags.board !== undefined) body.board = String(flags.board);
+			if (flags.base !== undefined) body.base = String(flags.base);
+			if (flags.steps !== undefined) body.steps = JSON.parse(String(flags.steps));
+			if (flags.files !== undefined) {
+				body.files = Array.isArray(flags.files)
+					? flags.files.map(String)
+					: String(flags.files).split(",").map((v) => v.trim()).filter(Boolean);
+			}
+			if (flags.name !== undefined) body.name = String(flags.name);
+			if (flags.from !== undefined) body.from = String(flags.from);
+			if (flags.cut !== undefined) body.cut = String(flags.cut);
+			if (flags.by !== undefined) body.by = String(flags.by);
+			console.log(JSON.stringify(await call("/app/film/canvas", body), null, 2));
+			return;
+		}
+		if (sub === "library") {
+			const op = flags.op !== undefined
+				? String(flags.op)
+				: flags.item !== undefined ? "install"
+				: flags["install-pack"] ? "install_pack"
+				: flags.query !== undefined && flags.pack === undefined ? "search"
+				: flags.pack !== undefined && flags.item === undefined && flags.items ? "items"
+				: flags.force ? "refresh"
+				: flags.status ? "status"
+				: "packs";
+			body.subAction = op;
+			if (flags.query !== undefined) body.query = String(flags.query);
+			if (flags.kind !== undefined) body.kind = String(flags.kind);
+			if (flags.pack !== undefined) body.pack = String(flags.pack);
+			if (flags.item !== undefined) body.item = String(flags.item);
+			if (flags.limit !== undefined) body.limit = Number(flags.limit);
+			if (flags.force) body.force = true;
+			console.log(JSON.stringify(await call("/app/film/library", body), null, 2));
 			return;
 		}
 		if (sub === "render") {

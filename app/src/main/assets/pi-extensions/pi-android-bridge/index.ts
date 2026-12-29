@@ -1360,15 +1360,47 @@ export default async function (pi: ExtensionAPI) {
 			sheet: Type.Optional(Type.String()),
 			clips: Type.Optional(Type.Array(Type.Any())),
 			empty: Type.Optional(Type.Boolean()),
+			board: Type.Optional(Type.String()),
+			boards: Type.Optional(Type.Array(Type.Any())),
+			canvas: Type.Optional(Type.Any()),
+			added: Type.Optional(Type.Array(Type.String())),
+			stale: Type.Optional(Type.Boolean()),
+			packs: Type.Optional(Type.Array(Type.Any())),
+			packCount: Type.Optional(Type.Number()),
+			items: Type.Optional(Type.Array(Type.Any())),
+			installed: Type.Optional(Type.Array(Type.Any())),
+			count: Type.Optional(Type.Number()),
+			offline: Type.Optional(Type.Boolean()),
+			paths: Type.Optional(Type.Array(Type.String())),
 		},
 		{ additionalProperties: true },
 	);
 
 	const FilmParams = Type.Object({
-		action: StringEnum(["init", "inspect", "apply", "history", "restore", "markers", "mix", "render", "export", "look", "probe", "diff"], {
+		action: StringEnum(["init", "inspect", "apply", "history", "restore", "markers", "mix", "render", "export", "look", "probe", "diff", "canvas", "library"], {
 			description:
-				"Director action. Read: inspect, look (render composed frames/contact sheet to see the film), probe (media/loudness/VAD), diff (compare against a history snapshot). Write: apply (atomic ops), markers, mix, history/restore. Deliver: render (MP4), export (xmeml/fcpxml/otio/jianying/srt/vtt).",
+				"Director action. Read: inspect, look (render composed frames/contact sheet to see the film), probe (media/loudness/VAD), diff (compare against a history snapshot). Write: apply (atomic ops), markers, mix, history/restore. Plan: canvas (OpenFilm storyboard board .openfilm/canvas.json: list/get/apply/add/create/delete/ordered). Assets: library (OpenFilm Community library catalog/search/install/install_pack — always refreshes for newly published packs). Deliver: render (MP4), export (xmeml/fcpxml/otio/jianying/srt/vtt).",
 		}),
+		canvasAction: Type.Optional(
+			StringEnum(["list", "get", "apply", "write", "add", "create", "delete", "rename", "ordered"], {
+				description: "Sub-operation for action='canvas' (default: apply when steps given, add when files given, else get).",
+			}),
+		),
+		board: Type.Optional(Type.String({ description: "canvas: board id ('main' default)." })),
+		base: Type.Optional(Type.String({ description: "canvas: rev the steps were made on (returns stale:true if changed)." })),
+		steps: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), { description: "canvas apply: steps [{op:'add',kind:'note'|'file'|'group'|'cut'|'image'|...,...}, {op:'set',...}, {op:'remove',...}, {op:'wire',from,to,order?}, {op:'unwire',from,to}, {op:'version',id,path}]." })),
+		files: Type.Optional(Type.Array(Type.String(), { description: "canvas add: project-relative files to place on the board in a row." })),
+		libraryAction: Type.Optional(
+			StringEnum(["status", "refresh", "packs", "items", "search", "install", "install_pack"], {
+				description: "Sub-operation for action='library' (default: packs; auto-refreshes catalog from openfilm.dev so new upstream packs/items appear).",
+			}),
+		),
+		query: Type.Optional(Type.String({ description: "library: search words (any language) or pack filter." })),
+		kind: Type.Optional(Type.String({ description: "library: item kind filter, e.g. sound, music, transition, effect, filter, text, sticker, template, animation, media, cover." })),
+		pack: Type.Optional(Type.String({ description: "library: pack id, e.g. openfilm/clip-motions or ganda/ganda-sfx." })),
+		item: Type.Optional(Type.String({ description: "library install: item id (cid), e.g. animation/in-fade." })),
+		limit: Type.Optional(Type.Number({ description: "library: max items to list/install (0 = all for install_pack)." })),
+		force: Type.Optional(Type.Boolean({ description: "library: force catalog refresh even if cached recently." })),
 		projectDir: Type.String({ description: "Project folder containing film.html (relative paths resolve against cwd)." }),
 		baseRev: Type.Optional(Type.String({ description: "Optimistic concurrency revision from inspect (returns REV_CONFLICT on mismatch)." })),
 		ops: Type.Optional(
@@ -1430,6 +1462,7 @@ export default async function (pi: ExtensionAPI) {
 			'Before finalizing a change, call film(action="look", timesSec=[...]) to actually see the composed frames; use probe for loudness/speech timing and diff to review what changed.',
 			"Store visual/text/audio tweaks in clip overrides via ops; never mutate locked tracks or human-locked properties.",
 			"Emit structured references like film.html#t=1.2,3.4&xywh=640,200,320,180&clip=id when referring to specific shots.",
+			'Storyboards live on the project canvas (action="canvas": get/apply steps on .openfilm/canvas.json; a cut node orders shots). Community assets: action="library" (packs/items/search/install — catalog always refreshes so newly published packs appear; install copies files into <project>/assets/library/…).',
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -1471,6 +1504,14 @@ export default async function (pi: ExtensionAPI) {
 				summary = theme.fg("success", `rev ${d.rev.slice(0, 7)}${tier}`);
 			} else if (Array.isArray(d.entries)) {
 				summary = theme.fg("success", `${d.entries.length} snapshot(s)`);
+			} else if (Array.isArray(d.boards)) {
+				summary = theme.fg("success", `${(d.boards as unknown[]).length} canvas board(s)`);
+			} else if (Array.isArray(d.packs)) {
+				summary = theme.fg("success", `${(d.packs as unknown[]).length} library pack(s)${d.offline === true ? " (offline cache)" : ""}`);
+			} else if (Array.isArray(d.installed)) {
+				summary = theme.fg("success", `installed ${(d.installed as unknown[]).length} item(s)`);
+			} else if (Array.isArray(d.items)) {
+				summary = theme.fg("success", `${(d.items as unknown[]).length} library item(s)`);
 			} else if (typeof d.count === "number") {
 				summary = theme.fg("success", `${d.count} marker(s)`);
 			}
@@ -1485,6 +1526,19 @@ export default async function (pi: ExtensionAPI) {
 			if (action === "restore") {
 				endpoint = "/app/film/history";
 				body.subAction = "restore";
+			} else if (action === "canvas") {
+				endpoint = "/app/film/canvas";
+				const ca = params.canvasAction
+					?? (Array.isArray(params.steps) ? "apply" : Array.isArray(params.files) ? "add" : "get");
+				body.subAction = ca;
+				if (params.base !== undefined) body.base = params.base;
+				delete body.canvasAction;
+			} else if (action === "library") {
+				endpoint = "/app/film/library";
+				const la = params.libraryAction
+					?? (params.item ? "install" : params.query && !params.pack ? "search" : params.pack && !params.item ? "items" : "packs");
+				body.subAction = la;
+				delete body.libraryAction;
 			}
 			const started = await bridgeCall<Record<string, unknown>>(endpoint, body, signal, action === "render" || action === "look" ? 120_000 : 15_000);
 			if (action === "look") {

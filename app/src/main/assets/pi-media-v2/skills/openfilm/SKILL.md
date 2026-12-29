@@ -16,8 +16,8 @@ Upstream OpenFilm routes a task through one root skill to per-task skills: `film
 | Make / change a film, write `film.html` or pages (`film`) | **`film` tool** on a `film.html` project (init if none) |
 | Put project files on the timeline, trim, order, keyframes, captions, review (`cut`) | **`film` tool** ops (`add_clip` / `trim_clip` / `move_clip` / `split_clip` / `set_override` …) + Director Console |
 | Mix the film's sound, measure, repair dialogue (`sound`) | **`film`** `action="mix"` / `action="probe"`; per-clip `overrides.audio` / `audioRepair` |
-| Find / bring media into `assets/` (`media`) | **`media_library` tool** (device gallery) or copy files into the project; OpenFilm's AI media providers / community library are not ported |
-| Storyboard / canvas board (`canvas`) | not ported — write shots straight into `film.html` (upstream `references/canvas.md` kept for reference) |
+| Find / bring media into `assets/` (`media`) | **`media_library` tool** (device gallery) or **`film` `action="library"`** (OpenFilm Community library: packs/items/search/install/install_pack; catalog always refreshes so new upstream packs appear; installs to `assets/library/…`). AI media providers (HeyGen etc.) are not ported |
+| Storyboard / canvas board (`canvas`) | **`film` `action="canvas"`** on `.openfilm/canvas.json` (list/get/apply/add/create/delete/ordered; steps: add/set/remove/wire/unwire/version, rev + base stale check) + Director Console 分镜 tab「送到时间轴」 |
 | Watch the film, point at what to change (`screening`) | native **Director Console** (user side) + `film` `action="look"` / `probe` / `diff` (AI side) |
 
 Boundary with `studio` (HyperFrames):
@@ -58,6 +58,25 @@ Boundary with `studio` (HyperFrames):
 | `openfilm sound mix` | `film(action="mix", projectDir, targetLufs=-16, duckDb=10)` / `pimedia film mix <dir>` |
 | `openfilm film render` | `film(action="render", projectDir, fps=30, quality="balanced")` / `pimedia film render <dir>` |
 | Export NLE / Subtitles | `film(action="export", projectDir, format="xmeml"\|"fcpxml"\|"otio"\|"jianying"\|"srt"\|"vtt")` |
+
+## Canvas (Storyboard Board)
+
+`.openfilm/canvas.json` (other boards `.openfilm/canvases/<id>.json`), ported from `plugins/canvas/boards.mjs`:
+- Read: `film(action="canvas", canvasAction="get", projectDir, board="main")` → `{canvas:{nodes,edges}, rev}` (child coords are absolute in responses).
+- Write: `film(action="canvas", canvasAction="apply", projectDir, board, base=<rev>, steps=[...])`. Steps: `add` (`kind`: `note`|`file`|`group`|`cut`|`image`|`video`|`sfx`|`music`|`tts`, with `path` for file/project files, `text` for note, `inputs`, `around`, `group`, `x`,`y`,`w`,`h`), `set`, `remove`, `wire` (`from`,`to`,`order?`), `unwire`, `version` (`id`,`path`). If the board changed since `base`, returns `{stale:true, rev, canvas}` — re-read and retry.
+- Add project files in a row: `canvasAction="add", files=["assets/a.mp4","assets/b.png"]`.
+- Storyboard → timeline: wire each shot's file node (or its image/video node) into one `cut` node in order; the Director Console 分镜 tab can send it to `film.html` (`canvasAction="ordered"` returns the paths in cut order).
+- Making nodes (`image`/`video`/`sfx`/`music`/`tts`) are stored as data; generating media needs cloud services not available offline — create files with `media_library`/local files and attach them with `version`.
+
+## Community Library (Assets)
+
+`film(action="library", ...)` downloads from OpenFilm's community library (`https://openfilm.dev/library/community/v2` + blobs, SHA-256 verified, cached offline in the App):
+- `libraryAction="packs"` (default): refreshes the live catalog (so **newly published upstream packs/items appear automatically**), lists packs (starter packs marked); `force=true` ignores the 5-minute TTL; falls back to the cached catalog offline (`offline:true`).
+- `libraryAction="items", pack="openfilm/clip-motions", query?, kind?, limit?`: lists a pack's items (from its cached shard).
+- `libraryAction="search", query="whoosh", kind="sound"`: searches every pack's shard (shards cached as needed).
+- `libraryAction="install", item="animation/in-fade", pack?`: downloads + verifies the item's blobs into `<project>/assets/library/<kind>-<slug>/…` and writes `saved.json`; returns project-relative `files`.
+- `libraryAction="install_pack", pack="...", kind?, query?, limit?`: installs many items of a pack (limit 0 = all).
+- `pimedia film library <dir> --op packs|items|search|install|install_pack [--pack ...] [--item ...] [--query ...] [--kind ...] [--limit N] [--force]`.
 
 ## Exact `film apply` Ops Schema
 

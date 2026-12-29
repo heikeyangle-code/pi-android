@@ -917,6 +917,130 @@ object FilmBridgeHandlers {
         return ops
     }
 
+    fun library(context: Context, params: JSONObject): JSONObject {
+        val sub = params.optString("subAction", params.optString("action", "packs")).lowercase()
+        val lib = app.pi.film.library.FilmLibrary.forApp(context)
+        return try {
+            when (sub) {
+                "status" -> lib.status()
+                "refresh" -> lib.refreshCatalog(force = true)
+                "packs", "catalog", "list" -> {
+                    val force = params.optBoolean("force", false)
+                    val summary = lib.refreshCatalog(force = force)
+                    val query = params.optString("query", "").ifBlank { null }
+                    if (query != null) {
+                        val arr = summary.optJSONArray("packs") ?: JSONArray()
+                        val filtered = JSONArray()
+                        val q = query.lowercase()
+                        for (i in 0 until arr.length()) {
+                            val p = arr.optJSONObject(i) ?: continue
+                            val hay = (p.optString("id") + " " + p.optString("name") + " " + p.optString("about")).lowercase()
+                            if (hay.contains(q)) filtered.put(p)
+                        }
+                        summary.put("packs", filtered)
+                        summary.put("packCount", filtered.length())
+                    }
+                    summary
+                }
+                "items" -> {
+                    val pack = params.optString("pack", "").ifBlank {
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 pack（素材包 id）。"))
+                    }
+                    lib.packItems(
+                        packId = pack,
+                        query = params.optString("query", "").ifBlank { null },
+                        kind = params.optString("kind", "").ifBlank { null },
+                        limit = params.optInt("limit", 200),
+                    )
+                }
+                "search" -> {
+                    val q = params.optString("query", "").ifBlank {
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 query。"))
+                    }
+                    lib.search(q, params.optString("kind", "").ifBlank { null }, params.optInt("limit", 40))
+                }
+                "install" -> {
+                    val dir = resolveProjectDir(context, params)
+                    val item = params.optString("item", params.optString("id", "")).ifBlank {
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 item（素材 id，如 animation/in-fade）。"))
+                    }
+                    lib.install(dir, item, params.optString("pack", "").ifBlank { null })
+                }
+                "install_pack", "installpack" -> {
+                    val dir = resolveProjectDir(context, params)
+                    val pack = params.optString("pack", "").ifBlank {
+                        throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 pack。"))
+                    }
+                    lib.installPack(
+                        projectDir = dir,
+                        packId = pack,
+                        kind = params.optString("kind", "").ifBlank { null },
+                        query = params.optString("query", "").ifBlank { null },
+                        limit = params.optInt("limit", 0),
+                    )
+                }
+                else -> throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "未知 library 子操作：$sub（支持 status/refresh/packs/items/search/install/install_pack）"),
+                )
+            }
+        } catch (err: app.pi.film.library.FilmLibraryException) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, err.message ?: "素材库操作失败"))
+        }
+    }
+
+    fun canvas(context: Context, params: JSONObject): JSONObject = synchronized(lock) {
+        val dir = resolveProjectDir(context, params)
+        val store = app.pi.film.canvas.FilmCanvasStore(dir)
+        val sub = params.optString("subAction", params.optString("canvasAction", "get")).lowercase()
+        val board = params.optString("board", app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD)
+            .ifBlank { app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD }
+        try {
+            when (sub) {
+                "list" -> JSONObject().put("ok", true).put("boards", JSONArray(store.listBoards()))
+                "get", "read" -> {
+                    val (canvas, rev) = store.read(board)
+                    JSONObject().put("ok", true).put("board", board).put("rev", rev).put("canvas", store.encode(canvas))
+                }
+                "apply" -> {
+                    val steps = params.optJSONArray("steps") ?: params.optJSONArray("ops")
+                        ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 steps 数组。"))
+                    val res = store.apply(
+                        board = board,
+                        ops = steps,
+                        base = params.optString("base", params.optString("baseRev", "")).ifBlank { null },
+                        byAgent = params.optString("by", "").ifBlank { null },
+                    )
+                    if (!res.optBoolean("ok", false) && res.optBoolean("stale", false)) {
+                        res.put("error", JSONObject().put("code", "STALE").put("message", res.optString("text", "canvas changed since base")))
+                    }
+                    res
+                }
+                "write", "put" -> {
+                    val raw = params.optJSONObject("canvas")
+                        ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 canvas 对象。"))
+                    val parsed = store.parse(raw)
+                    store.writeWhole(board, parsed, params.optString("base", "").ifBlank { null })
+                }
+                "add" -> {
+                    val filesArr = params.optJSONArray("files")
+                        ?: throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 files 数组。"))
+                    val files = (0 until filesArr.length()).map { filesArr.optString(it) }.filter { it.isNotBlank() }
+                    store.addFiles(board, files)
+                }
+                "create" -> store.create(params.optString("name", "").ifBlank { null }, params.optString("from", "").ifBlank { null })
+                "delete" -> store.delete(board)
+                "rename" -> store.rename(board, params.optString("name", ""))
+                "ordered" -> JSONObject().put("ok", true)
+                    .put("paths", JSONArray(store.orderedPaths(board, params.optString("cut", "").ifBlank { null })))
+                else -> throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "未知 canvas 子操作：$sub（支持 list/get/apply/write/add/create/delete/rename/ordered）"),
+                )
+            }
+        } catch (err: app.pi.film.canvas.CanvasOpException) {
+            throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, err.message ?: "画布操作失败"))
+        }
+    }
+
     private fun resolveProjectDir(context: Context, params: JSONObject, createIfMissing: Boolean = false): File {
         val raw = params.optString("projectDir", "").ifBlank { params.optString("path", "") }.trim()
         if (raw.isEmpty()) {

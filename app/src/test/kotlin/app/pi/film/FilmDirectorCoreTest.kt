@@ -200,7 +200,7 @@ class FilmDirectorCoreTest {
         """.trimIndent()
         val cues = FilmCaptions.parseVtt(vtt).cues
         assertEquals(1, cues.size)
-        val clip = FilmClip("v1", FilmClipKind.VIDEO, "a.mp4", MediaFragment(0.0, 6.0), atSec = 10.0, speed = 2.0)
+        val clip = FilmClip("v1", FilmClipKind.VIDEO, "a.mp4", fragment = MediaFragment(0.0, 6.0), atSec = 10.0, speed = 2.0)
         val retimed = FilmCaptions.retimeForClip(cues, clip)
         assertEquals(10.5, retimed.first().startSec, 1e-4)
         assertEquals(11.5, retimed.first().endSec, 1e-4)
@@ -632,5 +632,171 @@ class FilmDirectorCoreTest {
         val doc = FilmDocParser.parse(html)
         assertTrue(doc.hasErrors)
         assertTrue(doc.issues.any { it.code == "invalid-override-lock" })
+    }
+
+    @Test
+    fun canvasOpsWireVersionSettleAndStaleCheck() {
+        val dir = java.nio.file.Files.createTempDirectory("canvas-test").toFile()
+        try {
+            File(dir, "assets").mkdirs()
+            File(dir, "assets/a.png").writeBytes(byteArrayOf(1, 2, 3))
+            File(dir, "assets/b.mp4").writeBytes(byteArrayOf(4, 5, 6))
+            val store = app.pi.film.canvas.FilmCanvasStore(dir)
+            val steps = org.json.JSONArray().apply {
+                put(org.json.JSONObject().put("op", "add").put("kind", "note").put("id", "n1").put("text", "shot one"))
+                put(org.json.JSONObject().put("op", "add").put("kind", "file").put("id", "f1").put("path", "assets/a.png").put("inputs", org.json.JSONArray().put("n1")))
+                put(org.json.JSONObject().put("op", "add").put("kind", "cut").put("id", "cut1").put("inputs", org.json.JSONArray().put("f1")))
+                put(org.json.JSONObject().put("op", "wire").put("from", "n1").put("to", "f1"))
+            }
+            val res = store.apply(app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD, steps, null, "agent")
+            assertTrue(res.optBoolean("ok"))
+            val rev = res.optString("rev")
+            assertTrue(rev.length == 16)
+            assertTrue(res.optJSONArray("added").length() == 3)
+            // stale write must be refused
+            val stale = store.apply(
+                app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD,
+                org.json.JSONArray().put(org.json.JSONObject().put("op", "add").put("kind", "note").put("text", "late")),
+                base = "deadbeefdeadbeef",
+            )
+            assertFalse(stale.optBoolean("ok"))
+            assertTrue(stale.optBoolean("stale"))
+
+            // orderedPaths follows the cut node's incoming order
+            File(dir, "assets/b.mp4").writeBytes(byteArrayOf(7))
+            val addSecond = store.apply(
+                app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD,
+                org.json.JSONArray().put(
+                    org.json.JSONObject().put("op", "add").put("kind", "file").put("id", "f2")
+                        .put("path", "assets/b.mp4").put("inputs", org.json.JSONArray().put("cut1")),
+                ),
+                base = rev,
+            )
+            assertTrue(addSecond.optBoolean("ok"))
+            val ordered = store.orderedPaths(app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD)
+            assertEquals(listOf("assets/a.png", "assets/b.mp4"), ordered)
+
+            // set / remove / version ops
+            val after = store.apply(
+                app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD,
+                org.json.JSONArray().apply {
+                    put(org.json.JSONObject().put("op", "set").put("id", "n1").put("text", "shot one v2"))
+                    put(org.json.JSONObject().put("op", "add").put("kind", "image").put("id", "m1").put("prompt", "a cat"))
+                    put(org.json.JSONObject().put("op", "version").put("id", "m1").put("path", "assets/a.png"))
+                    put(org.json.JSONObject().put("op", "remove").put("id", "cut1"))
+                },
+                base = addSecond.optString("rev"),
+            )
+            assertTrue(after.optBoolean("ok"))
+            val (board, _) = store.read(app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD)
+            assertTrue(board.nodes.any { it.id == "n1" && it.text == "shot one v2" })
+            assertTrue(board.nodes.any { it.id == "m1" && it.path == "assets/a.png" })
+            assertTrue(board.nodes.none { it.id == "cut1" })
+            // node added to canvas row via addFiles
+            val row = store.addFiles(app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD, listOf("assets/b.mp4"))
+            assertTrue(row.optBoolean("ok"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun communityLibraryRefreshesInstallsAndVerifiesChecksums() {
+        val root = java.nio.file.Files.createTempDirectory("lib-test").toFile()
+        val project = java.nio.file.Files.createTempDirectory("lib-proj").toFile()
+        try {
+            val blob = "{\"hello\":\"world\"}".toByteArray(Charsets.UTF_8)
+            val blobSha = app.pi.film.library.FilmLibrary.sha256Hex(blob)
+
+            fun shardBytes(packId: String, cid: String): ByteArray {
+                val file = org.json.JSONObject().put("sha256", blobSha).put("bytes", blob.size)
+                val files = org.json.JSONObject().put("files/overlay.html", file)
+                val item = org.json.JSONObject()
+                    .put("id", cid)
+                    .put("name", org.json.JSONObject().put("en", "Fade in").put("zh-CN", "渐显"))
+                    .put("about", "fade")
+                    .put("tags", org.json.JSONArray().put("fade"))
+                    .put("by", "openfilm")
+                    .put("durationMs", 500)
+                    .put("version", 1)
+                    .put("revision", "a".repeat(64))
+                    .put("license", "CC0-1.0")
+                    .put("files", files)
+                val shard = org.json.JSONObject()
+                    .put("version", 2)
+                    .put("pack", packId)
+                    .put("items", org.json.JSONArray().put(item))
+                return shard.toString().toByteArray(Charsets.UTF_8)
+            }
+
+            fun packEntry(packId: String, shard: ByteArray): org.json.JSONObject {
+                val sha = app.pi.film.library.FilmLibrary.sha256Hex(shard)
+                return org.json.JSONObject()
+                    .put("id", packId)
+                    .put("by", "openfilm")
+                    .put("name", org.json.JSONObject().put("en", "Pack").put("zh-CN", "包"))
+                    .put("about", "test pack")
+                    .put("license", "CC0-1.0")
+                    .put("version", 1)
+                    .put("revision", "b".repeat(64))
+                    .put("count", 1)
+                    .put("shard", org.json.JSONObject().put("sha256", sha).put("bytes", shard.size))
+            }
+
+            val shardA = shardBytes("openfilm/test", "animation/in-fade")
+            val shardB = shardBytes("openfilm/new-pack", "transition/dip-black")
+            val shaA = app.pi.film.library.FilmLibrary.sha256Hex(shardA)
+            val shaB = app.pi.film.library.FilmLibrary.sha256Hex(shardB)
+
+            fun catalogBytes(withNew: Boolean): ByteArray {
+                val packs = org.json.JSONArray().put(packEntry("openfilm/test", shardA))
+                if (withNew) packs.put(packEntry("openfilm/new-pack", shardB))
+                return org.json.JSONObject()
+                    .put("version", 2)
+                    .put("starter", org.json.JSONArray().put("openfilm/test"))
+                    .put("packs", packs)
+                    .toString().toByteArray(Charsets.UTF_8)
+            }
+
+            fun fetcher(withNew: Boolean): (String) -> ByteArray = { url ->
+                when {
+                    url.endsWith("/community/v2/catalog.json") -> catalogBytes(withNew)
+                    url.endsWith("/community/v2/shards/$shaA.json") -> shardA
+                    url.endsWith("/community/v2/shards/$shaB.json") -> shardB
+                    url.endsWith("/community/v1/blobs/$blobSha") -> blob
+                    else -> error("unexpected url $url")
+                }
+            }
+
+            val lib = app.pi.film.library.FilmLibrary(root, "https://example.test/library", fetcher(false))
+            val refreshed = lib.refreshCatalog(force = true)
+            assertTrue(refreshed.optBoolean("ok"))
+            assertEquals(1, refreshed.optInt("packCount"))
+            val items = lib.packItems("openfilm/test")
+            assertEquals(1, items.optInt("count"))
+            assertEquals("animation/in-fade", items.optJSONArray("items").getJSONObject(0).getString("id"))
+            val installed = lib.install(project, "animation/in-fade", "openfilm/test")
+            assertTrue(installed.optBoolean("ok"))
+            val outFile = File(project, "assets/library/animation-in-fade/files/overlay.html")
+            assertTrue(outFile.isFile)
+            assertEquals(String(blob, Charsets.UTF_8), outFile.readText(Charsets.UTF_8))
+            assertTrue(File(project, "assets/library/animation-in-fade/saved.json").isFile)
+
+            // newly published upstream pack appears after refresh
+            val lib2 = app.pi.film.library.FilmLibrary(root, "https://example.test/library", fetcher(true))
+            val refreshed2 = lib2.refreshCatalog(force = true)
+            assertEquals(2, refreshed2.optInt("packCount"))
+            val search = lib2.search("dip", "transition")
+            assertEquals(1, search.optInt("count"))
+
+            // offline fallback keeps the cached catalog
+            val offline = app.pi.film.library.FilmLibrary(root, "https://example.test/library") { error("network down") }
+            val fallback = offline.refreshCatalog(force = true)
+            assertTrue(fallback.optBoolean("offline"))
+            assertEquals(2, fallback.optInt("packCount"))
+        } finally {
+            root.deleteRecursively()
+            project.deleteRecursively()
+        }
     }
 }

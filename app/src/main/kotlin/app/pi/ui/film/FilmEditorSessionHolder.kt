@@ -42,7 +42,7 @@ import java.io.File
 import java.util.UUID
 import kotlin.math.roundToLong
 
-enum class FilmEditorTab { CUT, COLOR, CAPTIONS, HISTORY, EXPORT }
+enum class FilmEditorTab { CUT, COLOR, CAPTIONS, CANVAS, HISTORY, EXPORT }
 
 data class FilmNormalizedBox(
     val x: Float,
@@ -90,6 +90,10 @@ data class FilmEditorUiState(
     val mediaDurationsSec: Map<String, Double> = emptyMap(),
     val clipThumbnails: Map<String, List<Bitmap>> = emptyMap(),
     val liveGradeOverride: FilmColorGrade? = null,
+    val canvasBoard: app.pi.film.canvas.CanvasBoard? = null,
+    val canvasRev: String = "",
+    val canvasBoardId: String = app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD,
+    val canvasBoards: List<org.json.JSONObject> = emptyList(),
 ) {
     val hasActiveProject: Boolean get() = projectDir != null && doc != null
 
@@ -302,10 +306,13 @@ object FilmEditorSessionHolder {
                     val history = FilmHistoryStore(dir).list()
                     val plan = FilmCompiler.compile(doc, mediaDurationsSec = durations)
                     val cues = loadAllCues(dir, doc)
+                    val canvasStore = app.pi.film.canvas.FilmCanvasStore(dir)
+                    val canvasPair = runCatching { canvasStore.read(app.pi.film.canvas.FilmCanvasStore.MAIN_BOARD) }.getOrNull()
+                    val canvasBoards = runCatching { canvasStore.listBoards() }.getOrDefault(emptyList())
                     val issues = doc.issues
                         .filter { it.severity == app.pi.film.doc.FilmIssueSeverity.ERROR }
                         .map { i -> "L${i.line ?: 0}:${i.column ?: 0} ${i.message}" }
-                    LoadedProject(doc, markers, history, plan.totalDurationSec, cues, plan.tier.name.substringBefore('_'), plan.requiredWebViewLayers, plan.warnings, durations, issues)
+                    LoadedProject(doc, markers, history, plan.totalDurationSec, cues, plan.tier.name.substringBefore('_'), plan.requiredWebViewLayers, plan.warnings, durations, issues, canvasPair?.first, canvasPair?.second ?: "", canvasBoards)
                 }
             }
             val loaded = loadedResult.getOrElse { err ->
@@ -359,6 +366,9 @@ object FilmEditorSessionHolder {
                     planWarnings = loaded.warnings,
                     mediaDurationsSec = loaded.durations,
                     docIssues = loaded.issues,
+                    canvasBoard = loaded.canvas,
+                    canvasRev = loaded.canvasRev,
+                    canvasBoards = loaded.canvasBoards,
                     isExpanded = expand,
                     isCollapsedToComposer = !expand,
                     errorMessage = if (loaded.issues.isNotEmpty()) {
@@ -527,6 +537,227 @@ object FilmEditorSessionHolder {
 
     fun clearRefOverlay() {
         _state.update { it.copy(selectedBox = null, rangeStartSec = null, rangeEndSec = null, abLoopEnabled = false) }
+    }
+
+    fun refreshCanvas(board: String = _state.value.canvasBoardId) {
+        val dirPath = _state.value.projectDir ?: return
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    synchronized(app.pi.film.doc.FilmFileLock.lock) {
+                        val store = app.pi.film.canvas.FilmCanvasStore(File(dirPath))
+                        val (canvas, rev) = store.read(board)
+                        Triple(canvas, rev, store.listBoards())
+                    }
+                }
+            }
+            res.onSuccess { (canvas, rev, boards) ->
+                _state.update { it.copy(canvasBoard = canvas, canvasRev = rev, canvasBoardId = board, canvasBoards = boards) }
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = "画布读取失败：${err.message ?: err.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    fun applyCanvasOps(steps: List<org.json.JSONObject>, label: String) {
+        val dirPath = _state.value.projectDir ?: return
+        val board = _state.value.canvasBoardId
+        val base = _state.value.canvasRev
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    synchronized(app.pi.film.doc.FilmFileLock.lock) {
+                        val store = app.pi.film.canvas.FilmCanvasStore(File(dirPath))
+                        val applied = store.apply(board, org.json.JSONArray().apply { for (s in steps) put(s) }, base, "director-console")
+                        val (canvas, rev) = store.read(board)
+                        applied to Pair(canvas, rev)
+                    }
+                }
+            }
+            res.onSuccess { (applied, pair) ->
+                if (applied.optBoolean("stale", false)) {
+                    _state.update { it.copy(canvasBoard = pair.first, canvasRev = pair.second, errorMessage = "画布已被修改，已刷新，请重试") }
+                } else {
+                    _state.update {
+                        it.copy(
+                            canvasBoard = pair.first,
+                            canvasRev = pair.second,
+                            statusMessage = label,
+                            errorMessage = null,
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = "画布操作失败：${err.message ?: err.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    fun addCanvasNote(text: String) {
+        if (text.isBlank()) return
+        val steps = listOf(
+            org.json.JSONObject().put("op", "add").put("kind", "note").put("text", text.trim()),
+        )
+        applyCanvasOps(steps, "Add note")
+    }
+
+    fun removeCanvasNode(id: String) {
+        applyCanvasOps(listOf(org.json.JSONObject().put("op", "remove").put("id", id)), "Remove node")
+    }
+
+    fun importMediaToCanvas(context: Context, uris: List<android.net.Uri>) {
+        val dirPath = _state.value.projectDir ?: return
+        if (uris.isEmpty()) return
+        scope.launch {
+            val copied = withContext(Dispatchers.IO) {
+                val mediaDir = File(dirPath, "media").apply { mkdirs() }
+                val out = ArrayList<String>()
+                for (uri in uris) {
+                    val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+                    val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                        ?: when {
+                            mime.startsWith("video/") -> "mp4"
+                            mime.startsWith("audio/") -> "m4a"
+                            else -> "jpg"
+                        }
+                    val fileName = "canvas_${System.currentTimeMillis().toString(36)}_${UUID.randomUUID().toString().take(4)}.$ext"
+                    val target = File(mediaDir, fileName)
+                    val ok = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { output -> input.copyTo(output) }
+                        } != null
+                    }.getOrDefault(false)
+                    if (ok && target.isFile) out.add("media/$fileName")
+                }
+                out
+            }
+            if (copied.isEmpty()) {
+                _state.update { it.copy(errorMessage = "导入画布失败：未能读取文件") }
+                return@launch
+            }
+            val dir = File(dirPath)
+            val board = _state.value.canvasBoardId
+            val base = _state.value.canvasRev
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    synchronized(app.pi.film.doc.FilmFileLock.lock) {
+                        val store = app.pi.film.canvas.FilmCanvasStore(dir)
+                        val applied = store.addFiles(board, copied)
+                        val (canvas, rev) = store.read(board)
+                        applied to Pair(canvas, rev)
+                    }
+                }
+            }
+            res.onSuccess { (_, pair) ->
+                _state.update { it.copy(canvasBoard = pair.first, canvasRev = pair.second, statusMessage = "Added ${copied.size} file(s) to canvas", errorMessage = null) }
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = "画布添加失败：${err.message ?: err.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    /** Sends project files (in order) onto the timeline as new clips (used by storyboard → timeline). */
+    fun sendCanvasToTimeline(paths: List<String>? = null, board: String = _state.value.canvasBoardId) {
+        val dirPath = _state.value.projectDir ?: return
+        if (_state.value.doc == null) return
+        scope.launch {
+            val relPaths = paths ?: withContext(Dispatchers.IO) {
+                runCatching {
+                    app.pi.film.canvas.FilmCanvasStore(File(dirPath)).orderedPaths(board, null)
+                }.getOrDefault(emptyList())
+            }
+            if (relPaths.isEmpty()) {
+                _state.update { it.copy(errorMessage = "分镜里没有可送到时间轴的素材") }
+                return@launch
+            }
+            val dir = File(dirPath)
+            val kinds = HashMap<String, String>()
+            val durations = HashMap<String, Double>()
+            withContext(Dispatchers.IO) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    for (rel in relPaths) {
+                        val f = File(dir, rel)
+                        if (!f.isFile) continue
+                        val ext = f.extension.lowercase()
+                        val kind = when (ext) {
+                            "mp4", "mov", "m4v", "webm", "mkv", "3gp" -> "video"
+                            "mp3", "m4a", "wav", "aac", "ogg", "opus", "flac" -> "audio"
+                            else -> "image"
+                        }
+                        kinds[rel] = kind
+                        if (kind != "image") {
+                            durations[rel] = runCatching {
+                                mmr.setDataSource(f.absolutePath)
+                                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                    ?.toLongOrNull()?.takeIf { it > 0L }?.div(1000.0)
+                            }.getOrNull() ?: 5.0
+                        }
+                    }
+                } finally {
+                    runCatching { mmr.release() }
+                }
+            }
+            if (durations.isNotEmpty()) {
+                _state.update { it.copy(mediaDurationsSec = it.mediaDurationsSec + durations) }
+            }
+            applyUserOpsComputed("Canvas → timeline (${relPaths.size})") { doc, _, _ ->
+                val durMap = _state.value.mediaDurationsSec
+                val ops = ArrayList<FilmOp>()
+                var visualTrack = doc.tracks.indexOfFirst { t ->
+                    !t.isCaptionTrack && t.clips.isNotEmpty() && t.clips.all { it.kind != FilmClipKind.SOUND && it.kind != FilmClipKind.PAGE }
+                }
+                var audioTrack = doc.tracks.indexOfFirst { t ->
+                    !t.isCaptionTrack && t.clips.isNotEmpty() && t.clips.all { it.kind == FilmClipKind.SOUND }
+                }
+                var nextNew = doc.tracks.size
+                if (visualTrack < 0) visualTrack = nextNew++
+                if (audioTrack < 0) audioTrack = nextNew++
+                fun trackEnd(idx: Int): Double {
+                    val t = doc.tracks.getOrNull(idx) ?: return 0.0
+                    return t.clips.maxOfOrNull { c ->
+                        val inSec = c.fragment.startSec ?: 0.0
+                        val outSec = c.fragment.endSec ?: durMap[c.src] ?: (inSec + 3.0)
+                        val dur = if (c.speedCurve.size >= 2) {
+                            app.pi.film.audio.SpeedCurveMath.sourceToFilmDuration(c.speedCurve, inSec, outSec)
+                        } else {
+                            (outSec - inSec) / c.speed.coerceAtLeast(0.1)
+                        }
+                        c.atSec + dur.coerceAtLeast(0.05)
+                    } ?: 0.0
+                }
+                var visualCursor = trackEnd(visualTrack)
+                var audioCursor = trackEnd(audioTrack)
+                val existingIds = doc.allClips().map { it.id }.toMutableSet()
+                for (rel in relPaths) {
+                    if (!File(dir, rel).isFile) continue
+                    val kindStr = kinds[rel] ?: "video"
+                    val clipKind = when (kindStr) {
+                        "image" -> FilmClipKind.STILL
+                        "audio" -> FilmClipKind.SOUND
+                        else -> FilmClipKind.VIDEO
+                    }
+                    var id = "clip_${UUID.randomUUID().toString().take(6)}"
+                    while (!existingIds.add(id)) id = "clip_${UUID.randomUUID().toString().take(6)}"
+                    val clipDur = if (clipKind == FilmClipKind.STILL) 3.0 else (durations[rel] ?: 5.0).coerceAtLeast(0.2)
+                    val clip = FilmClip(
+                        id = id,
+                        kind = clipKind,
+                        src = rel,
+                        fragment = MediaFragment(0.0, clipDur),
+                        atSec = if (clipKind == FilmClipKind.SOUND) audioCursor else visualCursor,
+                    )
+                    if (clipKind == FilmClipKind.SOUND) {
+                        ops.add(FilmOp.AddClip(audioTrack, clip, ensureTrack = true))
+                        audioCursor += clipDur
+                    } else {
+                        ops.add(FilmOp.AddClip(visualTrack, clip, ensureTrack = true))
+                        visualCursor += clipDur
+                    }
+                }
+                ops
+            }
+        }
     }
 
     fun clearStatus() {
@@ -1514,5 +1745,8 @@ object FilmEditorSessionHolder {
         val warnings: List<String> = emptyList(),
         val durations: Map<String, Double> = emptyMap(),
         val issues: List<String> = emptyList(),
+        val canvas: app.pi.film.canvas.CanvasBoard? = null,
+        val canvasRev: String = "",
+        val canvasBoards: List<org.json.JSONObject> = emptyList(),
     )
 }

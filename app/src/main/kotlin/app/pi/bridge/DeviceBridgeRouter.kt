@@ -710,6 +710,12 @@ class DeviceBridgeRouter(
             "/app/film/diff" -> withStudioCapability {
                 app.pi.film.bridge.FilmBridgeHandlers.diff(context, params)
             }
+            "/app/film/canvas" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.canvas(context, params)
+            }
+            "/app/film/library" -> withStudioCapability {
+                app.pi.film.bridge.FilmBridgeHandlers.library(context, params)
+            }
 
                 // --- Headless Browser Sessions (WebView + ProfileStore + WebMessageListener) ---
                 "/app/browser/open" -> withCapability(DeviceCapability.GpuRenderer) {
@@ -1046,6 +1052,8 @@ class DeviceBridgeRouter(
             "/app/film/look",
             "/app/film/probe",
             "/app/film/diff",
+            "/app/film/canvas",
+            "/app/film/library",
             "/app/browser/open",
             "/app/browser/snapshot",
             "/app/browser/eval",

@@ -477,6 +477,7 @@ internal fun FilmDirectorScreen(
                     Triple(FilmEditorTab.CUT, PiIcons.Cut, tr("剪辑", "Cut")),
                     Triple(FilmEditorTab.COLOR, PiIcons.Tune, tr("调色", "Color")),
                     Triple(FilmEditorTab.CAPTIONS, PiIcons.Captions, tr("字幕", "Subs")),
+                    Triple(FilmEditorTab.CANVAS, PiIcons.Timeline, tr("分镜", "Board")),
                     Triple(FilmEditorTab.HISTORY, PiIcons.History, tr("版本", "History")),
                     Triple(FilmEditorTab.EXPORT, PiIcons.Share, tr("导出", "Export")),
                 )
@@ -523,6 +524,7 @@ internal fun FilmDirectorScreen(
                         FilmEditorTab.CUT -> CutPanel(state)
                         FilmEditorTab.COLOR -> ColorPanel(state)
                         FilmEditorTab.CAPTIONS -> CaptionsPanel(state)
+                        FilmEditorTab.CANVAS -> CanvasPanel(state)
                         FilmEditorTab.HISTORY -> HistoryPanel(state)
                         FilmEditorTab.EXPORT -> ExportPanel(
                             state = state,
@@ -2198,6 +2200,189 @@ private fun CaptionsPanel(state: FilmEditorUiState) {
             },
             dismissButton = {
                 TextButton(onClick = { editingIndex = null }) { Text(tr("取消", "Cancel")) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CanvasPanel(state: FilmEditorUiState) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val board = state.canvasBoard
+    var noteDialog by remember { mutableStateOf(false) }
+    var noteText by remember { mutableStateOf("") }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) FilmEditorSessionHolder.importMediaToCanvas(context, uris)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = tr("分镜 · ${board?.nodes?.size ?: 0} 节点", "Board · ${board?.nodes?.size ?: 0} nodes"),
+                color = StudioColors.Muted,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioColors.CardElevated)
+                    .border(0.5.dp, StudioColors.HairlineStrong, RoundedCornerShape(8.dp))
+                    .clickable { PiTactile.tick(view); noteText = ""; noteDialog = true }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) { Text(tr("+ 文字", "+ Note"), color = StudioColors.Text, fontSize = 11.sp) }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioColors.CardElevated)
+                    .border(0.5.dp, StudioColors.HairlineStrong, RoundedCornerShape(8.dp))
+                    .clickable { PiTactile.tick(view); picker.launch(arrayOf("video/*", "image/*", "audio/*")) }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) { Text(tr("+ 素材", "+ Media"), color = StudioColors.Text, fontSize = 11.sp) }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioColors.Highlight.copy(alpha = 0.22f))
+                    .border(0.5.dp, StudioColors.Highlight.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .clickable { PiTactile.confirm(view); FilmEditorSessionHolder.sendCanvasToTimeline() }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) { Text(tr("送到时间轴", "→ Timeline"), color = StudioColors.Highlight, fontSize = 11.sp, fontWeight = FontWeight.Medium) }
+        }
+        val nodes = board?.nodes.orEmpty()
+        if (nodes.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = tr("分镜是空的：加文字卡或素材，连成镜头后送到时间轴", "Empty board: add notes or media, then send to timeline"),
+                    color = StudioColors.Muted,
+                    fontSize = 12.sp,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 14.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(
+                    nodes.sortedWith(compareBy<app.pi.film.canvas.CanvasNode> { it.y }.thenBy { it.x }),
+                    key = { it.id },
+                ) { n ->
+                    val kindLabel = when (n.kind) {
+                        "note" -> "NOTE"
+                        "file" -> "FILE"
+                        "cut" -> "CUT"
+                        "group" -> "GROUP"
+                        else -> "MAKE"
+                    }
+                    val kindColor = when (n.kind) {
+                        "note" -> StudioColors.Warn
+                        "file" -> StudioColors.VideoTrack
+                        "cut" -> StudioColors.Highlight
+                        "group" -> StudioColors.PageTrack
+                        else -> StudioColors.SoundTrack
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(StudioColors.Card)
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(kindColor.copy(alpha = 0.25f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(kindLabel, color = kindColor, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            val title = when (n.kind) {
+                                "note" -> n.text?.take(80).orEmpty().ifBlank { tr("(空文字卡)", "(empty note)") }
+                                "file" -> n.title ?: n.path.orEmpty().substringAfterLast('/')
+                                "cut" -> n.title ?: tr("镜头顺序（cut）", "Cut order")
+                                "group" -> n.group ?: "Group"
+                                else -> "${n.make} ${n.prompt?.take(50).orEmpty()}".trim()
+                            }
+                            Text(title, color = StudioColors.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val sub = when (n.kind) {
+                                "file" -> n.path.orEmpty()
+                                "make" -> n.path ?: tr("未生成（离线无生成服务）", "no file yet")
+                                else -> ""
+                            }
+                            if (sub.isNotBlank()) {
+                                Text(sub, color = StudioColors.Muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (n.kind == "file" && !n.path.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(StudioColors.Highlight.copy(alpha = 0.18f))
+                                    .clickable {
+                                        PiTactile.tick(view)
+                                        FilmEditorSessionHolder.sendCanvasToTimeline(listOf(n.path))
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            ) { Text(tr("→轴", "→TL"), color = StudioColors.Highlight, fontSize = 10.sp) }
+                        }
+                        if (n.kind == "cut") {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(StudioColors.Highlight.copy(alpha = 0.18f))
+                                    .clickable {
+                                        PiTactile.tick(view)
+                                        FilmEditorSessionHolder.sendCanvasToTimeline()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            ) { Text(tr("→轴", "→TL"), color = StudioColors.Highlight, fontSize = 10.sp) }
+                        }
+                        IconButton(
+                            onClick = {
+                                PiTactile.confirm(view)
+                                FilmEditorSessionHolder.removeCanvasNode(n.id)
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            PiIcon(PiIcons.Delete, size = PiIconSize.Inline, tint = StudioColors.Danger, contentDescription = tr("删除节点", "Delete node"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (noteDialog) {
+        AlertDialog(
+            onDismissRequest = { noteDialog = false },
+            title = { Text(tr("新建文字卡", "New note"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 4,
+                    placeholder = { Text(tr("这个镜头发生什么…", "What happens in this shot…")) },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    FilmEditorSessionHolder.addCanvasNote(noteText)
+                    noteDialog = false
+                }) { Text(tr("添加", "Add")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { noteDialog = false }) { Text(tr("取消", "Cancel")) }
             },
         )
     }
