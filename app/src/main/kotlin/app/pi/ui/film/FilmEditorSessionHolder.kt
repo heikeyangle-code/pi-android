@@ -129,6 +129,24 @@ object FilmEditorSessionHolder {
         }
     }
 
+    /**
+     * Called when Pi invokes the `film` tool (`init`/`inspect`/`apply`/`mix`/`render`/etc.).
+     * Surfaces the collapsed Director chip on the composer top bar (without stealing focus)
+     * or live-refreshes the open Director Console if it is already watching this project.
+     */
+    fun notifyAgentProjectActivity(projectDir: String) {
+        val dir = File(projectDir)
+        if (!dir.isDirectory || !File(dir, FilmProtocol.FILM_FILE).isFile) return
+        val abs = dir.absolutePath
+        val cur = _state.value
+        if (cur.projectDir == abs) {
+            // Preserve current expand/playhead state; just refresh the doc/rev/sidecars.
+            openProject(abs, expand = cur.isExpanded)
+        } else {
+            openProject(abs, expand = false)
+        }
+    }
+
     fun openProject(
         projectDir: String,
         initialRef: FilmRef? = null,

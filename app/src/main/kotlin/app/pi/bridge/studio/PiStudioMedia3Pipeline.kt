@@ -933,22 +933,38 @@ internal object StudioMedia3Pipeline {
         context: Context,
         plan: app.pi.film.render.FilmRenderPlan,
         projectDir: File,
+        outputWidth: Int = plan.width,
+        outputHeight: Int = plan.height,
+        backgroundColorArgb: Int = Color.BLACK,
         pageHtmlResolver: (app.pi.film.doc.FilmClip) -> String? = { clip ->
             val f = if (clip.src.startsWith("/")) File(clip.src) else File(projectDir, clip.src)
             if (f.isFile) f.readText(Charsets.UTF_8) else null
         },
         onWebViewFrameProgress: ((localMs: Long) -> Unit)? = null,
     ): Composition {
+        val outW = outputWidth.coerceIn(64, 4096)
+        val outH = outputHeight.coerceIn(64, 4096)
+        val evenW = if (outW % 2 == 0) outW else outW - 1
+        val evenH = if (outH % 2 == 0) outH else outH - 1
         val sequences = ArrayList<EditedMediaItemSequence>()
         val totalDurMs = (plan.totalDurationSec * 1000.0).toLong().coerceAtLeast(100L)
         val transparentPng = StudioTransformerRunner.ensureSolidCanvasPng(context, Color.TRANSPARENT)
-        val bgPng = StudioTransformerRunner.ensureSolidCanvasPng(context, Color.BLACK)
+        val bgPng = StudioTransformerRunner.ensureSolidCanvasPng(context, backgroundColorArgb)
         val fullCanvasPresentation = Presentation.createForWidthAndHeight(
-            plan.width,
-            plan.height,
+            evenW,
+            evenH,
             Presentation.LAYOUT_SCALE_TO_FIT,
         )
 
+        data class MultiLayerSpan(
+            val startMs: Long,
+            val endMs: Long,
+            val rect: StudioTimelineIr.NormalizedRect?,
+            val alpha: Float,
+        )
+        // Mirrors sequence inputId order (null = full-frame identity layer such as HTML or backmost bg).
+        val compositorSpansByInputId = ArrayList<List<MultiLayerSpan>?>()
+        var hasCustomPlacement = false
         val lutCache = HashMap<String, app.pi.film.color.CubeLut>()
 
         // Iterate front-to-back: zGroupIndex 0 is topmost (Media3 inputId 0).
@@ -967,25 +983,44 @@ internal object StudioMedia3Pipeline {
                         } else {
                             "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script>$rawHtml"
                         }
+                        val pageStartMs = (pageLayer.clip.atSec * 1000.0).toLong().coerceAtLeast(0L)
+                        val pageDurMs = (pageLayer.durationSec * 1000.0).toLong().coerceAtLeast(100L)
+                            .coerceAtMost((totalDurMs - pageStartMs).coerceAtLeast(100L))
+                        val pageOffsetMs = ((pageLayer.clip.fragment.startSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                        val estFrames = max(1, ((pageDurMs * plan.fps + 500L) / 1000L).toInt())
+
+                        val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                        if (pageStartMs > 16L) {
+                            seqBuilder.addItem(
+                                EditedMediaItem.Builder(
+                                    MediaItem.Builder()
+                                        .setUri(Uri.fromFile(transparentPng))
+                                        .setImageDurationMs(pageStartMs)
+                                        .build(),
+                                )
+                                    .setFrameRate(plan.fps)
+                                    .setRemoveAudio(true)
+                                    .build(),
+                            )
+                        }
                         val spacerItem = MediaItem.Builder()
                             .setUri(Uri.fromFile(transparentPng))
-                            .setImageDurationMs(totalDurMs)
+                            .setImageDurationMs(pageDurMs)
                             .build()
-                        val estFrames = max(1, ((totalDurMs * plan.fps + 500L) / 1000L).toInt())
                         val layerEffect = StudioGpuEffects.WebViewOesCompositeEffect(
                             html = injectedHtml,
                             baseDir = projectDir,
                             authoredWidth = plan.width,
                             authoredHeight = plan.height,
-                            durationMs = totalDurMs,
-                            timeOffsetMs = 0L,
+                            durationMs = pageDurMs,
+                            timeOffsetMs = pageOffsetMs,
                             staticSinglePaint = pageLayer.isStaticHint,
                             transparentBackground = true,
                             fps = plan.fps,
                             totalFrames = estFrames,
                             bgColorArgb = Color.TRANSPARENT,
-                            outputWidth = plan.width,
-                            outputHeight = plan.height,
+                            outputWidth = evenW,
+                            outputHeight = evenH,
                             applyVideoDomFx = false,
                             layerMode = true,
                             onFrameProgress = onWebViewFrameProgress,
@@ -995,16 +1030,32 @@ internal object StudioMedia3Pipeline {
                             .setRemoveAudio(true)
                             .setEffects(Effects(emptyList(), listOf(layerEffect)))
                             .build()
-                        sequences.add(
-                            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                                .addItem(edited)
-                                .build(),
+                        seqBuilder.addItem(edited)
+
+                        val tailMs = totalDurMs - (pageStartMs + pageDurMs)
+                        if (tailMs > 16L) {
+                            seqBuilder.addItem(
+                                EditedMediaItem.Builder(
+                                    MediaItem.Builder()
+                                        .setUri(Uri.fromFile(transparentPng))
+                                        .setImageDurationMs(tailMs)
+                                        .build(),
+                                )
+                                    .setFrameRate(plan.fps)
+                                    .setRemoveAudio(true)
+                                    .build(),
+                            )
+                        }
+                        sequences.add(seqBuilder.build())
+                        compositorSpansByInputId.add(
+                            listOf(MultiLayerSpan(pageStartMs, pageStartMs + pageDurMs, null, 1f)),
                         )
                     }
                 }
 
                 app.pi.film.render.FilmLayerGroupKind.VIDEO_OR_STILL -> {
                     val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                    val spans = ArrayList<MultiLayerSpan>()
                     var cursorMs = 0L
                     for (layer in group.layers.sortedBy { it.clip.atSec }) {
                         val c = layer.clip
@@ -1035,8 +1086,28 @@ internal object StudioMedia3Pipeline {
                             if (outMs != null && outMs > inMs) clipCfg.setEndPositionMs(outMs)
                             itemBuilder.setClippingConfiguration(clipCfg.build())
                         }
+                        val placement = app.pi.film.render.FilmCompiler.parseClipPlacement(c, plan.width, plan.height)
                         val videoEffects = ArrayList<Effect>(5)
-                        videoEffects.add(fullCanvasPresentation)
+                        val normRect = if (!placement.isFullFrameOpaque()) {
+                            hasCustomPlacement = true
+                            val boxW = ((placement.width * evenW).toInt().coerceIn(2, evenW)).let { if (it % 2 == 0) it else it - 1 }
+                            val boxH = ((placement.height * evenH).toInt().coerceIn(2, evenH)).let { if (it % 2 == 0) it else it - 1 }
+                            val layoutMode = if (placement.coverFit) {
+                                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                            } else {
+                                Presentation.LAYOUT_SCALE_TO_FIT
+                            }
+                            videoEffects.add(Presentation.createForWidthAndHeight(boxW, boxH, layoutMode))
+                            StudioTimelineIr.NormalizedRect(
+                                x = placement.x,
+                                y = placement.y,
+                                w = placement.width,
+                                h = placement.height,
+                            )
+                        } else {
+                            videoEffects.add(fullCanvasPresentation)
+                            null
+                        }
                         if (c.kind == app.pi.film.doc.FilmClipKind.VIDEO && srcFile.isFile) {
                             val treat = app.pi.film.treat.FilmTreatPlanner.parse(c)
                             if (treat.stabilizeStrength > 0f || treat.deflickerStrength > 0f) {
@@ -1109,6 +1180,7 @@ internal object StudioMedia3Pipeline {
                             }
                         }
                         seqBuilder.addItem(editedBuilder.build())
+                        spans.add(MultiLayerSpan(startMs, startMs + clipDurMs, normRect, placement.alpha))
                         cursorMs = startMs + clipDurMs
                     }
                     val tailMs = totalDurMs - cursorMs
@@ -1125,11 +1197,12 @@ internal object StudioMedia3Pipeline {
                         )
                     }
                     sequences.add(seqBuilder.build())
+                    compositorSpansByInputId.add(spans)
                 }
             }
         }
 
-        // Backmost opaque canvas guarantees deterministic black background below transparent bottom HTML layers.
+        // Backmost opaque canvas guarantees deterministic background below transparent bottom HTML layers.
         sequences.add(
             EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
                 .addItem(
@@ -1146,8 +1219,47 @@ internal object StudioMedia3Pipeline {
                 )
                 .build(),
         )
+        compositorSpansByInputId.add(null)
 
-        // Attach audio tracks with timeline gaps, FilmAudioDsp (channels/balance/VoiceClean/3-band EQ), and fades.
+        // Resolve speech/active ducking windows only when at least one clip asks for duckDb > 0.
+        val needsDuck = plan.audioClips.any { it.duckDb != null && it.duckDb > 0.0 }
+        val autoDuckWindows: List<LongRange> = if (needsDuck) {
+            val speech = ArrayList<LongRange>()
+            for (other in plan.audioClips) {
+                if (other.duckDb != null && other.duckDb > 0.0) continue
+                if (other.role != app.pi.film.audio.SoundRole.VOICE && other.role != app.pi.film.audio.SoundRole.MIXED) continue
+                val f = if (other.src.startsWith("/")) File(other.src) else File(projectDir, other.src)
+                if (!f.isFile) continue
+                val startArg = (other.inSec * 1000.0).toLong().takeIf { it > 0L } ?: -1L
+                val endArg = other.outSec?.let { (it * 1000.0).toLong() }?.takeIf { startArg < 0L || it > startArg } ?: -1L
+                val report = runCatching {
+                    MediaAnalyzerEngine.analyzeAudio(
+                        context = context,
+                        source = f.absolutePath,
+                        startMs = startArg,
+                        endMs = endArg,
+                        computeBeats = false,
+                    )
+                }.getOrNull() ?: continue
+                val chosen = if (report.speechRanges.isNotEmpty()) report.speechRanges else report.activeRanges
+                if (chosen.isNotEmpty()) {
+                    val clipDurMs = other.outSec?.let { ((it - other.inSec) / other.speed.coerceAtLeast(0.1) * 1000.0).toLong() }
+                    speech.addAll(
+                        StudioAudioTrackSequencer.mapClipIntervalsToTimelineWindows(
+                            intervals = chosen,
+                            timelineStartMs = (other.atSec * 1000.0).toLong().coerceAtLeast(0L),
+                            maxTimelineDurMs = clipDurMs,
+                            baseSpeed = other.speed.toFloat(),
+                        ),
+                    )
+                }
+            }
+            speech
+        } else {
+            emptyList()
+        }
+
+        // Attach audio tracks with timeline gaps, FilmAudioDsp, fades, keyframe volume automation, and ducking.
         for (a in plan.audioClips) {
             val f = if (a.src.startsWith("/")) File(a.src) else File(projectDir, a.src)
             if (!f.isFile) continue
@@ -1159,19 +1271,41 @@ internal object StudioMedia3Pipeline {
                 if (outMs != null && outMs > inMs) cfg.setEndPositionMs(outMs)
                 itemBuilder.setClippingConfiguration(cfg.build())
             }
-            val audioProcs = ArrayList<AudioProcessor>(2)
+            val atMs = (a.atSec * 1000.0).toLong().coerceAtLeast(0L)
+            val audioProcs = ArrayList<AudioProcessor>(4)
             val dspProc = app.pi.film.audio.FilmAudioDspProcessor(
                 gainLinear = a.gainLinear,
                 audio = a.audioDsp,
                 voiceCleanAmount = a.voiceCleanAmount,
             )
             if (!dspProc.isNoOp()) audioProcs.add(dspProc)
+            if (a.volumeKeys.isNotEmpty()) {
+                val pts = a.volumeKeys
+                    .sortedBy { it.timeSec }
+                    .map {
+                        StudioMedia3Effects.VolumeAutomationPoint(
+                            timeMs = ((it.timeSec * 1000.0).toLong()).coerceAtLeast(0L),
+                            value = it.gain.toFloat().coerceIn(0f, 1f),
+                        )
+                    }
+                StudioMedia3Effects.buildVolumeAutomationGainProcessor(pts, itemOffsetMs = 0L)?.let {
+                    audioProcs.add(it)
+                }
+            }
+            if (a.duckDb != null && a.duckDb > 0.0 && autoDuckWindows.isNotEmpty()) {
+                val duckGain = Math.pow(10.0, (-a.duckDb).coerceIn(-36.0, 0.0) / 20.0).toFloat()
+                StudioMedia3Effects.buildDuckingGainProcessor(
+                    duckWindowsMs = autoDuckWindows,
+                    duckGainLinear = duckGain,
+                    itemTimelineStartMs = atMs,
+                )?.let { audioProcs.add(it) }
+            }
             val fadeInMs = (a.fadeInSec * 1000.0).toLong().coerceAtLeast(0L)
             val fadeOutMs = (a.fadeOutSec * 1000.0).toLong().coerceAtLeast(0L)
             val approxDurMs = if (outMs != null && outMs > inMs) {
                 ((outMs - inMs) / a.speed.coerceAtLeast(0.1)).toLong()
             } else {
-                (totalDurMs - (a.atSec * 1000.0).toLong()).coerceAtLeast(100L)
+                (totalDurMs - atMs).coerceAtLeast(100L)
             }
             if (fadeInMs > 0L || fadeOutMs > 0L) {
                 val fadeProc = StudioAudioGainFadeProcessor(
@@ -1179,12 +1313,11 @@ internal object StudioMedia3Pipeline {
                     fadeInMs = fadeInMs,
                     fadeOutMs = fadeOutMs,
                     durationMs = approxDurMs,
-                    timelineStartMs = (a.atSec * 1000.0).toLong().coerceAtLeast(0L),
+                    timelineStartMs = atMs,
                 )
                 if (!fadeProc.isNoOp()) audioProcs.add(fadeProc)
             }
             val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-            val atMs = (a.atSec * 1000.0).toLong().coerceAtLeast(0L)
             if (atMs > 0L) seqBuilder.addGap(atMs * 1000L)
             val audioEditedBuilder = EditedMediaItem.Builder(itemBuilder.build())
                 .setRemoveVideo(true)
@@ -1198,6 +1331,24 @@ internal object StudioMedia3Pipeline {
             sequences.add(seqBuilder.build())
         }
 
-        return Composition.Builder(sequences).build()
+        val compBuilder = Composition.Builder(sequences)
+        if (hasCustomPlacement || compositorSpansByInputId.any { it != null }) {
+            val hiddenOverlay = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
+            val identityOverlay = StaticOverlaySettings.Builder().build()
+            compBuilder.setVideoCompositorSettings(
+                object : VideoCompositorSettings {
+                    override fun getOutputSize(inputSizes: List<Media3Size>): Media3Size = Media3Size(evenW, evenH)
+
+                    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+                        val spans = compositorSpansByInputId.getOrNull(inputId) ?: return identityOverlay
+                        val tMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+                        val active = spans.firstOrNull { tMs in it.startMs..it.endMs } ?: return hiddenOverlay
+                        if (active.rect == null && active.alpha >= 0.999f) return identityOverlay
+                        return rectToMedia3OverlaySettings(active.rect, alpha = active.alpha, scaleToRect = false)
+                    }
+                },
+            )
+        }
+        return compBuilder.build()
     }
 }

@@ -238,7 +238,7 @@ object DeviceBridgeController {
 
     /**
      * Pure capability-to-skill binding (single source of truth):
-     * - `video_engine` usable -> all 5 bundled media/HyperFrames skills
+     * - `video_engine` usable -> all 6 bundled media/HyperFrames/OpenFilm skills
      * - `media_library` usable alone -> `android-media` only (1 skill)
      * - `shizuku_shell` / `gpu_renderer` alone or extension off -> 0 skills (0 prompt tokens)
      */

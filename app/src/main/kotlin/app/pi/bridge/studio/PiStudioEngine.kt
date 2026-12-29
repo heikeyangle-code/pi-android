@@ -1162,6 +1162,14 @@ object PiStudioEngine {
         quality: String = "balanced",
         previewMode: Boolean = false,
         filmRev: String = "",
+        outputWidth: Int? = null,
+        outputHeight: Int? = null,
+        bitrate: Int = 0,
+        audioBitrate: Int = 0,
+        targetSizeMb: Double? = null,
+        videoMime: String? = null,
+        hdrMode: String = "auto",
+        backgroundColorArgb: Int = android.graphics.Color.BLACK,
     ): JSONObject {
         val appContext = context.applicationContext
         val container = PiMuxerFactory.resolveContainer("mp4", outputPath?.ifBlank { null })
@@ -1171,26 +1179,41 @@ object PiStudioEngine {
             defaultName = "film_${if (previewMode) "preview" else "render"}_${System.currentTimeMillis()}.${container.extension}",
         ).apply { parentFile?.mkdirs() }
 
+        val effW = (outputWidth?.takeIf { it >= 64 } ?: plan.width).coerceIn(64, 4096)
+        val effH = (outputHeight?.takeIf { it >= 64 } ?: plan.height).coerceIn(64, 4096)
+        val normVideoMime = StudioTimelineParsingHelpers.normalizeVideoMime(videoMime)
+        val normHdrMode = StudioTimelineParsingHelpers.normalizeHdrMode(hdrMode)
+
         val job = MediaJobManager.create(if (previewMode) "film_preview" else "film_multilayer_render")
         val task = Runnable {
             val startWallMs = System.currentTimeMillis()
+            val runtimeWarnings = ArrayList<String>(plan.warnings)
             try {
                 job.updateProgress(5, "building_multilayer_composition")
                 val composition = StudioMedia3Pipeline.buildMultiLayerComposition(
                     context = appContext,
                     plan = plan,
                     projectDir = projectDir,
+                    outputWidth = effW,
+                    outputHeight = effH,
+                    backgroundColorArgb = backgroundColorArgb,
                 )
                 val ir = StudioTimelineIr.TimelineIr(
                     compositionId = projectDir.name.ifBlank { "film" },
-                    width = plan.width,
-                    height = plan.height,
+                    width = effW,
+                    height = effH,
                     authoredWidth = plan.width,
                     authoredHeight = plan.height,
                     fps = plan.fps,
                     durationMs = (plan.totalDurationSec * 1000.0).toLong().coerceAtLeast(100L),
                     container = "mp4",
+                    videoMime = normVideoMime,
                     quality = quality,
+                    bitrate = bitrate.coerceAtLeast(0),
+                    audioBitrate = audioBitrate.coerceAtLeast(0),
+                    targetSizeMb = targetSizeMb?.takeIf { it > 0.0 },
+                    backgroundColorArgb = backgroundColorArgb,
+                    hdrMode = normHdrMode,
                     hasHtmlGraphics = plan.requiredWebViewLayers > 0,
                     sourceKind = "openfilm_multilayer",
                 )
@@ -1206,8 +1229,9 @@ object PiStudioEngine {
                     estimatedCacheHit = false,
                     segmentFingerprint = filmRev.ifBlank { ir.contentFingerprint() },
                     clipProbes = emptyList(),
-                    warnings = plan.warnings,
+                    warnings = runtimeWarnings,
                 )
+                val primaryMax = if (ir.targetSizeMb != null) 78 else 96
                 StudioTransformerRunner.runTransformerSync(
                     context = appContext,
                     composition = composition,
@@ -1217,20 +1241,89 @@ object PiStudioEngine {
                     outFile = outFile,
                     job = job,
                     progressMin = 10,
-                    progressMax = 96,
+                    progressMax = primaryMax,
                 )
+                // Closed-loop targetSizeMb convergence matching legacy studio pipeline.
+                if (ir.targetSizeMb != null && outFile.isFile) {
+                    val targetBytes = (ir.targetSizeMb * 1_000_000.0).toLong().coerceAtLeast(32_000L)
+                    val hasAudio = plan.audioClips.isNotEmpty()
+                    val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
+                        explicitAudioBitrate = ir.audioBitrate,
+                        targetSizeMb = ir.targetSizeMb,
+                        durationMs = ir.durationMs,
+                        hasAudio = hasAudio,
+                    )
+                    var currentVideoBps = StudioSmartPlanner.resolveTargetBitrate(
+                        width = ir.width,
+                        height = ir.height,
+                        fps = ir.fps,
+                        quality = ir.quality,
+                        explicitBitrate = ir.bitrate,
+                        targetSizeMb = ir.targetSizeMb,
+                        durationMs = ir.durationMs,
+                        audioBitrate = aBps,
+                        hasAudio = hasAudio,
+                    )
+                    for (attempt in 1..2) {
+                        val actualBytes = outFile.length()
+                        if (actualBytes <= (targetBytes * 1.02).toLong()) break
+                        val nextVideoBps = StudioSmartPlanner.computeRetryVideoBitrate(
+                            currentVideoBps = currentVideoBps,
+                            targetBytes = targetBytes,
+                            actualBytes = actualBytes,
+                            durationMs = ir.durationMs,
+                            audioBitrateBps = aBps,
+                            hasAudio = hasAudio,
+                        )
+                        if (nextVideoBps >= currentVideoBps) break
+                        currentVideoBps = nextVideoBps
+                        val pMin = if (attempt == 1) 79 else 88
+                        val pMax = if (attempt == 1) 87 else 96
+                        job.updateProgress(pMin, "size_budget_retry_$attempt")
+                        val retryComp = StudioMedia3Pipeline.buildMultiLayerComposition(
+                            context = appContext,
+                            plan = plan,
+                            projectDir = projectDir,
+                            outputWidth = effW,
+                            outputHeight = effH,
+                            backgroundColorArgb = backgroundColorArgb,
+                        )
+                        StudioTransformerRunner.runTransformerSync(
+                            context = appContext,
+                            composition = retryComp,
+                            ir = ir,
+                            plan = execPlan,
+                            container = container,
+                            outFile = outFile,
+                            job = job,
+                            progressMin = pMin,
+                            progressMax = pMax,
+                            bitrateOverrideBps = currentVideoBps,
+                        )
+                    }
+                    val finalBytes = outFile.length()
+                    if (finalBytes > (targetBytes * 1.05).toLong()) {
+                        val actualMb = String.format(Locale.US, "%.3f", finalBytes / 1_000_000.0)
+                        val targetMbStr = String.format(Locale.US, "%.3f", ir.targetSizeMb)
+                        runtimeWarnings.add(
+                            "[target-size-floor] 输出体积 ${actualMb}MB 仍高于目标 ${targetMbStr}MB（可尝试降低分辨率或帧率）。",
+                        )
+                    }
+                }
                 val elapsed = System.currentTimeMillis() - startWallMs
                 val result = JSONObject()
                     .put("ok", true)
                     .put("path", MediaPathResolver.toGuestPath(appContext, outFile))
                     .put("hostPath", outFile.absolutePath)
+                    .put("width", effW)
+                    .put("height", effH)
                     .put("bytes", outFile.length())
                     .put("elapsedMs", elapsed)
                     .put("executionTier", plan.tier.id)
                     .put("layerGroups", plan.layerGroups.size)
                     .put("liveWebViewLayers", plan.requiredWebViewLayers)
                     .put("filmRev", filmRev)
-                    .put("warnings", JSONArray(plan.warnings))
+                    .put("warnings", JSONArray(runtimeWarnings))
                 job.complete(result)
             } catch (err: Throwable) {
                 if (job.isCancelled) {
@@ -1245,6 +1338,8 @@ object PiStudioEngine {
             .put("ok", true)
             .put("jobId", job.id)
             .put("status", "queued")
+            .put("width", effW)
+            .put("height", effH)
             .put("executionTier", plan.tier.id)
             .put("outputPath", MediaPathResolver.toGuestPath(appContext, outFile))
             .put("filmRev", filmRev)

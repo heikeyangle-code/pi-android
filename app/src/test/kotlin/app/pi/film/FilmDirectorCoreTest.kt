@@ -355,6 +355,34 @@ class FilmDirectorCoreTest {
         val lutPlan = FilmCompiler.compile(FilmDocParser.parse(lutHtml))
         assertEquals(app.pi.film.render.FilmExecutionTier.M1_HARDWARE_COMPOSITE, lutPlan.tier)
         assertTrue(lutPlan.requiresMultiLayerPipeline())
+
+        // 8. Single video with PiP CSS placement/opacity (M1) -> true
+        val pipHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=1000, height=500"></head>
+            <body><section><video id="v1" src="assets/v1.mp4#t=0,4" muted style="left: 50%; top: 100px; width: 40%; height: 250px; opacity: 0.75; object-fit: cover"></video></section></body></html>
+        """.trimIndent()
+        val pipDoc = FilmDocParser.parse(pipHtml)
+        val pipPlan = FilmCompiler.compile(pipDoc)
+        assertTrue(pipPlan.requiresMultiLayerPipeline())
+        val placed = FilmCompiler.parseClipPlacement(pipDoc.tracks[0].clips[0], 1000, 500)
+        assertEquals(0.5f, placed.x, 1e-4f)
+        assertEquals(0.2f, placed.y, 1e-4f)
+        assertEquals(0.4f, placed.width, 1e-4f)
+        assertEquals(0.5f, placed.height, 1e-4f)
+        assertEquals(0.75f, placed.alpha, 1e-4f)
+        assertTrue(placed.coverFit)
+
+        // 9. Single video + volumeKeys automation & music duckDb (M1) -> true and volumeKeys preserved
+        val autoVolHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=1080, height=1920"></head>
+            <body>
+              <section><video id="v1" src="assets/v1.mp4#t=0,4" overrides='[{"volume":[[0,1],[2,0.2]],"audio":{"duck":10}}]'></video></section>
+            </body></html>
+        """.trimIndent()
+        val autoVolPlan = FilmCompiler.compile(FilmDocParser.parse(autoVolHtml))
+        assertTrue(autoVolPlan.requiresMultiLayerPipeline())
+        assertEquals(2, autoVolPlan.audioClips.single().volumeKeys.size)
+        assertEquals(10.0, autoVolPlan.audioClips.single().duckDb!!, 1e-6)
     }
 }
 

@@ -137,7 +137,7 @@ data class FilmRef(
     }
 
     companion object {
-        private val REF_REGEX = Regex("""((?:[^\s"'`<>]*/)?film\.html(?:#[^\s"'`<>)\]]+)?)""")
+        private val REF_REGEX = Regex("""((?:[^\s"'`<>]*/)?film\.html#[^\s"'`<>)\]]+)""")
 
         fun parse(raw: String, stageWidth: Int = 1920, stageHeight: Int = 1080): FilmRef? {
             val trimmed = raw.trim()

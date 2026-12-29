@@ -189,9 +189,16 @@ data class FilmRenderPlan(
         ) return true
         if (layers.any { it.kind == FilmClipKind.PAGE }) return true
         if (layers.any { !it.colorGrade.isIdentity() }) return true
+        if (layers.any {
+                (it.kind == FilmClipKind.VIDEO || it.kind == FilmClipKind.STILL) &&
+                    !FilmCompiler.parseClipPlacement(it.clip, width, height).isFullFrameOpaque()
+            }
+        ) return true
         if (audioClips.any { a ->
                 val dsp = a.audioDsp
-                a.voiceCleanAmount > 1e-4 ||
+                a.volumeKeys.isNotEmpty() ||
+                    (a.duckDb != null && a.duckDb > 0.0) ||
+                    a.voiceCleanAmount > 1e-4 ||
                     !dsp?.channels.isNullOrBlank() ||
                     kotlin.math.abs(dsp?.balance ?: 0.0) > 1e-4 ||
                     (dsp?.eq != null && dsp.eq.any { kotlin.math.abs(it) > 1e-4 }) ||
@@ -275,7 +282,83 @@ data class FilmRenderPlan(
     }
 }
 
+/** Normalized stage placement (top-left origin, 0..1) and opacity parsed from `<video>`/`<img>` CSS + overrides. */
+data class FilmClipPlacement(
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val width: Float = 1f,
+    val height: Float = 1f,
+    val alpha: Float = 1f,
+    val coverFit: Boolean = false,
+) {
+    fun isFullFrameOpaque(): Boolean =
+        kotlin.math.abs(x) < 1e-3f &&
+            kotlin.math.abs(y) < 1e-3f &&
+            kotlin.math.abs(width - 1f) < 1e-3f &&
+            kotlin.math.abs(height - 1f) < 1e-3f &&
+            alpha >= 0.999f &&
+            !coverFit
+}
+
 object FilmCompiler {
+
+    /**
+     * Parses normalized stage placement (left/top/width/height in `%` or `px`, `opacity`,
+     * `object-fit: cover`, and clip-level override `t`/`s`) for `<video>` / `<img>` clips.
+     */
+    fun parseClipPlacement(clip: FilmClip, stageWidth: Int, stageHeight: Int): FilmClipPlacement {
+        val sw = stageWidth.coerceAtLeast(1).toFloat()
+        val sh = stageHeight.coerceAtLeast(1).toFloat()
+        val props = HashMap<String, String>()
+        clip.style?.split(';')?.forEach { entry ->
+            val idx = entry.indexOf(':')
+            if (idx > 0) {
+                val k = entry.substring(0, idx).trim().lowercase()
+                val v = entry.substring(idx + 1).trim()
+                if (k.isNotEmpty() && v.isNotEmpty()) props[k] = v
+            }
+        }
+        fun parseAxis(raw: String?, refPx: Float): Float? {
+            if (raw.isNullOrBlank()) return null
+            val s = raw.trim().lowercase()
+            return when {
+                s.endsWith("%") -> s.dropLast(1).trim().toFloatOrNull()?.div(100f)
+                s.endsWith("px") -> s.dropLast(2).trim().toFloatOrNull()?.div(refPx)
+                else -> s.toFloatOrNull()?.div(refPx)
+            }
+        }
+        var x = parseAxis(props["left"], sw) ?: 0f
+        var y = parseAxis(props["top"], sh) ?: 0f
+        var w = (parseAxis(props["width"], sw) ?: 1f).coerceIn(0.02f, 4f)
+        var h = (parseAxis(props["height"], sh) ?: 1f).coerceIn(0.02f, 4f)
+        val alpha = props["opacity"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+        val coverFit = props["object-fit"]?.equals("cover", ignoreCase = true) == true
+
+        val ov = clip.overrides.firstOrNull { it.isClipLevel }
+        if (ov != null) {
+            ov.translate?.let { (dx, dy) ->
+                x += (dx.toFloat() / sw)
+                y += (dy.toFloat() / sh)
+            }
+            ov.scale?.let { sc ->
+                val sf = sc.toFloat().coerceIn(0.05f, 8f)
+                val cx = x + w * 0.5f
+                val cy = y + h * 0.5f
+                w *= sf
+                h *= sf
+                x = cx - w * 0.5f
+                y = cy - h * 0.5f
+            }
+        }
+        return FilmClipPlacement(
+            x = x.coerceIn(-2f, 2f),
+            y = y.coerceIn(-2f, 2f),
+            width = w.coerceIn(0.02f, 4f),
+            height = h.coerceIn(0.02f, 4f),
+            alpha = alpha,
+            coverFit = coverFit,
+        )
+    }
 
     /**
      * Compiles a parsed [FilmDoc] into a z-ordered multi-layer [FilmRenderPlan] (M0–M3).

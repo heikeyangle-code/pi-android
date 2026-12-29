@@ -22,8 +22,8 @@ enum class DeviceCapability(
 
     VideoEngine(
         id = "video_engine",
-        title = "硬件视频引擎（Studio）",
-        summary = "Media3 1.11 四级零拷贝硬件引擎：智能无损直通、单遍 GPU 调色/转场、RenderNode 字幕、Lottie 与 HyperFrames 合成",
+        title = "硬件视频引擎（Studio / Film）",
+        summary = "Media3 1.11 硬件引擎：无损直通、GPU 调色/转场/防抖、HyperFrames 与 OpenFilm 多层 HTML 导演台（studio + film）",
         defaultEnabled = false,
     ),
 

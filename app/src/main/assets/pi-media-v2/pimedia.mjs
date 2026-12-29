@@ -1348,6 +1348,22 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		if (flags.height !== undefined) body.height = Number(flags.height);
 		if (flags.fps !== undefined) body.fps = Number(flags.fps);
 		if (flags.quality !== undefined) body.quality = String(flags.quality);
+		if (flags.bitrate !== undefined) body.bitrate = Number(flags.bitrate);
+		if (flags["audio-bitrate"] !== undefined || flags.audioBitrate !== undefined) {
+			body.audioBitrate = Number(flags["audio-bitrate"] ?? flags.audioBitrate);
+		}
+		if (flags["target-size-mb"] !== undefined || flags.targetSizeMb !== undefined) {
+			body.targetSizeMb = Number(flags["target-size-mb"] ?? flags.targetSizeMb);
+		}
+		if (flags["video-mime"] !== undefined || flags.videoMime !== undefined) {
+			body.videoMime = String(flags["video-mime"] ?? flags.videoMime);
+		}
+		if (flags["hdr-mode"] !== undefined || flags.hdrMode !== undefined) {
+			body.hdrMode = String(flags["hdr-mode"] ?? flags.hdrMode);
+		}
+		if (flags["background-color"] !== undefined || flags.backgroundColor !== undefined) {
+			body.backgroundColor = String(flags["background-color"] ?? flags.backgroundColor);
+		}
 		if (flags.format !== undefined) body.format = String(flags.format);
 		if (flags.out !== undefined) body.outputPath = resolve(String(flags.out));
 		if (flags.baseRev !== undefined || flags["base-rev"] !== undefined) {

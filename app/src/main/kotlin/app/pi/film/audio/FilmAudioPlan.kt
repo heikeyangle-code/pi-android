@@ -58,6 +58,7 @@ data class ResolvedAudioClip(
     val duckDb: Double?,
     val audioDsp: FilmAudioOverride?,
     val voiceCleanAmount: Double = 0.0,
+    val volumeKeys: List<app.pi.film.doc.FilmVolumeKey> = emptyList(),
     val streamTrack: Int?,
     val warnings: List<String>,
 )
@@ -112,6 +113,7 @@ object FilmAudioPlan {
                         duckDb = audio?.duck,
                         audioDsp = audio,
                         voiceCleanAmount = voiceCleanAmt,
+                        volumeKeys = clipOv?.volumeKeys.orEmpty(),
                         streamTrack = clip.fragment.track,
                         warnings = warnings,
                     ),

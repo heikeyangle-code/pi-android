@@ -55,6 +55,7 @@ object FilmBridgeHandlers {
             FilmHistoryStore(dir).record(html, actor = "user", label = "Initial film.html")
         }
         val doc = FilmDocParser.parse(filmFile.readText(Charsets.UTF_8))
+        runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
         return JSONObject()
             .put("ok", true)
             .put("created", created)
@@ -110,6 +111,7 @@ object FilmBridgeHandlers {
                 iss.line?.let { put("line", it) }
             })
         }
+        runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
         return JSONObject()
             .put("ok", true)
             .put("projectDir", dir.absolutePath)
@@ -182,6 +184,7 @@ object FilmBridgeHandlers {
             filmFile.writeText(res.doc.rawHtml, Charsets.UTF_8)
             FilmSidecarStore.saveMarkers(dir, res.markers)
             FilmSidecarStore.saveAiState(dir, res.aiState)
+            runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
         }
         return JSONObject()
             .put("ok", true)
@@ -274,6 +277,19 @@ object FilmBridgeHandlers {
         val quality = params.optString("quality", "balanced")
         val preview = params.optBoolean("preview", false)
         val outputPath = params.optString("outputPath", "").ifBlank { null }
+        val reqWidth = if (params.has("width")) params.optInt("width", 0).takeIf { it >= 64 } else null
+        val reqHeight = if (params.has("height")) params.optInt("height", 0).takeIf { it >= 64 } else null
+        val bitrate = params.optInt("bitrate", 0).coerceAtLeast(0)
+        val audioBitrate = params.optInt("audioBitrate", 0).coerceAtLeast(0)
+        val targetSizeMb = if (params.has("targetSizeMb")) params.optDouble("targetSizeMb", 0.0).takeIf { it > 0.0 && it.isFinite() } else null
+        val videoMime = params.optString("videoMime", "").ifBlank { null }
+        val hdrMode = params.optString("hdrMode", "auto").ifBlank { "auto" }
+        val bgRaw = params.optString("backgroundColor", "").ifBlank { null }
+        val bgArgb = if (bgRaw != null) {
+            runCatching { android.graphics.Color.parseColor(bgRaw) }.getOrDefault(android.graphics.Color.BLACK)
+        } else {
+            android.graphics.Color.BLACK
+        }
         val plan = FilmCompiler.compile(doc, fps = fps)
         val useMultiLayer = plan.requiresMultiLayerPipeline()
         if (useMultiLayer) {
@@ -285,9 +301,26 @@ object FilmBridgeHandlers {
                 quality = quality,
                 previewMode = preview,
                 filmRev = doc.contentRev(),
+                outputWidth = reqWidth,
+                outputHeight = reqHeight,
+                bitrate = bitrate,
+                audioBitrate = audioBitrate,
+                targetSizeMb = targetSizeMb,
+                videoMime = videoMime,
+                hdrMode = hdrMode,
+                backgroundColorArgb = bgArgb,
             )
         }
-        val studioSpec = plan.toStudioSpecJson(dir.absolutePath, outputPath, quality)
+        val studioSpec = plan.toStudioSpecJson(dir.absolutePath, outputPath, quality).apply {
+            if (reqWidth != null) put("width", reqWidth.coerceIn(64, 4096))
+            if (reqHeight != null) put("height", reqHeight.coerceIn(64, 4096))
+            if (bitrate > 0) put("bitrate", bitrate)
+            if (audioBitrate > 0) put("audioBitrate", audioBitrate)
+            if (targetSizeMb != null) put("targetSizeMb", targetSizeMb)
+            if (videoMime != null) put("videoMime", videoMime)
+            put("hdrMode", hdrMode)
+            if (bgRaw != null) put("backgroundColor", bgRaw)
+        }
         val res = PiStudioEngine.startRender(context, studioSpec, previewMode = preview)
         res.put("filmRev", doc.contentRev())
         res.put("executionTier", plan.tier.id)
@@ -386,6 +419,7 @@ object FilmBridgeHandlers {
                 if (res.ok) {
                     FilmHistoryStore(dir).record(doc.rawHtml, actor = "agent", label = "Before auto-mix ($targetLufs LUFS)")
                     File(dir, FilmProtocol.FILM_FILE).writeText(res.doc.rawHtml, Charsets.UTF_8)
+                    runCatching { app.pi.ui.film.FilmEditorSessionHolder.notifyAgentProjectActivity(dir.absolutePath) }
                 }
             }
         }

@@ -78,7 +78,7 @@ internal fun FilmEditorComposerChip(
 ) {
     val context = LocalContext.current
     val state by FilmEditorSessionHolder.state.collectAsStateWithLifecycle()
-    val videoEngineEnabled = remember(context, state.projectDir, state.isExpanded) {
+    val videoEngineEnabled = remember(context, state.projectDir, state.rev, state.isExpanded) {
         runCatching { DeviceCapabilityStore.get(context).isEnabled(DeviceCapability.VideoEngine) }
             .getOrDefault(true)
     }
@@ -205,8 +205,8 @@ internal fun FilmRefChip(
             .piSurface(
                 depth = PiDepth.Flat,
                 shape = RoundedCornerShape(8.dp),
-                containerColor = palette.accent.copy(alpha = 0.11f),
-                borderColor = palette.accent.copy(alpha = 0.30f),
+                containerColor = lerp(palette.pageBg, palette.cardBg, 0.45f),
+                borderColor = palette.borderMuted.copy(alpha = 0.65f),
                 borderWidth = PiSpacing.hairlineThin,
             )
             .combinedClickable(
@@ -221,12 +221,12 @@ internal fun FilmRefChip(
         PiIcon(
             icon = PiIcons.Movie,
             size = PiIconSize.Inline,
-            tint = palette.accent,
+            tint = palette.text.copy(alpha = 0.78f),
             contentDescription = null,
         )
         Text(
             text = label,
-            color = palette.accent,
+            color = palette.text,
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Medium,

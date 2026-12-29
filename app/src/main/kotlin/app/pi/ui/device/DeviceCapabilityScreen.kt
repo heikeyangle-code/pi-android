@@ -193,21 +193,24 @@ fun DeviceCapabilityScreen(
         }
     }
 
-    fun syncSingleTool(toolName: String, enabled: Boolean, wasExtensionEnabled: Boolean) {
+    fun syncTools(toolNames: List<String>, enabled: Boolean, wasExtensionEnabled: Boolean) {
+        val label = toolNames.joinToString("/")
         if (!wasExtensionEnabled && enabled) {
-            syncEngineLifecycle(tr("开启内置设备扩展与 $toolName", "Enable built-in extension & $toolName"), needsRestart = true)
+            syncEngineLifecycle(tr("开启内置设备扩展与 $label", "Enable built-in extension & $label"), needsRestart = true)
             return
         }
-        val affectsSkills = toolName == "media_library" || toolName == "studio"
+        val affectsSkills = toolNames.any { it == "media_library" || it == "studio" || it == "film" }
+        val targetSet = toolNames.toSet()
         scope.launch {
             withContext(Dispatchers.IO) { DeviceBridgeController.refreshTokenSnapshot(context) }
             val api = advanced()
             if (api != null) {
                 runCatching {
                     val current = api.tools()
-                    if (current.any { it.name == toolName }) {
-                        val next = current.filter { it.active && it.name != toolName }.map { it.name } +
-                            if (enabled) listOf(toolName) else emptyList()
+                    val matched = current.filter { it.name in targetSet }.map { it.name }
+                    if (matched.isNotEmpty()) {
+                        val next = current.filter { it.active && it.name !in targetSet }.map { it.name } +
+                            if (enabled) matched else emptyList()
                         api.setActiveTools(next)
                     }
                 }
@@ -221,6 +224,9 @@ fun DeviceCapabilityScreen(
             refresh()
         }
     }
+
+    fun syncSingleTool(toolName: String, enabled: Boolean, wasExtensionEnabled: Boolean) =
+        syncTools(listOf(toolName), enabled, wasExtensionEnabled)
 
     DisposableEffect(Unit) {
         val listener: (Boolean) -> Unit = { refresh() }
@@ -482,28 +488,28 @@ fun DeviceCapabilityScreen(
                 CapabilityGroupCard(
                     modifier = Modifier.piStagger(index = 2, key = "cap-video-engine", played = played),
                     icon = PiIcons.Clapperboard,
-                    title = tr("硬件视频引擎（Studio）", "Hardware Studio Engine"),
+                    title = tr("硬件视频引擎（Studio / Film）", "Hardware Video Engine (Studio / Film)"),
                     summary = tr(
-                        "Jetpack Media3 1.11 三级零拷贝硬编：无损直通剪辑、GPU 音视频硬编与 HyperFrames 零拷贝叠层。",
-                        "Jetpack Media3 1.11 3-tier zero-copy engine: lossless passthrough, hardware decode/mix/encode, and HyperFrames OES.",
+                        "Jetpack Media3 1.11 硬件引擎：无损直通剪辑、GPU 调色/防抖、HyperFrames 与 OpenFilm 多层 HTML 导演台（含 pimedia film）。",
+                        "Jetpack Media3 1.11 hardware engine: lossless passthrough, GPU grade/stabilize, HyperFrames & OpenFilm multi-layer director.",
                     ),
-                    tools = listOf("studio", "pimedia CLI"),
+                    tools = listOf("studio", "film", "pimedia CLI"),
                     state = snapshot.videoEngine,
                     badge = if (!snapshot.extensionEnabled) {
                         tr("内置扩展已关闭", "Extension off")
                     } else {
-                        tr("Media3 1.11 · 自动挂载 5 项媒体/HyperFrames 技能", "Media3 1.11 · Auto-links 5 media/HyperFrames skills")
+                        tr("Media3 1.11 · 自动挂载 6 项媒体/HyperFrames/OpenFilm 技能", "Media3 1.11 · Auto-links 6 media/HyperFrames/OpenFilm skills")
                     },
                     badgeOk = snapshot.extensionEnabled,
                     onToggle = { enabled ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val wasExtOn = snapshot.extensionEnabled
                         store.setEnabled(DeviceCapability.VideoEngine, enabled)
-                        syncSingleTool("studio", enabled, wasExtOn)
+                        syncTools(listOf("studio", "film"), enabled, wasExtOn)
                     },
                     onSessionPause = { paused ->
                         store.setSessionDisabled(DeviceCapability.VideoEngine, paused)
-                        syncSingleTool("studio", !paused, snapshot.extensionEnabled)
+                        syncTools(listOf("studio", "film"), !paused, snapshot.extensionEnabled)
                     },
                 )
             }
