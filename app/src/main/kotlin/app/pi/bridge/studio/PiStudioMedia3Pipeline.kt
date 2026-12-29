@@ -970,7 +970,6 @@ internal object StudioMedia3Pipeline {
         val filmKeyframes = app.pi.film.render.FilmKeyframesParser.parseAll(plan.headCss)
         // Mirrors sequence inputId order (null = full-frame identity layer such as HTML or backmost bg).
         val compositorSpansByInputId = ArrayList<List<MultiLayerSpan>?>()
-        var hasCustomPlacement = false
         val lutCache = HashMap<String, app.pi.film.color.CubeLut>()
         fun appendColorEffects(target: MutableList<Effect>, grade: app.pi.film.color.FilmColorGrade) {
             if (grade.isIdentity()) return
@@ -1193,11 +1192,9 @@ internal object StudioMedia3Pipeline {
                         val useFill = fillSpec != null && !fillCoversStage
                         val normRect: StudioTimelineIr.NormalizedRect? = if (useFill) {
                             // --of-fill: picture in its box, full stage composite built by FilmFillGlEffect.
-                            hasCustomPlacement = true
                             videoEffects.add(Presentation.createForWidthAndHeight(boxW, boxH, layoutMode))
                             null
                         } else if (!placement.isFullFrameOpaque()) {
-                            hasCustomPlacement = true
                             videoEffects.add(Presentation.createForWidthAndHeight(boxW, boxH, layoutMode))
                             StudioTimelineIr.NormalizedRect(
                                 x = placement.x,
@@ -1584,7 +1581,18 @@ internal object StudioMedia3Pipeline {
         }
 
         val compBuilder = Composition.Builder(sequences)
-        if (hasCustomPlacement || compositorSpansByInputId.any { it != null }) {
+        // Only install VideoCompositorSettings when it actually does something: multiple video sequences
+        // (overlay/stacking) or a span with non-identity rect/alpha/fade/keyframes. A single full-frame opaque
+        // sequence without compositor settings stays on Media3's single-input fast path.
+        val videoSequenceCount = compositorSpansByInputId.size
+        val anySpanNeedsCompositor = compositorSpansByInputId.any { list ->
+            list != null && list.any { sp ->
+                sp.rect != null || sp.alpha < 0.999f || sp.fadeInMs > 0L || sp.fadeOutMs > 0L ||
+                    (sp.clip != null && filmKeyframes.isNotEmpty() &&
+                        app.pi.film.render.FilmKeyframesParser.parseAnimation(sp.clip.style) != null)
+            }
+        }
+        if (videoSequenceCount > 1 || anySpanNeedsCompositor) {
             val hiddenOverlay = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
             val identityOverlay = StaticOverlaySettings.Builder().build()
             compBuilder.setVideoCompositorSettings(

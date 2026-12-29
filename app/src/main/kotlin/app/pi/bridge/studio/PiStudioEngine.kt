@@ -1179,20 +1179,33 @@ object PiStudioEngine {
             defaultName = "film_${if (previewMode) "preview" else "render"}_${System.currentTimeMillis()}.${container.extension}",
         ).apply { parentFile?.mkdirs() }
 
-        val effW = (outputWidth?.takeIf { it >= 64 } ?: plan.width).coerceIn(64, 4096)
-        val effH = (outputHeight?.takeIf { it >= 64 } ?: plan.height).coerceIn(64, 4096)
+        // Preview renders fast (like studio preview): cap long side at 720p, fps at 24, quality "fast".
+        val rawW = outputWidth?.takeIf { it >= 64 } ?: plan.width
+        val rawH = outputHeight?.takeIf { it >= 64 } ?: plan.height
+        val previewScale = if (previewMode) {
+            kotlin.math.min(1.0, 720.0 / kotlin.math.max(rawW, rawH).coerceAtLeast(1).toDouble())
+        } else 1.0
+        val effW = StudioTimelineParsingHelpers.alignEven(
+            Math.round(rawW * previewScale).toInt().coerceAtLeast(64),
+        ).coerceIn(64, 4096)
+        val effH = StudioTimelineParsingHelpers.alignEven(
+            Math.round(rawH * previewScale).toInt().coerceAtLeast(64),
+        ).coerceIn(64, 4096)
+        val effQuality = if (previewMode) "fast" else quality
+        val rp = if (previewMode) plan.copy(fps = minOf(plan.fps, 24)) else plan
+        val usesWebViewLayers = rp.requiredWebViewLayers > 0 || rp.captionFiles.isNotEmpty()
         val normVideoMime = StudioTimelineParsingHelpers.normalizeVideoMime(videoMime)
         val normHdrMode = StudioTimelineParsingHelpers.normalizeHdrMode(hdrMode)
 
         val job = MediaJobManager.create(if (previewMode) "film_preview" else "film_multilayer_render")
         val task = Runnable {
             val startWallMs = System.currentTimeMillis()
-            val runtimeWarnings = ArrayList<String>(plan.warnings)
+            val runtimeWarnings = ArrayList<String>(rp.warnings)
             try {
                 job.updateProgress(5, "building_multilayer_composition")
                 val composition = StudioMedia3Pipeline.buildMultiLayerComposition(
                     context = appContext,
-                    plan = plan,
+                    plan = rp,
                     projectDir = projectDir,
                     outputWidth = effW,
                     outputHeight = effH,
@@ -1202,22 +1215,21 @@ object PiStudioEngine {
                     compositionId = projectDir.name.ifBlank { "film" },
                     width = effW,
                     height = effH,
-                    authoredWidth = plan.width,
-                    authoredHeight = plan.height,
-                    fps = plan.fps,
-                    durationMs = (plan.totalDurationSec * 1000.0).toLong().coerceAtLeast(100L),
+                    authoredWidth = rp.width,
+                    authoredHeight = rp.height,
+                    fps = rp.fps,
+                    durationMs = (rp.totalDurationSec * 1000.0).toLong().coerceAtLeast(100L),
                     container = "mp4",
                     videoMime = normVideoMime,
-                    quality = quality,
+                    quality = effQuality,
                     bitrate = bitrate.coerceAtLeast(0),
                     audioBitrate = audioBitrate.coerceAtLeast(0),
                     targetSizeMb = targetSizeMb?.takeIf { it > 0.0 },
                     backgroundColorArgb = backgroundColorArgb,
                     hdrMode = normHdrMode,
-                    hasHtmlGraphics = plan.requiredWebViewLayers > 0,
+                    hasHtmlGraphics = usesWebViewLayers,
                     sourceKind = "openfilm_multilayer",
                 )
-                val usesWebViewLayers = plan.requiredWebViewLayers > 0 || plan.captionFiles.isNotEmpty()
                 val execPlan = StudioSmartPlanner.ExecutionPlan(
                     // Tier 2 only when WebView/OES layers (HTML pages or captions) are actually composited;
                     // pure GL effect films stay Tier 1 (Media3 hardware + GPU effect chain).
@@ -1250,7 +1262,7 @@ object PiStudioEngine {
                 // Closed-loop targetSizeMb convergence matching legacy studio pipeline.
                 if (ir.targetSizeMb != null && outFile.isFile) {
                     val targetBytes = (ir.targetSizeMb * 1_000_000.0).toLong().coerceAtLeast(32_000L)
-                    val hasAudio = plan.audioClips.isNotEmpty()
+                    val hasAudio = rp.audioClips.isNotEmpty()
                     val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
                         explicitAudioBitrate = ir.audioBitrate,
                         targetSizeMb = ir.targetSizeMb,
@@ -1286,7 +1298,7 @@ object PiStudioEngine {
                         job.updateProgress(pMin, "size_budget_retry_$attempt")
                         val retryComp = StudioMedia3Pipeline.buildMultiLayerComposition(
                             context = appContext,
-                            plan = plan,
+                            plan = rp,
                             projectDir = projectDir,
                             outputWidth = effW,
                             outputHeight = effH,
@@ -1323,9 +1335,9 @@ object PiStudioEngine {
                     .put("height", effH)
                     .put("bytes", outFile.length())
                     .put("elapsedMs", elapsed)
-                    .put("executionTier", plan.tier.id)
-                    .put("layerGroups", plan.layerGroups.size)
-                    .put("liveWebViewLayers", plan.requiredWebViewLayers)
+                    .put("executionTier", rp.tier.id)
+                    .put("layerGroups", rp.layerGroups.size)
+                    .put("liveWebViewLayers", rp.requiredWebViewLayers)
                     .put("filmRev", filmRev)
                     .put("warnings", JSONArray(runtimeWarnings))
                 job.complete(result)
@@ -1344,9 +1356,9 @@ object PiStudioEngine {
             .put("status", "queued")
             .put("width", effW)
             .put("height", effH)
-            .put("executionTier", plan.tier.id)
+            .put("executionTier", rp.tier.id)
             .put("outputPath", MediaPathResolver.toGuestPath(appContext, outFile))
             .put("filmRev", filmRev)
-            .put("filmWarnings", JSONArray(plan.warnings))
+            .put("filmWarnings", JSONArray(rp.warnings))
     }
 }

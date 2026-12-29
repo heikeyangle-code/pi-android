@@ -127,7 +127,10 @@ class FilmFillGlEffect(
             private val blur = app.pi.bridge.studio.StudioSeparableGaussianBlur()
             private val finishRenderer = FilmFinishRenderer()
             private val cssFilterRenderer = FilmCssFilterRenderer()
+            private val bgFilterRenderer = FilmCssFilterRenderer()
             private val cssSegments = FilmCssFilterMath.buildSegments(cssFilter.chain)
+            private var texInW = inW.coerceAtLeast(1)
+            private var texInH = inH.coerceAtLeast(1)
             private val compProgram: GlProgram = GlProgram(VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER).apply {
                 setBufferAttribute(
                     "aFramePosition",
@@ -169,7 +172,11 @@ class FilmFillGlEffect(
             }
 
 
-            override fun configure(inputWidth: Int, inputHeight: Int): Size = Size(outW, outH)
+            override fun configure(inputWidth: Int, inputHeight: Int): Size {
+                texInW = inputWidth.coerceAtLeast(1)
+                texInH = inputHeight.coerceAtLeast(1)
+                return Size(outW, outH)
+            }
 
             override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
                 val prevFbo = IntArray(1)
@@ -220,7 +227,9 @@ class FilmFillGlEffect(
                             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                             // Upstream order: blur the graded picture into the fill canvas, then the clip's CSS filter.
                             val blurredPad = blur.blurIfNeeded(padTex, pw, ph, sigmaCanvas)
-                            blurTex = cssFilterRenderer.render(blurredPad, pw, ph, cssSegments, pxScale = 0.25f)
+                            // Dedicated renderer for the background: cssFilterRenderer's FBO pool is overwritten
+                            // by the foreground filter pass later in this frame.
+                            blurTex = bgFilterRenderer.render(blurredPad, pw, ph, cssSegments, pxScale = 0.25f)
                         }
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
                         GLES20.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
@@ -229,14 +238,14 @@ class FilmFillGlEffect(
                     // Foreground finish (exact upstream finish.mjs pipeline) on the input picture; background keeps raw.
                     val finishedFg = finishRenderer.render(
                         inputTexId = inputTexId,
-                        w = inW.coerceAtLeast(1),
-                        h = inH.coerceAtLeast(1),
+                        w = texInW,
+                        h = texInH,
                         layers = finishLayers,
                         pictureRect = contentRect,
                         u = max(outW, outH) / 1920f,
                         timeSec = presentationTimeUs / 1_000_000.0,
                     )
-                    val fgTex = cssFilterRenderer.render(finishedFg, inW.coerceAtLeast(1), inH.coerceAtLeast(1), cssSegments, pxScale = 1f)
+                    val fgTex = cssFilterRenderer.render(finishedFg, texInW, texInH, cssSegments, pxScale = 1f)
                     compProgram.use()
                     compProgram.setSamplerTexIdUniform("uFgSampler", fgTex, 0)
                     compProgram.setSamplerTexIdUniform("uBlurSampler", blurTex, 1)
@@ -286,6 +295,7 @@ class FilmFillGlEffect(
                 runCatching { blur.release() }
                 runCatching { finishRenderer.release() }
                 runCatching { cssFilterRenderer.release() }
+                runCatching { bgFilterRenderer.release() }
                 if (padFbo != 0) runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(padFbo), 0) }
                 if (padTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(padTex), 0) }
                 padFbo = 0

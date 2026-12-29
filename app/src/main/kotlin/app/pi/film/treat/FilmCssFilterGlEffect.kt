@@ -474,10 +474,16 @@ internal class FilmCssFilterRenderer {
             prog.setFloatsUniform("uOff", floatArrayOf(m[4], m[9], m[14], m[19]))
         }
         if (!toFbo) {
-            prog.use()
-            setup()
-            prog.bindAttributesAndUniforms()
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            val prevBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+            try {
+                GLES20.glDisable(GLES20.GL_BLEND)
+                prog.use()
+                setup()
+                prog.bindAttributesAndUniforms()
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            } finally {
+                if (prevBlend) GLES20.glEnable(GLES20.GL_BLEND)
+            }
             return inputTexId
         }
         val target = nextTarget(w, h) ?: return inputTexId

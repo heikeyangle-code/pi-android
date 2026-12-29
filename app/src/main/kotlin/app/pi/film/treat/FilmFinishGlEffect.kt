@@ -257,8 +257,9 @@ internal class FilmFinishRenderer {
         timeSec: Double,
     ) {
         val finished = render(inputTexId, w, h, layers, pictureRect, u, timeSec)
-        val prevFbo = IntArray(1)
-        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+        val prevBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        try {
         if (finished == inputTexId) {
             // Copy (alpha preserved) straight to the bound framebuffer.
             val prog = finalProg ?: compile(FINAL_FRAGMENT_SHADER).also { finalProg = it }
@@ -287,6 +288,9 @@ internal class FilmFinishRenderer {
         prog.setFloatsUniform("uPicRect", pictureRect)
         prog.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } finally {
+            if (prevBlend) GLES20.glEnable(GLES20.GL_BLEND)
+        }
     }
 
     fun release() {

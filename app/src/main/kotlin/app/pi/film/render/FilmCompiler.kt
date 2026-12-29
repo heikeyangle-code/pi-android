@@ -491,12 +491,8 @@ data class FilmRenderPlan(
                 t.sharpen > 0f || kotlin.math.abs(t.clarity) > 1e-4f || t.grain > 0f ||
                     kotlin.math.abs(t.vignette) > 1e-4f || t.flipX || t.flipY
             }) return true
-        if (layers.any { clip ->
-                val f = app.pi.film.treat.FilmCssFilterParser.parse(clip.clip.style)
-                kotlin.math.abs(f.brightness - 1f) > 1e-4f || kotlin.math.abs(f.contrast - 1f) > 1e-4f ||
-                    kotlin.math.abs(f.saturate - 1f) > 1e-4f || f.grayscale > 1e-4f || f.sepia > 1e-4f ||
-                    kotlin.math.abs(f.hueRotateDeg) > 1e-3f || f.invert > 1e-4f
-            }) return true
+        if (layers.any { !app.pi.film.treat.FilmCssFilterParser.parse(it.clip.style).isNoOp() }) return true
+        if (captionFiles.isNotEmpty()) return true
         if (headCss.contains("@keyframes", ignoreCase = true) &&
             layers.any { app.pi.film.render.FilmKeyframesParser.parseAnimation(it.clip.style) != null }
         ) return true
