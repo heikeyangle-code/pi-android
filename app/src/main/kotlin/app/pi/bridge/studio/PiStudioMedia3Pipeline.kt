@@ -975,13 +975,14 @@ internal object StudioMedia3Pipeline {
                     for (pageLayer in group.layers) {
                         val rawHtml = pageHtmlResolver(pageLayer.clip) ?: continue
                         val ovJson = app.pi.film.render.FilmOverridesRuntime.buildOverridesJson(pageLayer.clip.overrides)
+                        val headInject = "<meta name=\"viewport\" content=\"width=${plan.width}, height=${plan.height}\"><style>html,body{margin:0;padding:0;background:transparent!important;}</style><script>$bootstrap;window.__piFilmOverrides=$ovJson;</script>"
                         val injectedHtml = if (rawHtml.contains("</head>", ignoreCase = true)) {
                             rawHtml.replaceFirst(
                                 Regex("</head>", RegexOption.IGNORE_CASE),
-                                "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script></head>",
+                                "$headInject</head>",
                             )
                         } else {
-                            "<script>$bootstrap;window.__piFilmOverrides=$ovJson;</script>$rawHtml"
+                            "$headInject$rawHtml"
                         }
                         val pageStartMs = (pageLayer.clip.atSec * 1000.0).toLong().coerceAtLeast(0L)
                         val pageDurMs = (pageLayer.durationSec * 1000.0).toLong().coerceAtLeast(100L)

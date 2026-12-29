@@ -35,7 +35,7 @@ object FilmDocParser {
     private val KEPT_TRACK_ATTR_RE = Regex("^(id|class|title|lang|dir|data-[a-z0-9-]+|aria-[a-z]+)$")
     private val STYLE_KEY_RE = Regex("^(?:[a-zA-Z]{1,40}|--[A-Za-z0-9_-]{1,60})$")
     private val SIZE_RE = Regex("^(\\d+)x(\\d+)$", RegexOption.IGNORE_CASE)
-    private val KNOWN_UNIMPLEMENTED_OF_PROPS = listOf("--of-cutout", "--of-stabilize", "--of-deflicker", "--of-denoise", "--of-erase")
+    private val KNOWN_UNIMPLEMENTED_OF_PROPS = listOf("--of-cutout", "--of-denoise", "--of-erase")
 
     fun parse(html: String): FilmDoc {
         val tokens = FilmHtmlTokenizer.tokenize(html)

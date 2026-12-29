@@ -1450,9 +1450,29 @@ private fun TrackCard(
 @Composable
 private fun ColorPanel(state: FilmEditorUiState) {
     val clip = state.selectedClip
-    if (clip == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(tr("请先在剪辑中选中一个片段", "Select a clip in Cut tab first"), color = StudioColors.Muted, fontSize = 12.sp)
+    if (clip == null || (clip.kind != FilmClipKind.VIDEO && clip.kind != FilmClipKind.STILL)) {
+        val firstMedia = state.doc?.tracks
+            ?.flatMap { t -> t.clips.map { c -> t.index to c } }
+            ?.firstOrNull { (_, c) -> c.kind == FilmClipKind.VIDEO || c.kind == FilmClipKind.STILL }
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = if (clip == null) {
+                    tr("请先在剪辑中选中一个视频或图片片段", "Select a video or image clip in Cut tab first")
+                } else {
+                    tr("ACEScct 调色仅作用于视频/图片片段（当前选中：${clip.id}）", "ACEScct color applies only to video/image clips (selected: ${clip.id})")
+                },
+                color = StudioColors.Muted,
+                fontSize = 12.sp,
+            )
+            if (firstMedia != null) {
+                ChipToggle(tr("切换到 ${firstMedia.second.id}", "Switch to ${firstMedia.second.id}"), active = true) {
+                    FilmEditorSessionHolder.selectClip(firstMedia.second.id, firstMedia.first)
+                }
+            }
         }
         return
     }

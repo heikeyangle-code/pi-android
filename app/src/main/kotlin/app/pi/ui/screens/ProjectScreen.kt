@@ -626,7 +626,8 @@ fun ProjectScreen(
         startInEdit: Boolean = false,
         initialLine: Int? = null,
     ) {
-        if (!startInEdit && file.name.equals(app.pi.film.doc.FilmProtocol.FILM_FILE, ignoreCase = true)) {
+        val isInsideOpenFilmHistory = file.absolutePath.contains("/.openfilm/history/")
+        if (!startInEdit && !isInsideOpenFilmHistory && file.name.equals(app.pi.film.doc.FilmProtocol.FILM_FILE, ignoreCase = true)) {
             val dir = file.parentFile
             if (dir != null && dir.isDirectory) {
                 app.pi.ui.film.FilmEditorSessionHolder.openProject(dir.absolutePath, expand = true)

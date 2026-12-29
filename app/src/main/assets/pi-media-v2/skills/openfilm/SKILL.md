@@ -37,6 +37,28 @@ Pi Android runs OpenFilm **natively inside the App** using the Jetpack Media3 1.
 | `openfilm film render` | `film(action="render", projectDir, fps=30, quality="balanced")` / `pimedia film render <dir>` |
 | Export NLE / Subtitles | `film(action="export", projectDir, format="jianying"\|"fcpxml"\|"otio"\|"srt"\|"vtt")` |
 
+## Exact `film apply` Ops Schema
+
+Pass `ops: [{ "op": "<name>", ... }]` with `baseRev` from `inspect`:
+- `add_track`: `{ trackIndex?, id?, locked?, muted?, hidden? }`
+- `set_track_flags`: `{ trackIndex, locked?, muted?, hidden? }`
+- `add_clip`: `{ trackIndex, id?, kind: "video"\|"page"\|"still"\|"sound", src, atSec?, inSec?, outSec?, speed?, volume?, style? }`
+- `remove_clip`: `{ clipId }`
+- `move_clip`: `{ clipId, atSec, trackIndex? }`
+- `trim_clip`: `{ clipId, inSec?, outSec?, atSec? }`
+- `split_clip`: `{ clipId, atSec }`
+- `update_clip_attrs`: `{ clipId, speed?, reverse?, volume?, muted?, disabled?, style?, soundRole? }`
+- `set_override`: `{ clipId, at?, text?, s?, r?, lock?, style?: { ... } }`
+- `set_stage`: `{ width, height }`
+- `set_human_lock`: `{ clipId, property: "*", reason? }`
+- `approve_scene`: `{ clipId, approved?, note? }`
+
+## Honest Android Differences (vs Desktop OpenFilm References)
+
+- `pimedia film look` and `film render --loudness` are **not implemented** on Android; use `media_library` / `pimedia still` for frame inspection and `pimedia film mix --target-lufs -14` for loudness normalization.
+- Hardware-rendered clip FX: `--color-*` (ACEScct), `--of-lut` (`.cube`/`.ctf`/`.clf`), `--of-stabilize`, `--of-deflicker`, and audio DSP (`enhance`, `denoise`, `dereverb`, `place`, `wet`, `eq`, `channels`, `balance`, `voiceClean`, `duck`, `volume` keyframes).
+- Preserved verbatim for desktop compatibility but **not yet hardware-rendered on Android**: `--of-cutout`, `--of-denoise`, `--of-erase`, `--of-sharpen`, `--of-vignette`, `--of-grain`.
+
 ## Bundled Upstream References (Complete & Preserved)
 
 Read these before complex edits:

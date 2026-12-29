@@ -98,31 +98,5 @@ fun AssistantTextBlock(
                 )
             }
         }
-        if (!item.streaming && item.text.contains("film.html#", ignoreCase = true)) {
-            val refs = remember(item.text) {
-                app.pi.film.doc.FilmRef.extractAll(item.text).distinctBy { it.format() }.take(6)
-            }
-            if (refs.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (ref in refs) {
-                        app.pi.ui.film.FilmRefChip(
-                            ref = ref,
-                            onClick = { clicked ->
-                                val curDir = app.pi.ui.film.FilmEditorSessionHolder.state.value.projectDir
-                                if (!curDir.isNullOrBlank()) {
-                                    app.pi.ui.film.FilmEditorSessionHolder.openProject(curDir, initialRef = clicked, expand = true)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
     }
 }
