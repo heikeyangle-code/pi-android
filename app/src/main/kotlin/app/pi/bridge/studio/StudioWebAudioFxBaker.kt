@@ -13,10 +13,12 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.media.AudioFormat
 import android.webkit.WebViewClient
 import androidx.annotation.Keep
 import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
+import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -421,6 +423,8 @@ internal object StudioWebAudioFxBaker {
         val results = LinkedHashMap<String, File>()
 
         try {
+            // Lazy bootstrap before any WebView creation so Chromium enables whole-document draw (AGENTS.md §3 & §5)
+            PiWebViewBootstrap.ensureWholeDocumentDraw()
             val createLatch = CountDownLatch(1)
             mainHandler.post {
                 try {
@@ -656,9 +660,14 @@ internal object StudioWebAudioFxBaker {
                 48_000
             }
             var channels = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
             } else {
                 2
+            }
+            var pcmEncoding = if (audioFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                audioFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
             }
             extractor.selectTrack(audioTrackIdx)
 
@@ -733,7 +742,10 @@ internal object StudioWebAudioFxBaker {
                                 sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
                             }
                             if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                             }
                         }
                         else -> {
@@ -746,6 +758,15 @@ internal object StudioWebAudioFxBaker {
             fos.close()
             fos = null
 
+            val (wavFormatTag, bitsPerSample) = when (pcmEncoding) {
+                AudioFormat.ENCODING_PCM_16BIT -> 1.toShort() to 16
+                AudioFormat.ENCODING_PCM_FLOAT -> 3.toShort() to 32
+                else -> {
+                    runCatching { outFile.delete() }
+                    return null
+                }
+            }
+            val bytesPerSample = bitsPerSample / 8
             if (totalPcmBytes <= 0L || totalPcmBytes > Int.MAX_VALUE.toLong() - 64L) {
                 runCatching { outFile.delete() }
                 return null
@@ -757,12 +778,12 @@ internal object StudioWebAudioFxBaker {
                 put("WAVE".toByteArray(Charsets.US_ASCII))
                 put("fmt ".toByteArray(Charsets.US_ASCII))
                 putInt(16)
-                putShort(1.toShort()) // PCM
+                putShort(wavFormatTag)
                 putShort(channels.toShort())
                 putInt(sampleRate)
-                putInt(sampleRate * channels * 2)
-                putShort((channels * 2).toShort())
-                putShort(16.toShort())
+                putInt(sampleRate * channels * bytesPerSample)
+                putShort((channels * bytesPerSample).toShort())
+                putShort(bitsPerSample.toShort())
                 put("data".toByteArray(Charsets.US_ASCII))
                 putInt(dataLen)
             }.array()

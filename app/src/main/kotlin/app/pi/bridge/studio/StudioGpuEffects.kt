@@ -1216,7 +1216,7 @@ object StudioGpuEffects {
                             job.latch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMsJs, false, $token) : '1';"
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 2) return@evaluateJavascript
@@ -1358,7 +1358,7 @@ object StudioGpuEffects {
                             jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token) : '1';"
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMsJs, false, $token) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 2) {

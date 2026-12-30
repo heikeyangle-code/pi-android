@@ -323,9 +323,9 @@ internal object StudioSpanCompiler {
             lower.contains("data-transition") ||
             lower.contains("data-hf-transition") ||
             lower.contains("shader-transitions") ||
-            lower.contains("data-motion-blur="on"") ||
+            lower.contains("data-motion-blur=\"on\"") ||
             lower.contains("data-motion-blur='on'") ||
-            lower.contains("data-motion-blur="true"") ||
+            lower.contains("data-motion-blur=\"true\"") ||
             lower.contains("data-motion-blur='true'")
         ) {
             return singleChromiumPlan(durMs)
