@@ -60,6 +60,15 @@ internal object StudioTimelineParsingHelpers {
     fun isHtmlStaticPromotable(html: String): Boolean {
         val cleaned = PI_VARS_SCRIPT_REGEX.replace(html, "")
         val low = cleaned.lowercase(Locale.US)
+        if (low.contains("data-vfx-chain") ||
+            low.contains("data-color-grading") ||
+            low.contains("data-color-group") ||
+            low.contains("<hf-color-group") ||
+            low.contains("data-motion-blur=\"on\"") ||
+            low.contains("data-motion-blur=\"true\"")
+        ) {
+            return false
+        }
         if (low.contains("data-static=\"true\"") || low.contains("data-static-overlay=\"true\"")) return true
         if (low.contains("data-dynamic=\"true\"")) return false
         if (CSS_ANIMATION_REGEX.containsMatchIn(low)) return false
@@ -76,7 +85,10 @@ internal object StudioTimelineParsingHelpers {
             "data-start=",
             "data-clip-id=",
             "data-scene-id=",
+            "data-composition-src=",
+            "data-playback-start=",
         )
+        if (low.contains("data-no-timeline") && dynamicSignals.none { low.contains(it) }) return true
         return dynamicSignals.none { low.contains(it) }
     }
 
@@ -138,6 +150,7 @@ internal object StudioTimelineParsingHelpers {
     internal data class ParsedAutomation(
         val volumePoints: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList(),
         val rateSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList(),
+        val hasFxAutomation: Boolean = false,
     )
 
     internal fun parseAutomationRaw(
@@ -175,17 +188,20 @@ internal object StudioTimelineParsingHelpers {
     ): ParsedAutomation {
         var volumePoints: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList()
         var rateSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList()
+        var hasFxAuto = false
         val autoVal = containerObj.opt("automation")
         when (autoVal) {
             is JSONObject -> {
                 val parsed = parseAutomationEnvelopeObject(autoVal, scope, allowRate, issues)
                 volumePoints = parsed.volumePoints
                 rateSegments = parsed.rateSegments
+                hasFxAuto = parsed.hasFxAutomation
             }
             is String -> if (autoVal.isNotBlank()) {
                 val parsed = parseAutomationRaw(autoVal, scope, allowRate, issues)
                 volumePoints = parsed.volumePoints
                 rateSegments = parsed.rateSegments
+                hasFxAuto = parsed.hasFxAutomation
             }
             is JSONArray -> {
                 volumePoints = parseVolumeAutomationPoints(autoVal, scope, issues)
@@ -197,7 +213,7 @@ internal object StudioTimelineParsingHelpers {
                 volumePoints = parseVolumeAutomationPoints(volArr, scope, issues)
             }
         }
-        return ParsedAutomation(volumePoints = volumePoints, rateSegments = rateSegments)
+        return ParsedAutomation(volumePoints = volumePoints, rateSegments = rateSegments, hasFxAutomation = hasFxAuto)
     }
 
     internal fun parseAutomationEnvelopeObject(
@@ -209,6 +225,7 @@ internal object StudioTimelineParsingHelpers {
         val lanes = obj.optJSONArray("lanes") ?: return ParsedAutomation()
         var volumePoints: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList()
         var rateSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList()
+        var hasFxAuto = false
         for (li in 0 until lanes.length()) {
             val lane = lanes.optJSONObject(li) ?: continue
             val target = lane.optString("target", "").trim().lowercase(Locale.US)
@@ -223,7 +240,7 @@ internal object StudioTimelineParsingHelpers {
                             StudioTimelineIr.LintIssue(
                                 severity = "warning",
                                 rule = "unsupported-audio-rate-automation",
-                                message = "$scope 的 data-automation 包含 target=\"rate\"；<audio> 轨暂不支持变速曲线，已忽略（<video> 支持 rate 曲线）。",
+                                message = "$scope 的 data-automation 包含 target=\"rate\"；静态图片不支持变速曲线，已忽略。",
                             ),
                         )
                     } else if (pointsArr != null) {
@@ -243,27 +260,21 @@ internal object StudioTimelineParsingHelpers {
                     }
                 }
                 target.startsWith("fx.") -> {
-                    issues.add(
-                        StudioTimelineIr.LintIssue(
-                            severity = "warning",
-                            rule = "unsupported-web-audio-fx",
-                            message = "$scope 的 data-automation 使用了桌面 Web Audio 目标 \"$target\"，Android Media3 原生管线不支持 fx.* 节点自动化，已忽略。",
-                            fix = "请改用 target=\"volume\" 或 target=\"rate\"（视频变速），或使用 Media3 原生 audioEffects。",
-                        ),
-                    )
+                    // Handled by StudioWebAudioFxBaker (Chromium OfflineAudioContext + hf-audio-fx.js)
+                    hasFxAuto = true
                 }
                 target.isNotEmpty() -> {
                     issues.add(
                         StudioTimelineIr.LintIssue(
                             severity = "warning",
                             rule = "unsupported-automation-target",
-                            message = "$scope 的 data-automation 目标 \"$target\" 不受支持（支持 volume / rate），已忽略。",
+                            message = "$scope 的 data-automation 目标 \"$target\" 不受支持（支持 volume / rate / fx.*），已忽略。",
                         ),
                     )
                 }
             }
         }
-        return ParsedAutomation(volumePoints = volumePoints, rateSegments = rateSegments)
+        return ParsedAutomation(volumePoints = volumePoints, rateSegments = rateSegments, hasFxAutomation = hasFxAuto)
     }
 
     internal fun parseAutomationTimeMs(pt: JSONObject): Long? {
@@ -637,19 +648,28 @@ internal object StudioTimelineParsingHelpers {
         }
     }
 
-    internal fun injectVariablesIntoHead(doc: Document, vars: Map<String, String>) {
-        if (vars.isEmpty()) return
+    internal fun injectVariablesIntoHead(
+        doc: Document,
+        vars: Map<String, String>,
+        declaredSources: Map<String, String> = emptyMap(),
+    ) {
+        if (vars.isEmpty() && declaredSources.isEmpty()) return
         val cssVars = vars.entries.joinToString("") { (k, v) ->
             val safeKey = k.replace(Regex("[^A-Za-z0-9_-]"), "")
             val safeVal = v.replace(Regex("[;{}<>\\r\\n]"), "")
-            if (safeKey.isNotEmpty()) "--hf-$safeKey:$safeVal;" else ""
+            if (safeKey.isNotEmpty()) "--$safeKey:$safeVal;--hf-$safeKey:$safeVal;" else ""
         }
         val jsonVars = JSONObject(vars).toString()
             .replace("</", "<\\/")
             .replace("\u2028", "\\u2028")
             .replace("\u2029", "\\u2029")
+        val jsonSources = JSONObject(declaredSources).toString()
+            .replace("</", "<\\/")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        val styleTag = if (cssVars.isNotEmpty()) "<style data-pi-vars=\"1\">:root{$cssVars}</style>" else ""
         doc.head().append(
-            "<style data-pi-vars=\"1\">:root{$cssVars}</style><script data-pi-vars=\"1\">window.__hyperframesVars=$jsonVars;window.__hfVariables=$jsonVars;</script>",
+            "$styleTag<script data-pi-vars=\"1\">window.__hyperframesVars=$jsonVars;window.__hfVariables=$jsonVars;window.__hfDeclaredVariableSources=$jsonSources;</script>",
         )
     }
 }

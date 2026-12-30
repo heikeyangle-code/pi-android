@@ -32,7 +32,7 @@ import kotlin.math.roundToLong
  */
 internal object StudioSpanCache {
 
-    private const val SPAN_CACHE_SALT = "pi-studio-span-v2-bframe-atlas-sync"
+    private const val SPAN_CACHE_SALT = "pi-studio-span-v3-hf-v01082-full-parity"
     private const val MIN_SCENES = 2
     private const val MAX_SCENES = 8
     private const val MIN_SCENE_DURATION_MS = 2_000L
@@ -104,6 +104,7 @@ internal object StudioSpanCache {
     internal fun planCacheableScenes(ir: StudioTimelineIr.TimelineIr): SceneCachePlan? {
         val html = ir.assembledHtml
         if (!ir.hasHtmlGraphics || html.isNullOrBlank()) return null
+        if (ir.motionBlur?.enabled == true) return null
         if (ir.durationMs < MIN_TOTAL_DURATION_MS) return null
         if (ir.targetSizeMb != null || ir.resumeFromPath != null) return null
         if (ir.container != "mp4") return null
@@ -265,10 +266,10 @@ internal object StudioSpanCache {
     ): String {
         val md = MessageDigest.getInstance("SHA-256")
         fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
-        feed("$SPAN_CACHE_SALT|A|${ir.durationMs}|${ir.audioMime}|$audioBitrateBps|")
+        feed("$SPAN_CACHE_SALT|A|${ir.durationMs}|${ir.audioMime}|$audioBitrateBps|${ir.masterAudioFxChainJson}|")
         for (c in ir.videoClips) {
             if (!c.hasAudio || c.isImage) continue
-            feed("CVA:${c.id}:${c.src}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.loop}|")
+            feed("CVA:${c.id}:${c.src}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.loop}:${c.audioFxChainJson}:${c.audioFxAutomationJson}|")
             for (sp in c.speedSegments) feed("SP:${sp.fingerprint()}|")
             for (ae in c.audioEffects) feed("CAE:${ae.fingerprint()}|")
             for (vp in c.volumeAutomation) feed("CVP:${vp.fingerprint()}|")
@@ -276,7 +277,8 @@ internal object StudioSpanCache {
             feedUriStamp(context, md, "CAF", uri)
         }
         for (a in ir.audioTracks) {
-            feed("AT:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}|")
+            feed("AT:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.speed}:${a.maintainPitch}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}:${a.audioFxChainJson}:${a.audioFxAutomationJson}|")
+            for (sp in a.speedSegments) feed("ASP:${sp.fingerprint()}|")
             for (ae in a.audioEffects) feed("AAE:${ae.fingerprint()}|")
             for (vp in a.volumeAutomation) feed("AVP:${vp.fingerprint()}|")
             val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, a.src) }.getOrNull()

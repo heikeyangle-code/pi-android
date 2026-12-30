@@ -263,6 +263,187 @@ internal class StudioWebViewCompositorGl(
         }
     }
 
+    private var mbFboId: Int = 0
+    private var mbTexId: Int = 0
+    private var mbW: Int = 0
+    private var mbH: Int = 0
+    private var mbAccumProgram: GlProgram? = null
+    private var mbResolveProgram: GlProgram? = null
+    private val mbPrevFbo = IntArray(1)
+    private val mbPrevViewport = IntArray(4)
+
+    private fun ensureMotionBlurFbo(width: Int, height: Int): Boolean {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        if (mbFboId != 0 && mbTexId != 0 && mbAccumProgram != null && mbResolveProgram != null && mbW == w && mbH == h) {
+            return true
+        }
+        releaseMotionBlurFbo()
+        val texIds = IntArray(1)
+        val fboIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        GLES20.glGenFramebuffers(1, fboIds, 0)
+        if (texIds[0] == 0 || fboIds[0] == 0) {
+            if (texIds[0] != 0) GLES20.glDeleteTextures(1, texIds, 0)
+            if (fboIds[0] != 0) GLES20.glDeleteFramebuffers(1, fboIds, 0)
+            return false
+        }
+        val prevFbo = IntArray(1)
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        // Prefer RGBA16F when the GL context supports half-float render targets (zero 8-bit
+        // quantization drift even at 64 samples); fall back transparently to universal RGBA8.
+        var fboComplete = false
+        val halfFloatType = 0x140B // GL_HALF_FLOAT (GLES 3.0)
+        val rgba16fInternal = 0x881A // GL_RGBA16F (GLES 3.0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, rgba16fInternal, w, h, 0, GLES20.GL_RGBA, halfFloatType, null)
+        if (GLES20.glGetError() == GLES20.GL_NO_ERROR) {
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texIds[0], 0)
+            fboComplete = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+        }
+        if (!fboComplete) {
+            while (GLES20.glGetError() != GLES20.GL_NO_ERROR) { /* drain error before fallback */ }
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texIds[0], 0)
+            fboComplete = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        if (!fboComplete) {
+            GLES20.glDeleteTextures(1, texIds, 0)
+            GLES20.glDeleteFramebuffers(1, fboIds, 0)
+            return false
+        }
+        val accum = runCatching {
+            GlProgram(StudioGlShaders.VERTEX_SHADER, StudioGlShaders.OES_MOTION_BLUR_ACCUM_FRAG_SHADER).apply {
+                setBufferAttribute(
+                    "aFramePosition",
+                    GlUtil.getNormalizedCoordinateBounds(),
+                    GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                )
+            }
+        }.getOrNull()
+        val resolve = runCatching {
+            GlProgram(StudioGlShaders.VERTEX_SHADER, StudioGlShaders.MOTION_BLUR_RESOLVE_FRAG_SHADER).apply {
+                setBufferAttribute(
+                    "aFramePosition",
+                    GlUtil.getNormalizedCoordinateBounds(),
+                    GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                )
+            }
+        }.getOrNull()
+        if (accum == null || resolve == null) {
+            runCatching { accum?.delete() }
+            runCatching { resolve?.delete() }
+            GLES20.glDeleteTextures(1, texIds, 0)
+            GLES20.glDeleteFramebuffers(1, fboIds, 0)
+            return false
+        }
+        mbFboId = fboIds[0]
+        mbTexId = texIds[0]
+        mbW = w
+        mbH = h
+        mbAccumProgram = accum
+        mbResolveProgram = resolve
+        return true
+    }
+
+    fun releaseMotionBlurFbo() {
+        runCatching { mbAccumProgram?.delete() }
+        runCatching { mbResolveProgram?.delete() }
+        mbAccumProgram = null
+        mbResolveProgram = null
+        if (mbFboId != 0) {
+            runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(mbFboId), 0) }
+            mbFboId = 0
+        }
+        if (mbTexId != 0) {
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(mbTexId), 0) }
+            mbTexId = 0
+        }
+        mbW = 0
+        mbH = 0
+    }
+
+    /**
+     * Folds sub-frame sample [sampleIndex] (0-based) into the running arithmetic mean FBO
+     * using exact GPU `GL_CONSTANT_ALPHA` weighting `1 / (sampleIndex + 1)`:
+     *   - k=0 -> weight 1.0 (overwrites FBO directly, blend off)
+     *   - k>0 -> `FBO = (1/(k+1)) * S_k + (k/(k+1)) * FBO`
+     */
+    fun accumulateMotionBlurSample(
+        stMatrix: FloatArray,
+        tileBounds: FloatArray,
+        sampleIndex: Int,
+        linearSpace: Boolean,
+        width: Int,
+        height: Int,
+    ): Boolean {
+        if (!ensureMotionBlurFbo(width, height)) return false
+        val prog = mbAccumProgram ?: return false
+        val prevBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, mbPrevFbo, 0)
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, mbPrevViewport, 0)
+        return try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mbFboId)
+            GLES20.glViewport(0, 0, mbW, mbH)
+            if (sampleIndex <= 0) {
+                GLES20.glDisable(GLES20.GL_BLEND)
+            } else {
+                val weight = 1f / (sampleIndex + 1).toFloat()
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendColor(0f, 0f, 0f, weight)
+                GLES20.glBlendFunc(GLES20.GL_CONSTANT_ALPHA, GLES20.GL_ONE_MINUS_CONSTANT_ALPHA)
+            }
+            prog.use()
+            prog.setSamplerTexIdUniform("uOverlaySampler", oesTexId, 0)
+            prog.setFloatsUniform("uOverlayMatrix", stMatrix)
+            prog.setFloatsUniform("uTileBounds", tileBounds)
+            prog.setFloatUniform("uLinearSpace", if (linearSpace) 1f else 0f)
+            prog.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mbPrevFbo[0])
+            GLES20.glViewport(mbPrevViewport[0], mbPrevViewport[1], mbPrevViewport[2], mbPrevViewport[3])
+            if (prevBlend) GLES20.glEnable(GLES20.GL_BLEND) else GLES20.glDisable(GLES20.GL_BLEND)
+        }
+    }
+
+    /**
+     * Resolves the accumulated motion-blur FBO texture into the currently bound Media3 output FBO.
+     */
+    fun drawMotionBlurResolvedFrame(
+        inputTexId: Int,
+        alpha: Float,
+        linearSpace: Boolean,
+    ) {
+        val prog = mbResolveProgram
+        if (prog == null || mbTexId == 0) {
+            throw VideoFrameProcessingException("Motion blur FBO not initialized")
+        }
+        try {
+            val skipBase = !transparentBackground && alpha >= 0.999f
+            prog.use()
+            prog.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            prog.setSamplerTexIdUniform("uAccumSampler", mbTexId, 1)
+            prog.setFloatUniform("uOverlayAlpha", alpha)
+            prog.setFloatUniform("uSkipBaseSample", if (skipBase) 1f else 0f)
+            prog.setFloatUniform("uLinearSpace", if (linearSpace) 1f else 0f)
+            prog.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } catch (err: Exception) {
+            throw VideoFrameProcessingException("WebViewOesCompositeEffect motion blur resolve failed: ${err.message}", err)
+        }
+    }
+
     fun drawCompositeFrame(
         inputTexId: Int,
         useBitmapAlphaOverlay: Boolean,
@@ -294,6 +475,7 @@ internal class StudioWebViewCompositorGl(
 
     fun release() {
         releaseStampVerifier()
+        releaseMotionBlurFbo()
         runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
         runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlay2dTexId), 0) }
         runCatching { passthroughProgram.delete() }

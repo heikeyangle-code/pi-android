@@ -471,6 +471,51 @@ test("upstream HyperFrames sync bundles 461 registry items, 13 shader transition
 	const catOut = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "catalog", "--query", "mascot-rig"], { env })).stdout);
 	assert.ok(catOut.total >= 461);
 	assert.ok(catOut.items.some((x) => x.name === "mascot-rig"));
+
+	// 5. All 5 newly bundled v0.10.82 upstream runtime modules exist and are non-empty
+	assert.equal(lock.releaseTag, "v0.10.82");
+	for (const rtFile of ["hf-pretext.js", "hf-vfx.js", "hf-color-grading.js", "hf-audio-fx.js", "hf-lint.mjs.br"]) {
+		const buf = await readFile(join(mediaRoot, "runtime", rtFile));
+		assert.ok(buf.length > 10_000, `runtime bundle ${rtFile} must be non-empty (${buf.length} bytes)`);
+	}
 });
+
+test("pimedia lint and check --offline run bundled official @hyperframes/lint and parseHtmlTimeline resolves relative data-start", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pimedia-lint-"));
+	const env = { ...process.env, PIMEDIA_SKILLS_DIR: SKILLS_DIR };
+	try {
+		const htmlPath = join(dir, "index.html");
+		await writeFile(
+			htmlPath,
+			`<!doctype html>
+<html><body>
+  <div data-composition-id="demo" data-width="1080" data-height="1920" data-fps="30" data-duration="8">
+    <div id="intro" data-start="0" data-duration="2.5">Intro</div>
+    <div id="body" data-start="intro + 0.5" data-duration="3">Body</div>
+    <video src="clip.mp4" autoplay></video>
+  </div>
+</body></html>`,
+			"utf8",
+		);
+
+		const lintOut = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "lint", htmlPath], { env })).stdout);
+		assert.equal(lintOut.source, "bundled-upstream-hyperframes-lint");
+		assert.ok(Array.isArray(lintOut.findings) && lintOut.findings.length > 0, "Expected official lint findings");
+		assert.equal(lintOut.ok, false, "Expected autoplay / missing timeline errors to flag ok=false");
+
+		const checkOfflineOut = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "check", htmlPath, "--offline"], { env })).stdout,
+		);
+		assert.equal(checkOfflineOut.offline, true);
+		assert.equal(checkOfflineOut.upstreamLint.source, "bundled-upstream-hyperframes-lint");
+		const bodyClip = checkOfflineOut.timeline.clips.find((c) => c.id === "body");
+		assert.ok(bodyClip, "Expected body clip in parsed timeline");
+		assert.equal(bodyClip.absStart, 3, "Expected relative start 'intro + 0.5' to resolve to 3s");
+		assert.equal(bodyClip.absEnd, 6);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
 
 

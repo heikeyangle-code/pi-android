@@ -53,6 +53,17 @@ object StudioTimelineIr {
             .put("h", h.toDouble())
     }
 
+    data class MotionBlurConfig(
+        val enabled: Boolean = false,
+        val shutterDeg: Float = 240f,
+        val phaseDeg: Float = -120f,
+        val samples: Int = 8,
+        val blend: String = "srgb",
+        val tier: String = "auto",
+    ) {
+        fun fingerprint(): String = "MB:$enabled:$shutterDeg:$phaseDeg:$samples:$blend:$tier"
+    }
+
     data class VideoClipIr(
         val id: String,
         val src: String,
@@ -77,6 +88,8 @@ object StudioTimelineIr {
         val videoEffects: List<StudioMedia3Effects.VideoEffectSpec> = emptyList(),
         val audioEffects: List<StudioMedia3Effects.AudioEffectSpec> = emptyList(),
         val volumeAutomation: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList(),
+        val audioFxChainJson: String? = null,
+        val audioFxAutomationJson: String? = null,
     )
 
     data class AudioTrackIr(
@@ -86,6 +99,9 @@ object StudioTimelineIr {
         val inMs: Long = 0L,
         val outMs: Long? = null,
         val durationMs: Long? = null,
+        val speed: Float = 1f,
+        val speedSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList(),
+        val maintainPitch: Boolean = true,
         val volume: Float = 1f,
         val fadeInMs: Long = 0L,
         val fadeOutMs: Long = 0L,
@@ -95,6 +111,8 @@ object StudioTimelineIr {
         val duckWindowsMs: List<LongRange> = emptyList(),
         val audioEffects: List<StudioMedia3Effects.AudioEffectSpec> = emptyList(),
         val volumeAutomation: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList(),
+        val audioFxChainJson: String? = null,
+        val audioFxAutomationJson: String? = null,
     )
 
     data class SceneSlotIr(
@@ -155,22 +173,25 @@ object StudioTimelineIr {
         val sourceKind: String = "timeline",
         val hasExplicitSize: Boolean = false,
         val usesOverrideClips: Boolean = false,
+        val motionBlur: MotionBlurConfig? = null,
+        val masterAudioFxChainJson: String? = null,
     ) {
         fun hasBlockingErrors(): Boolean = issues.any { it.severity == "error" }
 
         fun contentFingerprint(): String {
             val md = MessageDigest.getInstance("SHA-256")
             fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
-            feed("$compositionId|$width|$height|$authoredWidth|$authoredHeight|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$hdrMode|$iFrameIntervalSec|$maxBFrames|$portraitEncoding|$retainUltraHdr|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|$usesOverrideClips|")
+            feed("$compositionId|$width|$height|$authoredWidth|$authoredHeight|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$hdrMode|$iFrameIntervalSec|$maxBFrames|$portraitEncoding|$retainUltraHdr|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|$usesOverrideClips|${motionBlur?.fingerprint()}|$masterAudioFxChainJson|")
             for (c in videoClips) {
-                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.flattenSlowMotion}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}:${c.loop}|")
+                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.flattenSlowMotion}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}:${c.loop}:${c.audioFxChainJson}:${c.audioFxAutomationJson}|")
                 for (sp in c.speedSegments) feed("${sp.fingerprint()}|")
                 for (ve in c.videoEffects) feed("${ve.fingerprint()}|")
                 for (ae in c.audioEffects) feed("${ae.fingerprint()}|")
                 for (vp in c.volumeAutomation) feed("VA:${vp.fingerprint()}|")
             }
             for (a in audioTracks) {
-                feed("A:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}|")
+                feed("A:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.speed}:${a.maintainPitch}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}:${a.audioFxChainJson}:${a.audioFxAutomationJson}|")
+                for (sp in a.speedSegments) feed("${sp.fingerprint()}|")
                 for (ae in a.audioEffects) feed("${ae.fingerprint()}|")
                 for (vp in a.volumeAutomation) feed("VA:${vp.fingerprint()}|")
             }
@@ -522,14 +543,20 @@ object StudioTimelineIr {
                 obj.has("gain") && !obj.isNull("gain") -> obj.optDouble("gain", 1.0)
                 else -> obj.optDouble("volume", 1.0)
             }.takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 4f) ?: 1f
+            val speed = (obj.optDouble("speed", Double.NaN).takeIf { it.isFinite() }
+                ?: obj.optDouble("playbackRate", 1.0).takeIf { it.isFinite() }
+                ?: 1.0).toFloat().coerceIn(0.25f, 8f)
+            val maintainPitch = obj.optBoolean("maintainPitch", true)
             val duckWindows = StudioTimelineParsingHelpers.parseDuckWindows(obj.optJSONArray("duckWindows"), "audioTracks[$i]", issues)
             val trackAudioEffects = StudioMedia3Effects.parseAudioEffects(obj.optJSONArray("audioEffects"), "audioTracks[$i].audioEffects", issues)
             val trackAuto = StudioTimelineParsingHelpers.parseAutomationFromJsonObject(
                 containerObj = obj,
                 scope = "audioTracks[$i]",
-                allowRate = false,
+                allowRate = true,
                 issues = issues,
             )
+            val parsedSpeedSegments = StudioMedia3Effects.parseSpeedSegments(obj.optJSONArray("speedSegments"), "audioTracks[$i].speedSegments", issues)
+            val speedSegments = if (parsedSpeedSegments.isNotEmpty()) parsedSpeedSegments else trackAuto.rateSegments
             out.add(
                 AudioTrackIr(
                     id = StudioTimelineParsingHelpers.optNonNullString(obj, "id") ?: "audio_$i",
@@ -538,6 +565,9 @@ object StudioTimelineIr {
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
+                    speed = speed,
+                    speedSegments = speedSegments,
+                    maintainPitch = maintainPitch,
                     volume = vol,
                     fadeInMs = obj.optLong("fadeInMs", 0L).coerceAtLeast(0L),
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),

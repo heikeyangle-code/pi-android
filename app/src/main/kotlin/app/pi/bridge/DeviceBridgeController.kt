@@ -32,6 +32,8 @@ object DeviceBridgeController {
         "hyperframes-registry",
         "media-audio-sfx",
         "reverse-any-video",
+        "slideshow",
+        "remotion-to-hyperframes",
     )
 
     @Volatile

@@ -51,6 +51,9 @@ internal object StudioClockSeekJs {
           }
         } catch(e){}
       }
+      __piEnsureWiggleEase();
+      __piEnsureThreeAdapter();
+      __piEnsureColorGradingAndVfx();
       try {
         if (window.gsap && window.gsap.globalTimeline) {
           window.gsap.globalTimeline.pause();
@@ -75,16 +78,18 @@ internal object StudioClockSeekJs {
             } else {
               __piZeroAnimsCache = false;
             }
+            var topRoot = __piCompRootCache || document.querySelector('[data-composition-id]');
             for (var i = 0; i < anims.length; i++) {
               try {
                 var a = anims[i];
                 var localMs = ms;
                 var tgt = a.effect && a.effect.target;
                 if (tgt && tgt.closest) {
-                  var clipEl = tgt.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration], [data-start][data-end]');
-                  if (clipEl && !clipEl.hasAttribute('data-composition-id')) {
-                    var cs = parseSec(clipEl.getAttribute('data-start'));
-                    if (cs !== null && cs > 0) localMs = Math.max(0, ms - cs * 1000.0);
+                  var clipEl = tgt.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-composition-id][data-start], [data-start][data-duration], [data-start][data-end]');
+                  if (clipEl && clipEl !== topRoot) {
+                    var cs = __piResolveElementStartSec(clipEl);
+                    var pb = __piResolvePlaybackStartSec(clipEl);
+                    if (cs > 0 || pb > 0) localMs = Math.max(0, ms - cs * 1000.0 + pb * 1000.0);
                   }
                 }
                 a.pause();
@@ -95,6 +100,26 @@ internal object StudioClockSeekJs {
         } catch(e){}
       }
       syncDocAnimations();
+      // Deterministic SVG SMIL seeking (`<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`)
+      try {
+        var smilSvgs = document.querySelectorAll('svg');
+        var smilRoot = __piCompRootCache || document.querySelector('[data-composition-id]');
+        for (var si = 0; si < smilSvgs.length; si++) {
+          var svg = smilSvgs[si];
+          if (!svg || typeof svg.setCurrentTime !== 'function') continue;
+          if (!svg.querySelector('animate,animateTransform,animateMotion,set')) continue;
+          var smilLocalSec = sec;
+          if (svg.closest) {
+            var smilClip = svg.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-composition-id][data-start]');
+            if (smilClip && smilClip !== smilRoot) {
+              smilLocalSec = Math.max(0, sec - __piResolveElementStartSec(smilClip) + __piResolvePlaybackStartSec(smilClip));
+            }
+          }
+          try { if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations(); } catch(_){}
+          try { svg.setCurrentTime(smilLocalSec); } catch(_){}
+        }
+      } catch(e){}
+      // Upstream 1:1 Lottie / dotLottie seeking (mirrors runtime/adapters/lottie.ts)
       try {
         var lotties = [];
         if (Array.isArray(window.__hfLottie)) lotties = lotties.concat(window.__hfLottie);
@@ -106,17 +131,53 @@ internal object StudioClockSeekJs {
             }
           }
         }
+        var wrapFrame = function(frame, total){
+          var wrapped = frame % total;
+          return (total - wrapped) < 1e-6 ? 0 : wrapped;
+        };
         for (var li = 0; li < lotties.length; li++) {
           var lp = lotties[li];
           if (!lp) continue;
+          var lEl = lp.wrapper || lp.canvas || null;
+          var lComp = (lEl && typeof lEl.closest === 'function') ? lEl.closest('[data-composition-id]') : null;
+          var lStart = lComp ? __piResolveCompositionAbsStartSec(lComp) : 0;
+          var lPb = lComp ? __piResolvePlaybackStartSec(lComp) : 0;
+          var lTime = Math.max(0, sec - lStart + lPb);
+          var loops = lp.loop === true;
           if (typeof lp.goToAndStop === 'function') {
-            lp.goToAndStop(ms, false);
+            var totalF = Number(lp.totalFrames || 0);
+            var fpsL = Number(lp.frameRate || 0);
+            if (totalF > 0 && fpsL > 0) {
+              var frame = lTime * fpsL;
+              if (loops) {
+                lp.goToAndStop(wrapFrame(frame, totalF), true);
+              } else if (frame >= totalF) {
+                lp.goToAndStop(totalF - 1, true);
+              } else {
+                lp.goToAndStop(lTime * 1000, false);
+              }
+            } else {
+              lp.goToAndStop(lTime * 1000, false);
+            }
           } else if (typeof lp.setFrame === 'function') {
             var total = Number(lp.totalFrames || 0);
             var dur = Number(lp.duration || 0);
             if (total > 0 && dur > 0) {
-              var frac = lp.loop ? ((sec % dur) / dur) : Math.min(1, Math.max(0, sec / dur));
-              lp.setFrame(frac * (total - 1));
+              var df = (lTime * total) / dur;
+              lp.setFrame(Math.min(loops ? wrapFrame(df, total) : df, total - 1));
+            }
+          } else if (typeof lp.setCurrentRawFrameValue === 'function') {
+            var tot2 = Number(lp.totalFrames || 0);
+            var fps2 = Number(lp.frameRate || 30);
+            if (tot2 > 0) {
+              var f2 = loops ? wrapFrame(lTime * fps2, tot2) : (lTime * fps2);
+              lp.setCurrentRawFrameValue(Math.min(f2, tot2 - 1));
+            }
+          } else if (typeof lp.seek === 'function') {
+            var dur1 = Number(lp.duration || 0);
+            if (isFinite(dur1) && dur1 > 0) {
+              var pct = Math.min(100, ((loops ? (lTime % dur1) : lTime) / dur1) * 100);
+              lp.seek(pct);
             }
           }
         }
@@ -141,14 +202,34 @@ internal object StudioClockSeekJs {
           if (pfs && typeof pfs.then === 'function') pendingPromises.push(pfs);
         }
       } catch(e){}
+      // Seek registered `window.__timelines[k]` with per-scene local time (offset by sub-comp start + playback-start)
       try {
         if (window.__timelines && typeof window.__timelines === 'object') {
+          var tlRoot = __piCompRootCache || document.querySelector('[data-composition-id]');
+          var rootPb = tlRoot ? __piResolvePlaybackStartSec(tlRoot) : 0;
           var keys = Object.keys(window.__timelines);
           for (var k = 0; k < keys.length; k++) {
-            var tl = window.__timelines[keys[k]];
-            if (tl && typeof tl.pause === 'function' && typeof tl.time === 'function') {
-              tl.pause(); tl.time(sec, false);
-            }
+            var key = keys[k];
+            var tl = window.__timelines[key];
+            if (!tl || typeof tl.pause !== 'function' || typeof tl.time !== 'function') continue;
+            var tlLocalSec = Math.max(0, sec + rootPb);
+            try {
+              var safeKey = String(key).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+              var compEl = document.querySelector('[data-composition-id="' + safeKey + '"]') || document.getElementById(key);
+              if (compEl && compEl !== tlRoot) {
+                var compStart = compEl.hasAttribute('data-composition-id')
+                  ? __piResolveCompositionAbsStartSec(compEl)
+                  : __piResolveElementStartSec(compEl);
+                var compPb = __piResolvePlaybackStartSec(compEl);
+                var rawLocal = sec - compStart + compPb;
+                var slotDur = parseSec(compEl.getAttribute('data-duration'));
+                tlLocalSec = slotDur !== null && slotDur > 0
+                  ? Math.min(slotDur, Math.max(0, rawLocal))
+                  : Math.max(0, rawLocal);
+              }
+            } catch(_){}
+            tl.pause();
+            tl.time(tlLocalSec, false);
           }
         }
       } catch(e){}
@@ -187,6 +268,22 @@ internal object StudioClockSeekJs {
         }
         if (__piAnimStructRev !== __piPreUserAnimRev) {
           syncDocAnimations();
+        }
+      } catch(e){}
+      // Paint upstream WebGL Color Grading & VFX chains AFTER video frames + timelines + user hooks
+      try {
+        if (window.__piColorGradingRuntime) {
+          if (typeof window.__piColorGradingRuntime.holdSeekUntilDrawn === 'function') window.__piColorGradingRuntime.holdSeekUntilDrawn();
+          if (typeof window.__piColorGradingRuntime.redraw === 'function') window.__piColorGradingRuntime.redraw();
+          if (typeof window.__piColorGradingRuntime.flushDeferredVideos === 'function') window.__piColorGradingRuntime.flushDeferredVideos();
+        }
+      } catch(e){}
+      try {
+        if (window.__piHfVfx && typeof window.__piHfVfx.paintVfx === 'function') {
+          window.__piHfVfx.paintVfx(sec, { engineMode: true });
+          if (typeof window.__piHfVfx.waitForPendingSeekCompletions === 'function') {
+            pendingPromises.push(__piBounded(window.__piHfVfx.waitForPendingSeekCompletions({ timeoutMs: 4000 }), 4500));
+          }
         }
       } catch(e){}
       try {
@@ -269,6 +366,9 @@ internal object StudioClockSeekJs {
   }
   document.addEventListener('DOMContentLoaded', function(){
     silenceDomMedia();
+    __piEnsureWiggleEase();
+    __piEnsureThreeAdapter();
+    __piEnsureColorGradingAndVfx();
     syncTimedClips(window.__piStudioTimeMs / 1000.0);
     try {
       if (typeof MutationObserver === 'function' && document.documentElement) {

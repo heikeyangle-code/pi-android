@@ -4,11 +4,12 @@
  * 100% offline 456-item HyperFrames registry (catalog-index.json + registry-bundle.json.br),
  * 3 official CSS themes, and 19 bundled offline SFX MP3s.
  */
+import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
 
 export const BOOLEAN_FLAGS = new Set([
@@ -32,6 +33,7 @@ export const BOOLEAN_FLAGS = new Set([
 	"summary",
 	"full",
 	"remote",
+	"offline",
 	"json",
 	"landscape",
 	"no-cache",
@@ -381,6 +383,44 @@ function requireSource(pos, usage) {
 	return resolveMaybeLocal(pos[0]);
 }
 
+let _cachedUpstreamLintMod = null;
+
+/**
+ * Loads the bundled official `@hyperframes/lint` runtime (`runtime/hf-lint.mjs.br`)
+ * completely offline by lazily decompressing it once into a content-hashed temp module.
+ */
+export async function runUpstreamLint(html, options = {}) {
+	if (!_cachedUpstreamLintMod) {
+		const scriptDir = dirname(fileURLToPath(import.meta.url));
+		const brPath = join(scriptDir, "runtime", "hf-lint.mjs.br");
+		if (!existsSync(brPath)) {
+			return null;
+		}
+		const compressed = await readFile(brPath);
+		const hash = createHash("sha256").update(compressed).digest("hex").slice(0, 16);
+		const cachePath = join(tmpdir(), `pimedia-hf-lint-${hash}.mjs`);
+		if (!existsSync(cachePath)) {
+			const decompressed = brotliDecompressSync(compressed);
+			await writeFile(cachePath, decompressed);
+		}
+		_cachedUpstreamLintMod = await import(pathToFileURL(cachePath).href);
+	}
+	const { lintHyperframeHtml, shouldBlockRender } = _cachedUpstreamLintMod;
+	const res = await lintHyperframeHtml(String(html || ""), {
+		filePath: options.filePath || "index.html",
+	});
+	return {
+		source: "bundled-upstream-hyperframes-lint",
+		ok: Boolean(res?.ok),
+		shouldBlockRender: typeof shouldBlockRender === "function" ? Boolean(shouldBlockRender(res)) : !res?.ok,
+		errorCount: Number(res?.errorCount || 0),
+		warningCount: Number(res?.warningCount || 0),
+		infoCount: Number(res?.infoCount || 0),
+		findings: Array.isArray(res?.findings) ? res.findings : [],
+		timings: res?.timings || undefined,
+	};
+}
+
 export function parseHtmlTimeline(html) {
 	const rootMatch = html.match(/<[^>]*data-composition-id=["']([^"']+)["'][^>]*>/i);
 	const attr = (tag, name) => {
@@ -402,26 +442,68 @@ export function parseHtmlTimeline(html) {
 		return Number.isFinite(v) ? v : fallback;
 	};
 	const rootTag = rootMatch ? rootMatch[0] : "";
-	const clips = [];
-	const clipRe = /<([a-zA-Z0-9-]+)\b([^>]*\b(?:data-start|data-scene-id|data-clip-id|class=["'][^"']*\bclip\b)[^>]*)>/gi;
+	const rawClips = [];
+	const clipRe = /<([a-zA-Z0-9-]+)\b([^>]*\b(?:data-start|data-scene-id|data-clip-id|data-composition-src|class=["'][^"']*\bclip\b)[^>]*)>/gi;
 	let cm;
 	while ((cm = clipRe.exec(html)) !== null) {
 		const full = cm[0];
-		if (/data-composition-id=/i.test(full)) continue;
+		if (full === rootTag) continue;
+		const compSrc = attr(full, "data-composition-src");
 		const startRaw = attr(full, "data-start") !== null ? attr(full, "data-start") : "0";
 		const durRaw = attr(full, "data-duration");
-		const absStart = parseSec(startRaw, 0);
-		const durSec = durRaw !== null ? parseSec(durRaw, null) : null;
-		clips.push({
+		const id = attr(full, "id") || attr(full, "data-composition-id") || attr(full, "data-scene-id") || attr(full, "data-clip-id");
+		rawClips.push({
 			tag: cm[1].toLowerCase(),
-			id: attr(full, "id") || attr(full, "data-scene-id") || attr(full, "data-clip-id"),
-			src: attr(full, "src"),
+			id,
+			src: attr(full, "src") || compSrc,
+			compositionSrc: compSrc || undefined,
 			start: startRaw,
 			duration: durRaw,
-			absStart,
-			absEnd: durSec !== null ? Number((absStart + durSec).toFixed(3)) : null,
+			durSec: durRaw !== null ? parseSec(durRaw, null) : null,
 		});
 	}
+	// Resolve relative data-start expressions (`"intro"`, `"intro + 0.5"`, `"intro - 0.3"`)
+	const byId = new Map();
+	for (const c of rawClips) {
+		if (c.id) byId.set(c.id, c);
+	}
+	const resolvedStart = new Map();
+	const visiting = new Set();
+	const resolveStart = (clip) => {
+		if (resolvedStart.has(clip)) return resolvedStart.get(clip);
+		if (visiting.has(clip)) return 0;
+		visiting.add(clip);
+		const raw = String(clip.start || "0").trim();
+		let val = parseSec(raw, null);
+		if (val === null) {
+			const offM = /^([A-Za-z0-9_.:-]+)\s*([+-])\s*(\d+(?:\.\d+)?)\s*(ms|s)?$/i.exec(raw);
+			const refId = offM ? offM[1] : /^[A-Za-z0-9_.:-]+$/.test(raw) ? raw : null;
+			const offset = offM ? (offM[2] === "-" ? -1 : 1) * (Number(offM[3]) / (offM[4]?.toLowerCase() === "ms" ? 1000 : 1)) : 0;
+			const target = refId ? byId.get(refId) : null;
+			if (target) {
+				const ts = resolveStart(target);
+				val = Math.max(0, ts + (target.durSec || 0) + offset);
+			} else {
+				val = 0;
+			}
+		}
+		visiting.delete(clip);
+		resolvedStart.set(clip, val);
+		return val;
+	};
+	const clips = rawClips.map((c) => {
+		const absStart = Number(resolveStart(c).toFixed(3));
+		return {
+			tag: c.tag,
+			id: c.id,
+			src: c.src,
+			...(c.compositionSrc ? { compositionSrc: c.compositionSrc } : {}),
+			start: c.start,
+			duration: c.duration,
+			absStart,
+			absEnd: c.durSec !== null ? Number((absStart + c.durSec).toFixed(3)) : null,
+		};
+	});
 	return {
 		compositionId: attr(rootTag, "data-composition-id") || "root",
 		width: Number(attr(rootTag, "data-width") || 1080),
@@ -666,7 +748,8 @@ const HELP_MAP = {
 	].join("\n"),
 	init: "pimedia init [dir] [--width 1080] [--height 1920] [--fps 30] [--duration 5s] [--theme bold|editorial|neutral] [--title '...']",
 	docs: "pimedia docs [list | format | runtimes | motion | look | film | captions | sound | storyboard | review | sfx | bgm | mixing | discovery | wiring-blocks | wiring-components]",
-	check: "pimedia check <project|html|spec.json> [--width W] [--height H] [--fps 30] [--duration 5s]",
+	check: "pimedia check <project|html|spec.json> [--width W] [--height H] [--fps 30] [--duration 5s] [--offline]",
+	lint: "pimedia lint <projectDir|index.html>   Run official bundled @hyperframes/lint checks 100% offline",
 	still: "pimedia still <project|html|spec.json> [--at 1.5s|0.5s,1.5s,3s] [--out frame.png|outDir] [--format png|jpg|webp] [--quality 92]",
 	snapshot: "pimedia snapshot <project|html|spec.json> [--at 1.5s|0.5s,1.5s,3s] [--out frame.png|outDir]",
 	preview: "pimedia preview <project|html|spec.json> [--out preview.mp4] [--duration 5s]",
@@ -739,7 +822,7 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		rest = rawArgs.slice(1);
 		group = "studio";
 		sub = "still";
-	} else if (group === "init" || group === "docs") {
+	} else if (group === "init" || group === "docs" || group === "lint") {
 		rest = rawArgs.slice(1);
 		sub = undefined;
 	}
@@ -1282,6 +1365,17 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		}
 	}
 
+	if (group === "lint") {
+		const rawTarget = pos[0] || "index.html";
+		const target = resolve(rawTarget);
+		const htmlPath = existsSync(target) && statSync(target).isDirectory() ? join(target, "index.html") : /\.html?$/i.test(target) ? target : join(target, "index.html");
+		const html = await readFile(htmlPath, "utf8");
+		const lintResult = await runUpstreamLint(html, { filePath: htmlPath });
+		if (!lintResult) throw new Error("Bundled runtime/hf-lint.mjs.br not found.");
+		console.log(JSON.stringify({ filePath: htmlPath, ...lintResult }, null, 2));
+		return;
+	}
+
 	if (group === "studio" || group === "render") {
 		if (sub === "cache-clear" || sub === "cache_clear") {
 			console.log(JSON.stringify(await call("/app/studio/cache_clear", {}), null, 2));
@@ -1289,7 +1383,37 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		}
 		const body = await buildStudioBody(pos[0], flags);
 		if (sub === "check") {
-			console.log(JSON.stringify(await call("/app/studio/check", body), null, 2));
+			const htmlCandidate = body.htmlPath || (body.projectDir ? join(body.projectDir, "index.html") : null);
+			let upstreamLint = null;
+			if (htmlCandidate && existsSync(htmlCandidate)) {
+				try {
+					upstreamLint = await runUpstreamLint(await readFile(htmlCandidate, "utf8"), { filePath: htmlCandidate });
+				} catch {
+					upstreamLint = null;
+				}
+			}
+			if (flags.offline) {
+				const html = htmlCandidate && existsSync(htmlCandidate) ? await readFile(htmlCandidate, "utf8") : "";
+				console.log(
+					JSON.stringify(
+						{
+							ok: upstreamLint ? upstreamLint.ok : true,
+							offline: true,
+							filePath: htmlCandidate,
+							timeline: html ? parseHtmlTimeline(html) : null,
+							upstreamLint,
+						},
+						null,
+						2,
+					),
+				);
+				return;
+			}
+			const bridgeRes = await call("/app/studio/check", body);
+			if (upstreamLint && bridgeRes && typeof bridgeRes === "object") {
+				bridgeRes.upstreamLint = upstreamLint;
+			}
+			console.log(JSON.stringify(bridgeRes, null, 2));
 			return;
 		}
 		if (sub === "still" || sub === "pdf") {

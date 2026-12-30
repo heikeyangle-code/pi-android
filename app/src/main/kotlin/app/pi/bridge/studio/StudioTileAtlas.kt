@@ -60,7 +60,7 @@ internal object StudioTileAtlas {
     }
 
     private val WEBGL_HINT_REGEX = Regex(
-        """\b(?:webgl|webgl2|THREE|BABYLON|PIXI|shader-transitions)\b""",
+        """(?:\b(?:webgl|webgl2|THREE|BABYLON|PIXI|shader-transitions)\b|data-vfx-chain|data-color-grading|data-color-group|<hf-color-group|data-motion-blur\s*=\s*(?:"on"|'on'|"true"|'true'))""",
         RegexOption.IGNORE_CASE,
     )
 

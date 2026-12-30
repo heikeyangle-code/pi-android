@@ -30,23 +30,55 @@ internal object StudioHyperFramesCompiler {
         overrides: JSONObject? = null,
     ): StudioTimelineIr.TimelineIr {
         val doc: Document = Jsoup.parse(html)
+        doc.outputSettings().prettyPrint(false)
         val issues = ArrayList<StudioTimelineIr.LintIssue>()
-        val vars = StudioTimelineParsingHelpers.parseVariables(overrides?.optJSONObject("variables") ?: overrides?.optJSONObject("vars"))
+        val overrideVars = StudioTimelineParsingHelpers.parseVariables(overrides?.optJSONObject("variables") ?: overrides?.optJSONObject("vars"))
 
         // Inline relative <script src> and <link rel="stylesheet"> if baseDir exists
         if (baseDir != null) {
             StudioTimelineParsingHelpers.inlineLocalAssets(doc, baseDir)
         }
+
+        // Merge root declared `data-composition-variables` defaults with runtime overrides
+        val htmlElEarly = doc.selectFirst("html")
+        val topCompEarly = doc.selectFirst("[data-composition-id]")
+        val declaredDefaults = LinkedHashMap<String, String>()
+        declaredDefaults.putAll(StudioSubCompositionAssembler.parseDeclaredVariableDefaults(htmlElEarly))
+        declaredDefaults.putAll(StudioSubCompositionAssembler.parseDeclaredVariableDefaults(topCompEarly))
+        val vars = LinkedHashMap<String, String>(declaredDefaults)
+        vars.putAll(overrideVars)
+        val declaredSources = LinkedHashMap<String, String>()
+        for (k in declaredDefaults.keys) declaredSources[k] = if (k in overrideVars) "override" else "default"
+        for (k in overrideVars.keys) if (k !in declaredSources) declaredSources[k] = "override"
+
+        // Recursively assemble external `<div data-composition-src="...">` sub-compositions BEFORE
+        // static-check, timing resolution, and media extraction so nested scenes/media are first-class.
+        StudioSubCompositionAssembler.assembleSubCompositions(
+            doc = doc,
+            baseDir = baseDir,
+            rootVars = vars,
+            issues = issues,
+        )
+
+        // Resolve relative `data-start` expressions (`"intro"`, `"intro + 0.5"`, `"intro - 0.3"`)
+        // and stamp accumulated nested composition start/playback-start metadata.
+        StudioSubCompositionAssembler.resolveRelativeStartTimes(doc, issues)
+
         val authoredHtmlForStaticCheck = doc.outerHtml()
-        if (vars.isNotEmpty()) {
-            StudioTimelineParsingHelpers.applyVariablesToElement(doc.body(), vars)
-            StudioTimelineParsingHelpers.injectVariablesIntoHead(doc, vars)
+        if (vars.isNotEmpty() || declaredSources.isNotEmpty()) {
+            if (vars.isNotEmpty()) {
+                StudioTimelineParsingHelpers.applyVariablesToElement(doc.body(), vars)
+            }
+            StudioTimelineParsingHelpers.injectVariablesIntoHead(doc, vars, declaredSources)
         }
 
         val outObjEarly = overrides?.optJSONObject("output")
         val compRoot = doc.selectFirst("[data-composition-id]") ?: doc.body()
         val htmlEl = doc.selectFirst("html")
         val compId = compRoot?.attr("data-composition-id")?.ifBlank { "root" } ?: "root"
+        val motionBlur = StudioSubCompositionAssembler.parseMotionBlurConfig(compRoot, doc.body(), htmlEl)
+        val audioGroupsById = StudioSubCompositionAssembler.resolveAudioGroups(doc)
+        val masterAudioFxChainJson = StudioSubCompositionAssembler.readMasterAudioFxChain(doc)
         fun attrAcrossRoots(attrName: String): String? {
             val direct = compRoot?.attr(attrName)?.trim().orEmpty()
             if (direct.isNotEmpty()) return direct
@@ -127,18 +159,22 @@ internal object StudioHyperFramesCompiler {
                 ?: htmlEl?.attr("data-duration")?.takeIf { it.isNotBlank() },
         ) ?: 0L
 
-        // Scene / clip slots
+        // Scene / clip slots (including nested sub-compositions with data-start + data-duration)
         val sceneSlots = ArrayList<StudioTimelineIr.SceneSlotIr>()
         var sceneCursor = 0L
         for (el in doc.select("[data-scene-id],[data-clip-id],.clip[data-start],[data-start][data-duration],[data-start][data-end]")) {
             val tag = el.tagName().lowercase(Locale.US)
             if (el == compRoot || tag == "audio" || tag == "video" || tag == "source") continue
+            if (StudioSubCompositionAssembler.isElementOrAncestorHidden(el)) continue
             val sid = el.attr("data-scene-id")
                 .ifBlank { el.attr("data-clip-id") }
+                .ifBlank { el.attr("data-composition-id") }
                 .ifBlank { el.id() }
                 .ifBlank { "scene_${sceneSlots.size}" }
-            val startMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-start")) ?: sceneCursor
-            val explicitEndMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-end"))
+            val ancestorStartMs = StudioSubCompositionAssembler.computeAncestorCompositionStartMs(el)
+            val localStartMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-start"))
+            val startMs = if (localStartMs != null) ancestorStartMs + localStartMs else sceneCursor
+            val explicitEndMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-end"))?.let { ancestorStartMs + it }
             val durMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-duration"))
                 ?: explicitEndMs?.let { (it - startMs).coerceAtLeast(1L) }
                 ?: 3000L
@@ -175,6 +211,10 @@ internal object StudioHyperFramesCompiler {
         } else {
             val usedClipIds = HashSet<String>()
             for ((idx, el) in doc.select("video").withIndex()) {
+                if (StudioSubCompositionAssembler.isElementOrAncestorHidden(el)) {
+                    // Upstream RULES: data-hidden drops the element from visual & audio extraction
+                    continue
+                }
                 val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
                 if (src.isEmpty()) {
                     issues.add(StudioTimelineIr.LintIssue("warning", "empty-video-src", "第 ${idx + 1} 个 <video> 缺少 src 属性。"))
@@ -196,8 +236,10 @@ internal object StudioHyperFramesCompiler {
                     }
                     return null
                 }
+                val ancestorStartMs = StudioSubCompositionAssembler.computeAncestorCompositionStartMs(el)
+                val playbackStartMs = StudioSubCompositionAssembler.computePlaybackStartOffsetMs(el)
                 val rawStart = attrOrParent("data-start")
-                val startMs = StudioTimelineParsingHelpers.parseDurationMs(rawStart) ?: 0L
+                val startMs = ancestorStartMs + (StudioTimelineParsingHelpers.parseDurationMs(rawStart) ?: 0L)
                 val baseId = el.id().ifBlank { "video_$idx" }
                 val clipId = if (usedClipIds.add(baseId)) baseId else "${baseId}_$idx".also { usedClipIds.add(it) }
                 el.attr("data-pi-clip-id", clipId)
@@ -209,7 +251,8 @@ internal object StudioHyperFramesCompiler {
                 )
                 val rateSegments = parsedAuto.rateSegments
                 val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
-                val inMs = StudioTimelineParsingHelpers.parseDurationMs(attrOrParent("data-in", "in", "data-media-start", "data-trim-start", "data-source-start", "data-src-start")) ?: 0L
+                val baseInMs = StudioTimelineParsingHelpers.parseDurationMs(attrOrParent("data-in", "in", "data-media-start", "data-trim-start", "data-source-start", "data-src-start")) ?: 0L
+                val inMs = baseInMs + playbackStartMs
                 val rawOutMs = StudioTimelineParsingHelpers.parseDurationMs(attrOrParent("data-out", "out", "data-trim-end", "data-source-end", "data-src-end"))
                 val rawDurMs = StudioTimelineParsingHelpers.parseDurationMs(attrOrParent("data-duration"))
                 val outMs = rawOutMs ?: rawDurMs?.let {
@@ -226,7 +269,8 @@ internal object StudioHyperFramesCompiler {
                         segments = rateSegments,
                     )
                 }
-                val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
+                val bus = StudioSubCompositionAssembler.resolveMemberAudioBus(el, audioGroupsById, masterAudioFxChainJson)
+                val muted = bus.hidden || el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
                 val loop = el.hasAttr("loop") || el.attr("data-loop").equals("true", ignoreCase = true)
                 val rawVolAttr = el.attr("data-volume").trim()
                 if (rawVolAttr.isNotEmpty()) {
@@ -242,9 +286,9 @@ internal object StudioHyperFramesCompiler {
                         )
                     }
                 }
-                val vol = rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f
-                val fadeIn = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-in")) ?: 0L
-                val fadeOut = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-out")) ?: 0L
+                val vol = ((rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f) * bus.volumeMultiplier).coerceIn(0f, 3.98f)
+                val fadeIn = max(StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-in")) ?: 0L, bus.fadeInMs)
+                val fadeOut = max(StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-out")) ?: 0L, bus.fadeOutMs)
                 val inlineStyle = el.attr("style")
                 val parentStyle = el.parent()?.takeIf { it != compRoot && it.tagName() != "body" }?.attr("style").orEmpty()
                 val cssZRegex = Regex("""\bz-index\s*:\s*(-?\d+)""", RegexOption.IGNORE_CASE)
@@ -273,6 +317,8 @@ internal object StudioHyperFramesCompiler {
                         zIndex = zIdx,
                         loop = loop,
                         volumeAutomation = parsedAuto.volumePoints,
+                        audioFxChainJson = if (!muted) bus.fxChainJson else null,
+                        audioFxAutomationJson = if (!muted) bus.fxAutomationJson else null,
                     ),
                 )
                 if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
@@ -289,18 +335,52 @@ internal object StudioHyperFramesCompiler {
             )
         }
 
-        // Extract <audio> elements for Media3 hardware audio mixing
+        // Extract <audio> elements for Media3 hardware audio mixing (with audio group + playback rate + Web Audio FX support)
         val audioTracks = ArrayList<StudioTimelineIr.AudioTrackIr>()
         for ((idx, el) in doc.select("audio").withIndex()) {
+            val bus = StudioSubCompositionAssembler.resolveMemberAudioBus(el, audioGroupsById, masterAudioFxChainJson)
+            if (bus.hidden) continue
             val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
             if (src.isEmpty()) continue
             val trackId = el.id().ifBlank { "audio_$idx" }
-            val startMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-start")) ?: 0L
-            val inMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-in").ifBlank { el.attr("data-media-start") }) ?: 0L
-            val rawOutMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-out"))
+            val ancestorStartMs = StudioSubCompositionAssembler.computeAncestorCompositionStartMs(el)
+            val playbackStartMs = StudioSubCompositionAssembler.computePlaybackStartOffsetMs(el)
+            val startMs = ancestorStartMs + (StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-start")) ?: 0L)
+            val parsedAuto = StudioTimelineParsingHelpers.parseAutomationRaw(
+                raw = el.attr("data-automation"),
+                scope = "<audio id=\"$trackId\">",
+                allowRate = true,
+                issues = issues,
+            )
+            val rateSegments = parsedAuto.rateSegments
+            val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
+            val baseInMs = StudioTimelineParsingHelpers.parseDurationMs(
+                el.attr("data-in")
+                    .ifBlank { el.attr("data-media-start") }
+                    .ifBlank { el.attr("data-trim-start") }
+                    .ifBlank { el.attr("data-source-start") },
+            ) ?: 0L
+            val inMs = baseInMs + playbackStartMs
+            val rawOutMs = StudioTimelineParsingHelpers.parseDurationMs(
+                el.attr("data-out")
+                    .ifBlank { el.attr("data-trim-end") }
+                    .ifBlank { el.attr("data-source-end") },
+            )
             val rawDurMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-duration"))
-            val outMs = rawOutMs ?: rawDurMs?.let { inMs + it }
-            val durMs = rawDurMs ?: rawOutMs?.let { (it - inMs).coerceAtLeast(0L) }
+            val outMs = rawOutMs ?: rawDurMs?.let {
+                inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(
+                    outputLocalMs = it,
+                    baseSpeed = speed,
+                    segments = rateSegments,
+                ).coerceAtLeast(1L)
+            }
+            val durMs = rawDurMs ?: rawOutMs?.let {
+                StudioMedia3Effects.computeSpeedMappedDurationMs(
+                    rawDurationMs = (it - inMs).coerceAtLeast(0L),
+                    baseSpeed = speed,
+                    segments = rateSegments,
+                )
+            }
             val rawVolAttr = el.attr("data-volume").trim()
             if (rawVolAttr.isNotEmpty()) {
                 val parsedVol = rawVolAttr.toFloatOrNull()
@@ -315,9 +395,9 @@ internal object StudioHyperFramesCompiler {
                     )
                 }
             }
-            val vol = rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f
-            val fadeIn = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-in")) ?: 0L
-            val fadeOut = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-out")) ?: 0L
+            val vol = ((rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f) * bus.volumeMultiplier).coerceIn(0f, 3.98f)
+            val fadeIn = max(StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-in")) ?: 0L, bus.fadeInMs)
+            val fadeOut = max(StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-out")) ?: 0L, bus.fadeOutMs)
             val loop = el.hasAttr("loop") || el.attr("data-loop") == "true"
             val duckWindows = StudioTimelineParsingHelpers.parseDuckWindowsAttr(
                 raw = el.attr("data-duck-windows"),
@@ -326,12 +406,6 @@ internal object StudioHyperFramesCompiler {
             )
             val autoDuck = el.attr("data-auto-duck") == "true" || duckWindows.isNotEmpty()
             val duckDb = el.attr("data-duck-db").toDoubleOrNull()?.coerceIn(-36.0, 0.0) ?: -14.0
-            val parsedAuto = StudioTimelineParsingHelpers.parseAutomationRaw(
-                raw = el.attr("data-automation"),
-                scope = "<audio id=\"$trackId\">",
-                allowRate = false,
-                issues = issues,
-            )
             audioTracks.add(
                 StudioTimelineIr.AudioTrackIr(
                     id = trackId,
@@ -340,6 +414,8 @@ internal object StudioHyperFramesCompiler {
                     inMs = inMs,
                     outMs = outMs,
                     durationMs = durMs,
+                    speed = speed,
+                    speedSegments = rateSegments,
                     volume = vol,
                     fadeInMs = fadeIn,
                     fadeOutMs = fadeOut,
@@ -348,23 +424,11 @@ internal object StudioHyperFramesCompiler {
                     duckDb = duckDb,
                     duckWindowsMs = duckWindows,
                     volumeAutomation = parsedAuto.volumePoints,
+                    audioFxChainJson = bus.fxChainJson,
+                    audioFxAutomationJson = bus.fxAutomationJson,
                 ),
             )
             if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
-        }
-
-        // Warn when desktop Web Audio data-fx-chain is declared (Media3 does not run Web Audio DSP nodes)
-        for (fxEl in doc.select("[data-fx-chain]")) {
-            val tag = fxEl.tagName().lowercase(Locale.US)
-            val fxId = fxEl.id().ifBlank { tag }
-            issues.add(
-                StudioTimelineIr.LintIssue(
-                    severity = "warning",
-                    rule = "unsupported-web-audio-fx",
-                    message = "<$tag id=\"$fxId\"> 使用了 data-fx-chain（桌面 Web Audio DSP 链），Android Media3 原生管线不支持 EQ/压限/混响/延迟滤镜节点，已忽略。",
-                    fix = "请改用 Media3 原生支持的 data-volume、data-fade-in/out、data-automation（volume/rate）、data-auto-duck/data-duck-windows，或 Timeline audioEffects（gain_curve/pitch/skip_silence/channel_mix/channel_map）。",
-                ),
-            )
         }
 
         // Optional override audioTracks
@@ -372,12 +436,12 @@ internal object StudioHyperFramesCompiler {
             audioTracks.addAll(StudioTimelineIr.parseAudioTracksJson(arr, issues))
         }
         StudioTimelineParsingHelpers.warnDeprecatedVisualFields(overrides, issues)
-        if (compRoot?.hasAttr("data-grade") == true || compRoot?.hasAttr("data-color-grading") == true) {
+        if (compRoot?.hasAttr("data-grade") == true) {
             issues.add(
                 StudioTimelineIr.LintIssue(
                     severity = "warning",
                     rule = "use-hyperframes-for-visual-effects",
-                    message = "已移除手搓 GL 调色预设（data-grade / data-color-grading）；纯 HTML 与带 <video> 的 Tier 2 工程均可直接在元素或 <video> 上使用 CSS filter / clip-path / transform / mask-image / mix-blend-mode / backdrop-filter 实现调色、暗角、光晕与胶片颗粒。",
+                    message = "已移除旧版非标准 data-grade 预设；请使用官方 data-color-grading JSON（WebGL 调色/曲线/LUT）或 CSS filter。",
                 ),
             )
         }
@@ -400,7 +464,7 @@ internal object StudioHyperFramesCompiler {
 
         // Determine if there are real HTML graphics beyond bare <video>/<audio> tags and empty wrapper divs
         val clone = doc.body()?.clone()
-        clone?.select("video,audio,source,script,style")?.remove()
+        clone?.select("video,audio,source,script,style,hf-audio-group")?.remove()
         val hasStylesheet = doc.select("style:not([data-pi-vars=1]),link[rel=stylesheet]").isNotEmpty()
         val hasVisualNonEmptyElements = clone != null && (
             clone.text().isNotBlank() ||
@@ -413,7 +477,7 @@ internal object StudioHyperFramesCompiler {
         val assembled = doc.outerHtml()
         val hasVideoStyling = !usedOverrideClips && videoClips.isNotEmpty() &&
             StudioUnifiedVideoHtml.hasVideoOrCrossLayerStyling(assembled, videoClips, doc)
-        val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty() || hasVideoStyling
+        val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty() || hasVideoStyling || motionBlur?.enabled == true
 
         // Only warn about opaque root background when Hybrid JSON clips use Media3-only video
         // effects (which require a transparent HTML HUD pass on top of Media3). Standard
@@ -536,6 +600,8 @@ internal object StudioHyperFramesCompiler {
             sourceKind = "hyperframes_html",
             hasExplicitSize = if (usedOverrideClips) hasExplicitHtmlSize else true,
             usesOverrideClips = usedOverrideClips,
+            motionBlur = motionBlur,
+            masterAudioFxChainJson = masterAudioFxChainJson,
         )
     }
 

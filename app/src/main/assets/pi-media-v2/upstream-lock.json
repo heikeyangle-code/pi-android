@@ -1,16 +1,16 @@
 {
   "repo": "heygen-com/hyperframes",
-  "releaseTag": "v0.10.58",
-  "commit": "78a0dea70297f70025aa852c665f801e70549bf3",
-  "syncedAt": "2026-12-21T15:07:28.561Z",
+  "releaseTag": "v0.10.82",
+  "commit": "43b724697ae11ba6959942b23bfd9c26a68c6a22",
+  "syncedAt": "2026-12-30T16:00:09.416Z",
   "registry": {
     "total": 461,
-    "fetched": 5,
-    "bundleBytes": 1200725
+    "fetched": 461,
+    "bundleBytes": 1478561
   },
   "themes": [
-    "CONTRACT.md",
     "bold.css",
+    "CONTRACT.md",
     "editorial.css",
     "neutral.css"
   ],
@@ -18,7 +18,9 @@
     "hyperframes": 14,
     "hyperframesTypes": 7,
     "hyperframesRegistry": 9,
-    "hyperframesRegistryExamples": 2
+    "hyperframesRegistryExamples": 2,
+    "slideshow": 2,
+    "remotionToHyperframes": 12
   },
   "runtime": {
     "shaderTransitions": {
@@ -38,8 +40,34 @@
         "cross-warp-morph",
         "light-leak"
       ],
-      "bytes": 18851,
-      "sha256": "9d318d726944e1e2"
+      "bytes": 18766,
+      "sha256": "71868d4a9a2ab40e"
+    },
+    "pretext": {
+      "file": "hf-pretext.js",
+      "bytes": 93643,
+      "sha256": "2931afa4cd2acf8d"
+    },
+    "vfx": {
+      "file": "hf-vfx.js",
+      "bytes": 29170,
+      "sha256": "296448f8c1ef8ffd"
+    },
+    "colorGrading": {
+      "file": "hf-color-grading.js",
+      "bytes": 142877,
+      "sha256": "0c05dbb81975294d"
+    },
+    "audioFx": {
+      "file": "hf-audio-fx.js",
+      "bytes": 35028,
+      "sha256": "436ee21817e57ec3"
+    },
+    "lint": {
+      "file": "hf-lint.mjs.br",
+      "rawBytes": 1121638,
+      "brotliBytes": 302242,
+      "sha256": "d04cba23e1733483"
     },
     "audits": {
       "motion-signature.browser.js": {
@@ -55,12 +83,12 @@
         "sha256": "e4987d9447beae92"
       },
       "layout-audit.browser.js": {
-        "bytes": 173331,
-        "sha256": "8af7e80d7e06c5c7"
+        "bytes": 199195,
+        "sha256": "d70fa5827b324941"
       },
       "contrast-audit.browser.js": {
-        "bytes": 27153,
-        "sha256": "0973449401535183"
+        "bytes": 27697,
+        "sha256": "d2c116f69970fe96"
       }
     }
   },

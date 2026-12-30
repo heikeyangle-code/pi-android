@@ -92,6 +92,7 @@ internal object StudioWebViewClockShim {
         mountLocalVideoHub: Boolean = false,
         atlasManagedVideo: Boolean = false,
         maxVideoCanvasDim: Int = 1920,
+        fps: Int = 30,
     ): String {
         val sx = renderW.toDouble() / authoredW.coerceAtLeast(1).toDouble()
         val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
@@ -124,6 +125,22 @@ internal object StudioWebViewClockShim {
         } else {
             ""
         }
+        val lowerHtml = html.lowercase(java.util.Locale.US)
+        val needsPretext = lowerHtml.contains("pretext") || lowerHtml.contains("fittextfontsize")
+        val needsColorGrading = lowerHtml.contains("data-color-grading") || lowerHtml.contains("data-color-group") || lowerHtml.contains("<hf-color-group")
+        val needsVfx = lowerHtml.contains("data-vfx-chain")
+        val lazyRuntimeTags = buildString {
+            if (needsPretext) {
+                append("<script data-pi-runtime=\"pretext\" src=\"/pi-runtime/hf-pretext.js\"></script>\n")
+            }
+            if (needsColorGrading) {
+                append("<script data-pi-runtime=\"color-grading\" src=\"/pi-runtime/hf-color-grading.js\"></script>\n")
+                append("<script data-pi-runtime=\"color-grading-init\">try{if(window.__piHfColorGrading&&window.__piHfColorGrading.installAuthoredOpacityCapture){window.__piHfColorGrading.installAuthoredOpacityCapture();}}catch(_){}</script>\n")
+            }
+            if (needsVfx) {
+                append("<script data-pi-runtime=\"vfx\" src=\"/pi-runtime/hf-vfx.js\"></script>\n")
+            }
+        }
         val domCompatBlock = if (hasUnifiedVideo) StudioClockWebCodecsJs.DOM_COMPAT_SCRIPT else ""
         val localHubBlock = if (mountLocalVideoHub && videoHubManifestJson.isNotBlank()) {
             val safeManifest = videoHubManifestJson
@@ -137,15 +154,19 @@ window.__piVideoHub = window.__piCreateVideoHub($safeManifest, { maxCanvasDim: $
         } else {
             ""
         }
+        val safeFps = fps.coerceIn(1, 120)
         val shim = """
 <style data-pi-studio-shim="1">
 html{margin:0!important;padding:0!important;width:${renderW}px!important;height:${htmlH}px!important;overflow:hidden!important;$bgCss}
 body{margin:0!important;padding:0!important;width:${authoredW}px!important;height:${authoredH}px!important;overflow:hidden!important;$bgCss$bodyTransformCss}
-${willChangeRule}${transparentOverlayRules}${videoSurfaceCss}.pi-hf-clip-hidden{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}
+${willChangeRule}${transparentOverlayRules}${videoSurfaceCss}[data-hidden]:not([data-hidden="false"]){display:none!important;}
+hf-audio-group{display:contents!important;}hf-audio-group[data-hidden]{display:none!important;}
+.pi-hf-clip-hidden{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}
 </style>
-<script data-pi-studio-shim="1">
+$lazyRuntimeTags<script data-pi-studio-shim="1">
 $domCompatBlock
 $localHubBlock
+window.__HF_FPS = $safeFps;
 (function(){
   var __piTransparentBg = $transparentBgFlag;
   var __piReportDirtyBand = $reportDirtyBandFlag;

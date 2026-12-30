@@ -35,6 +35,10 @@ internal object WebViewLocalMediaResponder {
 
     private val ALLOWED_RUNTIME_ASSETS: Set<String> = setOf(
         "shader-transitions.js",
+        "hf-pretext.js",
+        "hf-vfx.js",
+        "hf-color-grading.js",
+        "hf-audio-fx.js",
     )
 
     internal sealed class ByteRange {
@@ -116,6 +120,8 @@ internal object WebViewLocalMediaResponder {
         "gltf" to "model/gltf+json",
         "hdr" to "application/octet-stream",
         "exr" to "application/octet-stream",
+        "cube" to "text/plain",
+        "lottie" to "application/octet-stream",
         "pdf" to "application/pdf",
     )
 

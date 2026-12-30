@@ -522,6 +522,7 @@ object StudioSmartPlanner {
         val hasAudioEdits = ir.audioTracks.isNotEmpty() ||
             ir.audioEffects.isNotEmpty() ||
             ir.audioBitrate > 0 ||
+            !ir.masterAudioFxChainJson.isNullOrBlank() ||
             requestedAudioCodecChange ||
             ir.videoClips.any {
                 !it.hasAudio ||
@@ -530,7 +531,9 @@ object StudioSmartPlanner {
                     it.fadeOutMs > 0L ||
                     it.audioEffects.isNotEmpty() ||
                     it.volumeAutomation.isNotEmpty() ||
-                    it.speedSegments.isNotEmpty()
+                    it.speedSegments.isNotEmpty() ||
+                    !it.audioFxChainJson.isNullOrBlank() ||
+                    !it.audioFxAutomationJson.isNullOrBlank()
             }
         val audioMimeCompatible = !ref.hasAudio ||
             (ref.audioMime?.lowercase() in MP4_COMPATIBLE_AUDIO_MIMES)
@@ -655,7 +658,7 @@ object StudioSmartPlanner {
     }
 
     /** Bump when rendering semantics change so segment cache entries from older builds are invalid. */
-    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v10-bframe-atlas-sync"
+    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v11-hf-v01082-full-parity"
 
     private val HTML_LOCAL_ASSET_REF_REGEX = Regex(
         """(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')]+)["']?\s*\)""",

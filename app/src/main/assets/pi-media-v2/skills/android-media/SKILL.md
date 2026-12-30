@@ -7,7 +7,7 @@ description: Pi Android native MediaStore gallery inspection, frame/strip/scene/
 
 Pi Android cleanly separates low-level media engineering from visual design:
 - **Media3 Hardware Pipeline** handles rock-solid, fast bottom-layer work: lossless stream-copy passthrough, pure-video hardware decode & GPU effects, multi-track audio mixing/fades/ducking, zero-copy WebView OES input, and `MediaCodec` hardware encoding.
-- **HyperFrames (HTML/CSS/SVG/GSAP/Lottie/WebGL + 456 bundled offline components)** handles all typography, captions, lower thirds, transitions, color looks, charts, and motion graphics using standard Web capabilities instead of hand-rolled video-editor shaders.
+- **HyperFrames v0.10.82 (HTML/CSS/SVG/GSAP/Lottie/WebGL + 461 bundled offline components)** handles all typography, captions, lower thirds, sub-compositions (`data-composition-src`), variables (`data-composition-variables`), transitions, WebGL VFX (`data-vfx-chain`), WebGL color grading & `.cube` LUTs (`data-color-grading`), Web Audio DSP (`data-fx-chain`), sub-frame motion blur (`data-motion-blur="on"`), charts, and motion graphics.
 
 You have two native tools plus the `pimedia` CLI (installed on `PATH` in both Ubuntu PRoot and Termux):
 
@@ -31,7 +31,7 @@ All actions work on MediaStore `content://` URIs, `/sdcard/...`, `~/...`, and wo
 
 ## 2. `studio` — 3-Tier Media3 Hardware + HyperFrames Studio
 Unified engine for **both** declarative Media3 hardware timelines **and** HyperFrames HTML/CSS/SVG/WebGL projects:
-- `check` — Lint & plan a project: validates assets, Media3 `effects`/`audioEffects`/`speedSegments`, 4-check passthrough probe, `data-volume` / opaque root backgrounds / external scripts, and reports chosen render tier (`tier0_passthrough` / `tier1_media3_hardware` / `tier2_hyperframes_oes`) and cache status.
+- `check` — Lint & plan a project: validates assets, Media3 `effects`/`audioEffects`/`speedSegments`, 4-check passthrough probe, `data-volume` / opaque root backgrounds / external scripts, bundled official `@hyperframes/lint` rules, and reports chosen render tier (`tier0_passthrough` / `tier1_media3_hardware` / `tier2_hyperframes_oes`) and cache status.
 - `still` — Capture crisp PNG/JPEG/WebP frame(s) at `timeMs` or batch `timesMs` (`imageQuality` 10..100, `enableUltraHdr: true` on Android 14+ for Gainmap JPEG, `inlineImage: true`) without full encode.
 - `preview` — Render a fast 720p hardware MP4 preview.
 - `render` — Full hardware-accelerated MP4/WebM/fMP4/M4A/WAV export with `verifyFrames` (count 1..6) or `verifyTimesMs` (explicit ms), `hdrMode` (`auto|keep|tone_map|tone_map_mediacodec`), `iFrameIntervalSec`, `maxBFrames`, `portraitEncoding`, `retainUltraHdr` (Android 14+ Ultra HDR image -> HDR video), `resumeFromPath` (`Transformer.resume()`), and `saveToGallery: true` (`overwrite: true` by default).
@@ -39,7 +39,7 @@ Unified engine for **both** declarative Media3 hardware timelines **and** HyperF
   - **Tier 1 (`tier1_media3_hardware`)**: Native Media3 hardware decode, trim, concat, PiP/split-screen (`rect`/`zIndex`), variable speed curves (`speedSegments` via `SpeedProvider`), multi-track audio mixing/fades/ducking, and **1:1 official Media3 GPU & Audio effects** with zero WebView overhead:
     - **15 GPU Video Effects** (`effects` on clip or global; all support optional `startMs`/`endMs` via `TimestampWrapper`): `crop`, `scale_rotate`, `lanczos`, `brightness`, `contrast`, `hsl`, `rgb`, `filter` (`grayscale`/`inverted`), `lut` (`.cube` or `N×N²` PNG via `SingleColorLut`), `blur`, `blur_bg` (`GaussianBlurWithFrameOverlaid` blurred vertical background), `alpha`, `fps` (`FrameDropEffect`), `text` (`TextOverlay`), `image` (`BitmapOverlay`). HDR inputs automatically tone-map via OpenGL when SDR-only effects are used.
     - **5 Audio Processors** (`audioEffects` on clip, track, or global): `skip_silence` (`SilenceSkippingAudioProcessor`), `pitch` (`SonicAudioProcessor` pitch/resample), `channel_mix` (`mono`/`stereo` 1..6ch constant-power or explicit `matrix`), `channel_map` (`ChannelMappingAudioProcessor`), `gain_curve` (`GainProcessor` + `DefaultGainProvider` fades, `gain` 0..1.0).
-  - **Tier 2 (`tier2_hyperframes_oes`)**: Unified Chromium + WebCodecs hardware `<video>` & HTML/CSS/SVG/Canvas/WebGL compositing (with Media3 handling decoupled hardware audio mixing and hardware video encoding). Supports arbitrary `z-index` layering behind/between/above `<video>`, full native CSS 2D/3D `transform`/`perspective`, `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path`, `mask-image`, `border-radius`, multi-`<video>` compositing, GSAP, CSS animations, WAAPI, `hf-seek`, `window.__hfLottie`, `window.__hfAnime`, Three.js, Canvas & WebGL (`shader-transitions.js`). Pure top-only static/segmented caption overlays automatically promote to Tier 1.5 Media3 hardware fast paths.
+  - **Tier 2 (`tier2_hyperframes_oes`)**: Unified Chromium + WebCodecs hardware `<video>` & HTML/CSS/SVG/Canvas/WebGL compositing (with Media3 handling decoupled hardware audio mixing and hardware video encoding). 1:1 upstream HyperFrames `v0.10.82` standard support: arbitrary `z-index` layering behind/between/above `<video>`, CSS 2D/3D `transform`/`perspective`/`filter`/`backdrop-filter`/`mix-blend-mode`/`clip-path`/`mask-image`, multi-`<video>`, recursive `data-composition-src` sub-compositions (`<template>`, scoped CSS/JS, SVG ID namespacing), `data-composition-variables` + `data-variable-values`, relative `data-start="intro + 0.5"`, `data-hidden`, `data-playback-start`, `<hf-audio-group>`, Web Audio `data-fx-chain` & `fx.*` automation (via `OfflineAudioContext`), `<audio data-playback-rate>`, WebGL `data-vfx-chain`, WebGL `data-color-grading` / `.cube` LUTs, GL FBO sub-frame `data-motion-blur="on"`, GSAP + `wiggle()` ease, SVG SMIL, CSS/WAAPI, `hf-seek`, Lottie/dotLottie, Anime.js, Three.js (`DefaultLoadingManager` + deterministic `Clock`), D3, `pretext`/`fitTextFontSize`, `createFilmBridge`, `registerRuntimeDataHandler`, and `shader-transitions.js`. Pure top-only static/segmented caption overlays automatically promote to Tier 1.5 Media3 hardware fast paths.
   - **Hybrid One-Pass (`clips` + `htmlPath`/`html`)**: Pass Tier 1 `clips` (with per-clip trim/concat/PiP `rect`/`speedSegments`/`effects`/`audioEffects`), `audioTracks`, and global `effects`/`audioEffects` alongside `htmlPath` or `html` in a **single** `studio` spec to render Media3 hardware footage + transparent HTML captions/HUD in one pass (omit `<video>` inside the HTML overlay; if both exist, JSON `clips` overrides HTML `<video>` with warning `clips-override-html-video`).
 - `pdf` — Export an HTML page or multi-slide deck cleanly to PDF.
 - `cache_clear` — Clear the 180 MB content-addressed segment cache and probe cache.
@@ -48,16 +48,17 @@ Unified engine for **both** declarative Media3 hardware timelines **and** HyperF
 Run directly from bash for scripting, project scaffolding, offline HyperFrames registry lookup, and asset installation:
 - `pimedia init [dir] [--width 1080 --height 1920 --fps 30 --duration 5s --theme bold --title "..."]` — Scaffolds a ready-to-render HyperFrames composition offline.
 - `pimedia docs [list | <topic>]` — Prints bundled offline HyperFrames craft & audio reference guides (e.g. `format`, `runtimes`, `motion`, `captions`, `sound`, `review`, `sfx`).
-- `pimedia info|timeline <projectDir|index.html>` — Summarizes root dimensions, fps, duration, and every timed clip (`absStart`/`absEnd`).
+- `pimedia lint <projectDir|index.html>` — Runs official bundled `@hyperframes/lint` 100% offline.
+- `pimedia info|timeline <projectDir|index.html>` — Summarizes root dimensions, fps, duration, and every timed clip (`absStart`/`absEnd`, resolving relative `data-start`).
 - `pimedia catalog --query "<intent>" [--tag <tag>] [--type component|block|example] --json`
-- `pimedia add <name> [destDir] --json` — Installs any of the **456 bundled offline** components/blocks/examples in ~25 ms (no internet required).
+- `pimedia add <name> [destDir] --json` — Installs any of the **461 bundled offline** components/blocks/examples in ~25 ms (no internet required).
 - `pimedia themes` / `pimedia theme <bold|editorial|neutral> [destDir]`
 - `pimedia sfx list` / `pimedia sfx path <name>` — Bundled offline MP3 sound effects.
-- `pimedia check|still|preview|render|pdf <projectDir|index.html|timeline.json>` (supports multi-timestamp `pimedia still --at 0.5s,1.5s,3.0s -o stillsDir`, `--target-size-mb <N>`, and `--vars '{...}'`; `render`/`preview`/`still` surface any deprecation `warnings` & `issues` directly in the response).
+- `pimedia check|still|preview|render|pdf <projectDir|index.html|timeline.json>` (supports `--offline` for `check`, multi-timestamp `pimedia still --at 0.5s,1.5s,3.0s -o stillsDir`, `--target-size-mb <N>`, and `--vars '{...}'`; `render`/`preview`/`still` surface any deprecation `warnings` & `issues` directly in the response).
 - `pimedia media browse|list|stats|albums|thumbnail|probe|analyze|frames|strip|contact-sheet|scene-cuts|scan|analyze-audio|exif|import|save`
 
 ## Related Skills
 - `/hyperframes` — Authoring deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/WebGL videos, craft & review guides, frame presets, themes, runtimes.
-- `/hyperframes-registry` — Searching & wiring the 456 bundled offline HyperFrames blocks, components, and examples.
+- `/hyperframes-registry` — Searching & wiring the 461 bundled offline HyperFrames blocks, components, and examples.
 - `/media-audio-sfx` — Bundled offline SFX, BGM/mixing/ducking, loudness/BPM analysis, and CSS/SVG visual look recipes.
 - `/reverse-any-video` — Frame-by-frame analysis and recreation of reference videos using `media_library` + `studio`.

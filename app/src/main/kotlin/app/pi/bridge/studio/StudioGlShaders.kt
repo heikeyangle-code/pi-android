@@ -156,6 +156,70 @@ void main() {
 }
 """
 
+    /**
+     * Samples the WebView OES surface for one sub-frame of multi-sample motion blur,
+     * optionally linearising sRGB light into working space before GPU running-average blending.
+     */
+    internal const val OES_MOTION_BLUR_ACCUM_FRAG_SHADER = """
+#version 100
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform samplerExternalOES uOverlaySampler;
+uniform mat4 uOverlayMatrix;
+uniform vec4 uTileBounds;
+uniform float uLinearSpace;
+varying vec2 vTexSamplingCoord;
+void main() {
+    vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
+    vec2 ovUv = (uOverlayMatrix * vec4(tileUv, 0.0, 1.0)).xy;
+    vec4 ov = texture2D(uOverlaySampler, clamp(ovUv, 0.0, 1.0));
+    vec3 rgb = ov.rgb;
+    if (uLinearSpace > 0.5) {
+        rgb = pow(max(rgb, vec3(0.0)), vec3(2.2));
+    }
+    gl_FragColor = vec4(rgb, ov.a);
+}
+"""
+
+    /**
+     * Resolves the accumulated motion-blur FBO texture (applying linear->sRGB gamma encode
+     * when working in linear light) and composites over `uTexSampler` if transparent.
+     */
+    internal const val MOTION_BLUR_RESOLVE_FRAG_SHADER = """
+#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexSampler;
+uniform sampler2D uAccumSampler;
+uniform float uOverlayAlpha;
+uniform float uSkipBaseSample;
+uniform float uLinearSpace;
+varying vec2 vTexSamplingCoord;
+void main() {
+    vec4 ov = texture2D(uAccumSampler, vTexSamplingCoord);
+    vec3 rgb = ov.rgb;
+    if (uLinearSpace > 0.5) {
+        rgb = pow(max(rgb, vec3(0.0)), vec3(1.0 / 2.2));
+    }
+    if (uSkipBaseSample > 0.5) {
+        gl_FragColor = vec4(rgb, 1.0);
+        return;
+    }
+    vec4 base = texture2D(uTexSampler, vTexSamplingCoord);
+    float a = clamp(ov.a * uOverlayAlpha, 0.0, 1.0);
+    vec3 premulOv = rgb * uOverlayAlpha;
+    vec3 outRgb = premulOv + base.rgb * (1.0 - a);
+    gl_FragColor = vec4(outRgb, max(base.a, a));
+}
+"""
+
     internal fun createOesTextureId(): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)

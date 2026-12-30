@@ -106,6 +106,7 @@ object StudioGpuEffects {
         private val outputHeight: Int = 0,
         private val demuxSession: StudioBinaryDemuxer.StudioDemuxSession? = null,
         private val activeRangesMs: List<LongRange> = emptyList(),
+        private val motionBlur: StudioTimelineIr.MotionBlurConfig? = null,
         private val onFrameProgress: ((localMs: Long) -> Unit)? = null,
     ) : GlEffect {
 
@@ -258,6 +259,7 @@ object StudioGpuEffects {
                             totalFrames = effectiveTotalFrames,
                             staticSinglePaint = staticSinglePaint,
                             transparentBackground = transparentBackground,
+                            maxTiles = if (motionBlur?.enabled == true) 1 else 9,
                             availableRamBytes = queryAvailableRamBytes(),
                             authoredW = authoredWidth,
                             authoredH = authoredHeight,
@@ -271,6 +273,7 @@ object StudioGpuEffects {
                     } else {
                         if (dimsChanged) {
                             gl.releaseStampVerifier()
+                            gl.releaseMotionBlurFbo()
                             if (atlasLayout.isTiled) {
                                 disableAtlasLayout()
                             } else {
@@ -523,6 +526,7 @@ object StudioGpuEffects {
                                 reportDirtyBand = false,
                                 atlasTileStampH = if (useScaledIframe) 0 else atlasLayout.effectiveStampH,
                                 atlasManagedVideo = hasDemuxVideos,
+                                fps = safeFps,
                             ).toByteArray(Charsets.UTF_8)
                             val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
                                 layout = atlasLayout,
@@ -548,6 +552,7 @@ object StudioGpuEffects {
                                 videoHubManifestJson = videoHubManifestJson,
                                 mountLocalVideoHub = hasDemuxVideos,
                                 maxVideoCanvasDim = maxVideoCanvasDim,
+                                fps = safeFps,
                             ).toByteArray(Charsets.UTF_8)
                             val hostHtml = StudioTileAtlas.buildScaledViewportHostHtml(
                                 authoredW = authoredWidth,
@@ -573,6 +578,7 @@ object StudioGpuEffects {
                                 videoHubManifestJson = videoHubManifestJson,
                                 mountLocalVideoHub = hasDemuxVideos,
                                 maxVideoCanvasDim = maxVideoCanvasDim,
+                                fps = safeFps,
                             )
                             targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
                         }
@@ -1424,10 +1430,54 @@ object StudioGpuEffects {
                     val frameIndex = kotlin.math.round(
                         (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
                     ).toInt().coerceAtLeast(0)
-                    val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
+                    val mbCfg = motionBlur
+                    val useMotionBlur = mbCfg != null &&
+                        mbCfg.enabled &&
+                        mbCfg.samples > 1 &&
+                        !staticSinglePaint &&
+                        !useBitmapAlphaOverlay
+                    val atlasActive = !useMotionBlur && atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
                     var kickSingleNext = false
                     var kickAtlasBatchStart = -1
-                    if (atlasActive) {
+                    var drewMotionBlur = false
+                    if (useMotionBlur && mbCfg != null) {
+                        currentTileBounds = fullTileBounds
+                        val sampleTimes = StudioSubCompositionAssembler.computeMotionBlurSampleTimesMs(
+                            config = mbCfg,
+                            frameIndex = frameIndex,
+                            fps = safeFps,
+                            timeOffsetMs = timeOffsetMs,
+                        )
+                        val linearSpace = mbCfg.blend.equals("linear", ignoreCase = true)
+                        var allAccumOk = true
+                        for (k in sampleTimes.indices) {
+                            val sMs = sampleTimes[k]
+                            if (sMs != lastSeekMs || !hasRenderedOverlayFrame) {
+                                waitJsFrame(sMs)
+                                lastSeekMs = sMs
+                            }
+                            if (!gl.accumulateMotionBlurSample(
+                                    stMatrix = stMatrix,
+                                    tileBounds = currentTileBounds,
+                                    sampleIndex = k,
+                                    linearSpace = linearSpace,
+                                    width = renderW,
+                                    height = renderH,
+                                )
+                            ) {
+                                allAccumOk = false
+                                break
+                            }
+                        }
+                        if (allAccumOk) {
+                            gl.drawMotionBlurResolvedFrame(
+                                inputTexId = inputTexId,
+                                alpha = 1f,
+                                linearSpace = linearSpace,
+                            )
+                            drewMotionBlur = true
+                        }
+                    } else if (atlasActive) {
                         val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
                         val isNewBatch = batchStart != loadedBatchStartFrame
                         if (isNewBatch) {
@@ -1498,23 +1548,25 @@ object StudioGpuEffects {
                         }
                     }
 
-                    var alpha = 1f
-                    if (staticSinglePaint) {
-                        if (staticFadeInMs > 0L && localMs < staticFadeInMs) {
-                            alpha *= (localMs.toFloat() / staticFadeInMs.toFloat()).coerceIn(0f, 1f)
+                    if (!drewMotionBlur) {
+                        var alpha = 1f
+                        if (staticSinglePaint) {
+                            if (staticFadeInMs > 0L && localMs < staticFadeInMs) {
+                                alpha *= (localMs.toFloat() / staticFadeInMs.toFloat()).coerceIn(0f, 1f)
+                            }
+                            if (staticFadeOutMs > 0L && durationMs > 0L && localMs > (durationMs - staticFadeOutMs)) {
+                                alpha *= ((durationMs - localMs).toFloat() / staticFadeOutMs.toFloat()).coerceIn(0f, 1f)
+                            }
                         }
-                        if (staticFadeOutMs > 0L && durationMs > 0L && localMs > (durationMs - staticFadeOutMs)) {
-                            alpha *= ((durationMs - localMs).toFloat() / staticFadeOutMs.toFloat()).coerceIn(0f, 1f)
-                        }
-                    }
 
-                    gl.drawCompositeFrame(
-                        inputTexId = inputTexId,
-                        useBitmapAlphaOverlay = useBitmapAlphaOverlay,
-                        stMatrix = stMatrix,
-                        tileBounds = currentTileBounds,
-                        alpha = alpha,
-                    )
+                        gl.drawCompositeFrame(
+                            inputTexId = inputTexId,
+                            useBitmapAlphaOverlay = useBitmapAlphaOverlay,
+                            stMatrix = stMatrix,
+                            tileBounds = currentTileBounds,
+                            alpha = alpha,
+                        )
+                    }
 
                     if (kickAtlasBatchStart >= 0) {
                         android.opengl.GLES20.glFlush()

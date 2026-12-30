@@ -3,26 +3,34 @@
  * Reproducible upstream sync script for heygen-com/hyperframes -> Pi Android offline media store.
  *
  * Usage:
- *   node tools/sync-hyperframes.mjs                  # Sync latest upstream main
- *   node tools/sync-hyperframes.mjs --ref v0.10.58   # Sync a specific git tag or commit SHA
- *   node tools/sync-hyperframes.mjs --full-registry  # Re-fetch every item in registry-bundle.json.br
+ *   node tools/sync-hyperframes.mjs                              # Sync latest upstream main via GitHub
+ *   node tools/sync-hyperframes.mjs --ref v0.10.82               # Sync a specific git tag or commit SHA
+ *   node tools/sync-hyperframes.mjs --local /path/to/hyperframes # Sync from a local git clone (offline/fast)
+ *   node tools/sync-hyperframes.mjs --full-registry              # Re-pack every item in registry-bundle.json.br
+ *   node tools/sync-hyperframes.mjs --esbuild /path/to/esbuild --node-path /path/to/node_modules
  *
- * Syncs with strict upstream alignment (minimal deterministic CLI localization only):
+ * Syncs with strict 1:1 upstream alignment (minimal deterministic CLI localization only):
  *   1. Registry: registry.json, catalog-index.json, registry-bundle.json.br (461+ items)
  *   2. Themes: CONTRACT.md, bold.css, editorial.css, neutral.css (verbatim)
- *   3. Official craft & spec docs: skills/hyperframes/references/* (+ types/*) and
- *      skills/hyperframes-registry/{references,examples}/* (upstream prose + pimedia CLI mapping)
+ *   3. Official craft & spec docs: skills/hyperframes/references/* (+ types/*),
+ *      skills/hyperframes-registry/{references,examples}/*, plus portable skills
+ *      (skills/slideshow/*, skills/remotion-to-hyperframes/*)
  *   4. Official visual audit browser scripts (100% verbatim from packages/cli/src/commands/):
  *      motion-signature.browser.js, blank-span.browser.js, motion-sample.browser.js,
  *      layout-audit.browser.js, contrast-audit.browser.js
- *   5. Official shader transitions runtime (bundled from packages/shader-transitions/src/):
- *      runtime/shader-transitions.js (all 13 GLSL transitions + glitch alias)
+ *   5. Official offline runtime bundles compiled directly from upstream TypeScript:
+ *      - runtime/shader-transitions.js (13 official GLSL transitions)
+ *      - runtime/hf-pretext.js (@chenglou/pretext + fitTextFontSize)
+ *      - runtime/hf-vfx.js (WebGL2 data-vfx-chain: fractalNoise, displacementMap, lumaMatte, noise, waveWarp)
+ *      - runtime/hf-color-grading.js (WebGL data-color-grading: wheels, RGB/Hue curves, secondary HSL, 3D .cube LUTs, blur/bloom/grain)
+ *      - runtime/hf-audio-fx.js (Web Audio data-fx-chain + automation graph for OfflineAudioContext)
+ *      - runtime/hf-lint.mjs.br (Brotli-compressed @hyperframes/lint official rule engine)
  *   6. Upstream lockfile: app/src/main/assets/pi-media-v2/upstream-lock.json
  */
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from "node:zlib";
@@ -47,9 +55,12 @@ const UPSTREAM_AUDIT_SCRIPTS = [
 ];
 
 function parseArgs(argv) {
-	const opts = { ref: "main", fullRegistry: false };
+	const opts = { ref: "main", fullRegistry: false, local: null, esbuild: null, nodePath: null };
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === "--ref" && argv[i + 1]) opts.ref = argv[++i];
+		else if (argv[i] === "--local" && argv[i + 1]) opts.local = resolve(argv[++i]);
+		else if (argv[i] === "--esbuild" && argv[i + 1]) opts.esbuild = resolve(argv[++i]);
+		else if (argv[i] === "--node-path" && argv[i + 1]) opts.nodePath = resolve(argv[++i]);
 		else if (argv[i] === "--full-registry") opts.fullRegistry = true;
 	}
 	return opts;
@@ -77,6 +88,26 @@ function sha256(bufOrStr) {
 	return createHash("sha256").update(bufOrStr).digest("hex");
 }
 
+function findEsbuild(explicitPath) {
+	const candidates = [
+		explicitPath,
+		join(ROOT, "node_modules/.bin/esbuild"),
+		"/app/applet/node_modules/.bin/esbuild",
+		"esbuild",
+	].filter(Boolean);
+	for (const c of candidates) {
+		if (c === "esbuild" || existsSync(c)) {
+			try {
+				execFileSync(c, ["--version"], { stdio: "ignore" });
+				return c;
+			} catch {
+				// try next
+			}
+		}
+	}
+	throw new Error("esbuild is required to bundle upstream HyperFrames runtime scripts");
+}
+
 /**
  * Minimal, transparent, auditable localization for upstream markdown references.
  * Preserves 100% of upstream craft guidance while mapping desktop `npx hyperframes`
@@ -84,8 +115,11 @@ function sha256(bufOrStr) {
  */
 export function localizeUpstreamMarkdown(text) {
 	return text
+		.replace(/\*\*Running the CLI:\*\*[^\n]*plugin-cli\.mjs[^\n]*\n+/g, "")
+		.replace(/\*\*Usage note:\*\*[^\n]*events --skill=[^\n]*\n+/g, "")
 		.replace(/\bnpx hyperframes audio\b/g, "pimedia media analyze-audio")
 		.replace(/\bnpx hyperframes check\b/g, "pimedia studio check")
+		.replace(/\bnpx hyperframes lint\b/g, "pimedia lint")
 		.replace(/\bnpx hyperframes render\b/g, "pimedia studio render")
 		.replace(/\bnpx hyperframes snapshot\b/g, "pimedia snapshot")
 		.replace(/\bnpx hyperframes inspect\b/g, "pimedia studio check")
@@ -100,16 +134,48 @@ export function localizeUpstreamMarkdown(text) {
 		.replace(/\(\/media-use\)/g, "(`media-audio-sfx`)");
 }
 
-async function syncDirectoryMarkdown(ref, remoteDir, localDir, skipSet = new Set()) {
-	const entries = await fetchJson(`https://api.github.com/repos/${REPO}/contents/${remoteDir}?ref=${ref}`);
+async function readLocalDirectoryFilesRecursive(absDir, relPrefix = "", out = {}) {
+	if (!existsSync(absDir)) return out;
+	const entries = await readdir(absDir, { withFileTypes: true });
+	const TEXT_EXT = /\.(?:html|htm|css|js|mjs|cjs|json|md|txt|svg|glsl|frag|vert|ts)$/i;
+	for (const entry of entries) {
+		const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+		const fullPath = join(absDir, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name === "source") continue;
+			await readLocalDirectoryFilesRecursive(fullPath, relPath, out);
+		} else if (entry.isFile()) {
+			if (!TEXT_EXT.test(entry.name)) continue;
+			const st = await stat(fullPath);
+			if (st.size > 512 * 1024) continue;
+			out[relPath] = await readFile(fullPath, "utf8");
+		}
+	}
+	return out;
+}
+
+async function syncDirectoryMarkdown(opts, ref, remoteDir, localDir, skipSet = new Set()) {
 	await mkdir(localDir, { recursive: true });
 	let count = 0;
+	if (opts.local) {
+		const srcDir = join(opts.local, remoteDir);
+		if (!existsSync(srcDir)) return 0;
+		const entries = await readdir(srcDir, { withFileTypes: true });
+		for (const entry of entries) {
+			if (entry.isFile() && entry.name.endsWith(".md") && !skipSet.has(entry.name)) {
+				const raw = await readFile(join(srcDir, entry.name), "utf8");
+				await writeFile(join(localDir, entry.name), localizeUpstreamMarkdown(raw), "utf8");
+				count++;
+			}
+		}
+		return count;
+	}
+	const entries = await fetchJson(`https://api.github.com/repos/${REPO}/contents/${remoteDir}?ref=${ref}`);
 	for (const entry of entries) {
 		if (entry.type === "file" && entry.name.endsWith(".md")) {
 			if (skipSet.has(entry.name)) continue;
 			const raw = await fetchText(entry.download_url);
-			const localized = localizeUpstreamMarkdown(raw);
-			await writeFile(join(localDir, entry.name), localized, "utf8");
+			await writeFile(join(localDir, entry.name), localizeUpstreamMarkdown(raw), "utf8");
 			count++;
 		}
 	}
@@ -133,10 +199,11 @@ async function fetchDirectoryFilesRecursive(ref, repoDir, relPrefix = "", out = 
 	return out;
 }
 
-async function syncRegistry(ref, fullRegistry) {
+async function syncRegistry(opts, ref, fullRegistry) {
 	const hfSkillDir = join(SKILLS_ROOT, "hyperframes");
-	const regUrl = `https://raw.githubusercontent.com/${REPO}/${ref}/registry/registry.json`;
-	const rawRegText = await fetchText(regUrl);
+	const rawRegText = opts.local
+		? await readFile(join(opts.local, "registry/registry.json"), "utf8")
+		: await fetchText(`https://raw.githubusercontent.com/${REPO}/${ref}/registry/registry.json`);
 	const reg = JSON.parse(rawRegText);
 	const items = Array.isArray(reg.items) ? reg.items : [];
 	if (items.length === 0) throw new Error("Upstream registry.json returned 0 items");
@@ -182,7 +249,9 @@ async function syncRegistry(ref, fullRegistry) {
 			const shortType = String(item.type || "").replace(/^hyperframes:/, "");
 			const pluralType = shortType === "component" ? "components" : shortType === "block" ? "blocks" : "examples";
 			const repoDir = `registry/${pluralType}/${item.name}`;
-			const filesMap = await fetchDirectoryFilesRecursive(ref, repoDir);
+			const filesMap = opts.local
+				? await readLocalDirectoryFilesRecursive(join(opts.local, repoDir))
+				: await fetchDirectoryFilesRecursive(ref, repoDir);
 			if (Object.keys(filesMap).length === 0) {
 				throw new Error(`Fetched 0 files for ${repoDir}`);
 			}
@@ -190,10 +259,9 @@ async function syncRegistry(ref, fullRegistry) {
 				type: item.type,
 				files: filesMap,
 			};
-			console.log(`  + synced ${item.type}:${item.name} (${Object.keys(filesMap).length} file(s))`);
 		}
 	}
-	await Promise.all(Array.from({ length: Math.min(6, Math.max(1, toFetch.length)) }, () => worker()));
+	await Promise.all(Array.from({ length: Math.min(8, Math.max(1, toFetch.length)) }, () => worker()));
 
 	const nextCatalog = [];
 	for (const item of items) {
@@ -240,11 +308,21 @@ async function syncRegistry(ref, fullRegistry) {
 	};
 }
 
-async function syncThemes(ref) {
-	const entries = await fetchJson(`https://api.github.com/repos/${REPO}/contents/themes?ref=${ref}`);
+async function syncThemes(opts, ref) {
 	const themesDir = join(SKILLS_ROOT, "hyperframes/themes");
 	await mkdir(themesDir, { recursive: true });
 	const synced = [];
+	if (opts.local) {
+		const srcDir = join(opts.local, "themes");
+		for (const entry of (await readdir(srcDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+			if (!entry.isFile()) continue;
+			const content = await readFile(join(srcDir, entry.name), "utf8");
+			await writeFile(join(themesDir, entry.name), content, "utf8");
+			synced.push(entry.name);
+		}
+		return synced;
+	}
+	const entries = await fetchJson(`https://api.github.com/repos/${REPO}/contents/themes?ref=${ref}`);
 	for (const entry of entries) {
 		if (entry.type !== "file") continue;
 		const content = await fetchText(entry.download_url);
@@ -254,26 +332,37 @@ async function syncThemes(ref) {
 	return synced;
 }
 
-async function syncAuditScripts(ref) {
+async function syncAuditScripts(opts, ref) {
 	await mkdir(AUDITS_ROOT, { recursive: true });
 	const checksums = {};
 	for (const name of UPSTREAM_AUDIT_SCRIPTS) {
-		const url = `https://raw.githubusercontent.com/${REPO}/${ref}/packages/cli/src/commands/${name}`;
-		const src = await fetchText(url);
+		const src = opts.local
+			? await readFile(join(opts.local, "packages/cli/src/commands", name), "utf8")
+			: await fetchText(`https://raw.githubusercontent.com/${REPO}/${ref}/packages/cli/src/commands/${name}`);
 		await writeFile(join(AUDITS_ROOT, name), src, "utf8");
 		checksums[name] = { bytes: Buffer.byteLength(src, "utf8"), sha256: sha256(src).slice(0, 16) };
 	}
 	return checksums;
 }
 
-async function syncShaderTransitions(ref) {
+function runEsbuild(esbuildBin, args, nodePath) {
+	const env = { ...process.env };
+	if (nodePath) env.NODE_PATH = nodePath;
+	execFileSync(esbuildBin, args, { stdio: "inherit", env });
+}
+
+async function syncShaderTransitions(opts, ref, esbuildBin) {
 	await mkdir(RUNTIME_ROOT, { recursive: true });
-	const base = `https://raw.githubusercontent.com/${REPO}/${ref}/packages/shader-transitions/src`;
+	const readUpstream = async (rel) =>
+		opts.local
+			? readFile(join(opts.local, "packages/shader-transitions/src", rel), "utf8")
+			: fetchText(`https://raw.githubusercontent.com/${REPO}/${ref}/packages/shader-transitions/src/${rel}`);
+
 	const [commonTs, registryTs, webglTs, seamTs] = await Promise.all([
-		fetchText(`${base}/shaders/common.ts`),
-		fetchText(`${base}/shaders/registry.ts`),
-		fetchText(`${base}/webgl.ts`),
-		fetchText(`${base}/seamTransitionLoop.ts`),
+		readUpstream("shaders/common.ts"),
+		readUpstream("shaders/registry.ts"),
+		readUpstream("webgl.ts"),
+		readUpstream("seamTransitionLoop.ts"),
 	]);
 
 	const tmpDir = join(ROOT, ".tmp-shader-build");
@@ -294,28 +383,7 @@ async function syncShaderTransitions(ref) {
 	);
 
 	const outFile = join(RUNTIME_ROOT, "shader-transitions.js");
-	const esbuildCandidates = [
-		join(ROOT, "node_modules/.bin/esbuild"),
-		"/app/applet/node_modules/.bin/esbuild",
-		"esbuild",
-	];
-	let esbuildBin = null;
-	for (const c of esbuildCandidates) {
-		if (c === "esbuild" || existsSync(c)) {
-			try {
-				execFileSync(c, ["--version"], { stdio: "ignore" });
-				esbuildBin = c;
-				break;
-			} catch {
-				// try next
-			}
-		}
-	}
-	if (!esbuildBin) {
-		throw new Error("esbuild is required to bundle packages/shader-transitions/src into runtime/shader-transitions.js");
-	}
-
-	execFileSync(
+	runEsbuild(
 		esbuildBin,
 		[
 			join(tmpDir, "entry.ts"),
@@ -326,9 +394,8 @@ async function syncShaderTransitions(ref) {
 			"--target=es2020",
 			`--outfile=${outFile}`,
 		],
-		{ stdio: "inherit" },
+		opts.nodePath,
 	);
-
 	await rm(tmpDir, { recursive: true, force: true });
 
 	const bundled = await readFile(outFile, "utf8");
@@ -345,49 +412,192 @@ async function syncShaderTransitions(ref) {
 	};
 }
 
+async function bundleLocalCoreRuntimes(opts, ref, esbuildBin) {
+	if (!opts.local) return null;
+	await mkdir(RUNTIME_ROOT, { recursive: true });
+	const tmpDir = join(ROOT, ".tmp-hf-runtime-build");
+	await mkdir(tmpDir, { recursive: true });
+	const up = opts.local;
+
+	const specs = [
+		{
+			key: "pretext",
+			file: "hf-pretext.js",
+			globalName: "__piHfPretext",
+			format: "iife",
+			entry: [
+				`export { pretext } from ${JSON.stringify(join(up, "packages/core/src/text/pretext.ts"))};`,
+				`export { fitTextFontSize } from ${JSON.stringify(join(up, "packages/core/src/text/fitTextFontSize.ts"))};`,
+			].join("\n"),
+		},
+		{
+			key: "vfx",
+			file: "hf-vfx.js",
+			globalName: "__piHfVfx",
+			format: "iife",
+			entry: [
+				`export { initVfx, paintVfx, rebuildLostVfx } from ${JSON.stringify(join(up, "packages/core/src/runtime/vfx.ts"))};`,
+				`export { waitForPendingSeekCompletions } from ${JSON.stringify(join(up, "packages/core/src/runtime/adapters/seek-dispatch.ts"))};`,
+			].join("\n"),
+		},
+		{
+			key: "colorGrading",
+			file: "hf-color-grading.js",
+			globalName: "__piHfColorGrading",
+			format: "iife",
+			entry: [
+				`export { installAuthoredOpacityCapture, createColorGradingRuntime } from ${JSON.stringify(join(up, "packages/core/src/runtime/colorGrading.ts"))};`,
+			].join("\n"),
+		},
+		{
+			key: "audioFx",
+			file: "hf-audio-fx.js",
+			globalName: "__piHfAudioFx",
+			format: "iife",
+			entry: [
+				`export { parseAudioFxChain, HF_AUDIO_FX_ATTR } from ${JSON.stringify(join(up, "packages/core/src/audioFx.ts"))};`,
+				`export { parseAutomation, resolveAutomation, gainedVolumePoints, VOLUME_RANGE, HF_AUDIO_AUTOMATION_ATTR } from ${JSON.stringify(join(up, "packages/core/src/audioAutomation.ts"))};`,
+				`export { buildFxChain, chainNeedsWorklets, ensureAudioFxWorklets } from ${JSON.stringify(join(up, "packages/core/src/audio/audioFxGraph.ts"))};`,
+				`export { scheduleChainAutomation, scheduleParamLane, volumeLane } from ${JSON.stringify(join(up, "packages/core/src/audio/audioFxAutomation.ts"))};`,
+				`export { clampAudioGain } from ${JSON.stringify(join(up, "packages/core/src/audioGain.ts"))};`,
+			].join("\n"),
+		},
+		{
+			key: "lint",
+			file: "hf-lint.mjs",
+			brotli: true,
+			format: "esm",
+			entry: `export { lintHyperframeHtml, lintMediaUrls, shouldBlockRender } from ${JSON.stringify(join(up, "packages/lint/src/browser.ts"))};`,
+		},
+	];
+
+	const meta = {};
+	try {
+		for (const s of specs) {
+			const entryPath = join(tmpDir, `entry-${s.key}.ts`);
+			await writeFile(entryPath, s.entry, "utf8");
+			const outRawPath = s.brotli ? join(tmpDir, s.file) : join(RUNTIME_ROOT, s.file);
+			const args = [
+				entryPath,
+				"--bundle",
+				"--minify",
+				`--format=${s.format}`,
+				"--platform=browser",
+				"--target=es2020",
+				`--outfile=${outRawPath}`,
+			];
+			if (s.globalName) args.push(`--global-name=${s.globalName}`);
+			runEsbuild(esbuildBin, args, opts.nodePath);
+			const header = `/* Auto-generated by tools/sync-hyperframes.mjs from ${REPO}@${ref} */\n`;
+			const rawCode = header + (await readFile(outRawPath, "utf8"));
+			if (s.brotli) {
+				const br = brotliCompressSync(Buffer.from(rawCode, "utf8"), {
+					params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
+				});
+				const brPath = join(RUNTIME_ROOT, `${s.file}.br`);
+				await writeFile(brPath, br);
+				meta[s.key] = {
+					file: `${s.file}.br`,
+					rawBytes: Buffer.byteLength(rawCode, "utf8"),
+					brotliBytes: br.length,
+					sha256: sha256(br).slice(0, 16),
+				};
+			} else {
+				await writeFile(outRawPath, rawCode, "utf8");
+				meta[s.key] = {
+					file: s.file,
+					bytes: Buffer.byteLength(rawCode, "utf8"),
+					sha256: sha256(rawCode).slice(0, 16),
+				};
+			}
+		}
+	} finally {
+		await rm(tmpDir, { recursive: true, force: true });
+	}
+	return meta;
+}
+
+async function syncPortableSkill(opts, ref, skillName) {
+	const targetDir = join(SKILLS_ROOT, skillName);
+	await mkdir(targetDir, { recursive: true });
+	let count = 0;
+	if (opts.local) {
+		const srcSkillMd = join(opts.local, "skills", skillName, "SKILL.md");
+		if (existsSync(srcSkillMd)) {
+			const raw = await readFile(srcSkillMd, "utf8");
+			await writeFile(join(targetDir, "SKILL.md"), localizeUpstreamMarkdown(raw), "utf8");
+			count++;
+		}
+		count += await syncDirectoryMarkdown(
+			opts,
+			ref,
+			`skills/${skillName}/references`,
+			join(targetDir, "references"),
+		);
+	}
+	return count;
+}
+
 async function main() {
 	const opts = parseArgs(process.argv.slice(2));
-	const [commitInfo, latestRelease] = await Promise.all([
-		fetchJson(`https://api.github.com/repos/${REPO}/commits/${opts.ref}`),
-		fetchJson(`https://api.github.com/repos/${REPO}/releases/latest`).catch(() => ({ tag_name: "unknown" })),
-	]);
-	const pinnedSha = commitInfo.sha;
-	const tag = latestRelease.tag_name || opts.ref;
-	console.log(`Syncing ${REPO} @ ${pinnedSha.slice(0, 12)} (latest release: ${tag})`);
+	let pinnedSha;
+	let tag;
+	if (opts.local) {
+		pinnedSha = execFileSync("git", ["-C", opts.local, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+		tag = execFileSync("git", ["-C", opts.local, "tag", "--sort=-v:refname"], { encoding: "utf8" })
+			.trim()
+			.split("\n")[0] || opts.ref;
+	} else {
+		const [commitInfo, latestRelease] = await Promise.all([
+			fetchJson(`https://api.github.com/repos/${REPO}/commits/${opts.ref}`),
+			fetchJson(`https://api.github.com/repos/${REPO}/releases/latest`).catch(() => ({ tag_name: "unknown" })),
+		]);
+		pinnedSha = commitInfo.sha;
+		tag = latestRelease.tag_name || opts.ref;
+	}
+	console.log(`Syncing ${REPO} @ ${pinnedSha.slice(0, 12)} (release: ${tag}, mode: ${opts.local ? "local" : "remote"})`);
 
-	const registry = await syncRegistry(pinnedSha, opts.fullRegistry);
-	const themes = await syncThemes(pinnedSha);
+	const esbuildBin = findEsbuild(opts.esbuild);
+	const registry = await syncRegistry(opts, pinnedSha, opts.fullRegistry);
+	const themes = await syncThemes(opts, pinnedSha);
 
 	const hfRefsCount = await syncDirectoryMarkdown(
+		opts,
 		pinnedSha,
 		"skills/hyperframes/references",
 		join(SKILLS_ROOT, "hyperframes/references"),
 		DESKTOP_ONLY_HF_REFS,
 	);
 	const hfTypesCount = await syncDirectoryMarkdown(
+		opts,
 		pinnedSha,
 		"skills/hyperframes/references/types",
 		join(SKILLS_ROOT, "hyperframes/references/types"),
 	);
 	const regRefsCount = await syncDirectoryMarkdown(
+		opts,
 		pinnedSha,
 		"skills/hyperframes-registry/references",
 		join(SKILLS_ROOT, "hyperframes-registry/references"),
 		DESKTOP_ONLY_REG_REFS,
 	);
 	const regExCount = await syncDirectoryMarkdown(
+		opts,
 		pinnedSha,
 		"skills/hyperframes-registry/examples",
 		join(SKILLS_ROOT, "hyperframes-registry/examples"),
 	);
+	const slideshowCount = await syncPortableSkill(opts, pinnedSha, "slideshow");
+	const remotionCount = await syncPortableSkill(opts, pinnedSha, "remotion-to-hyperframes");
 
-	const lutsRaw = await fetchText(
-		`https://raw.githubusercontent.com/${REPO}/${pinnedSha}/skills/media-use/luts/index.json`,
-	);
+	const lutsRaw = opts.local
+		? await readFile(join(opts.local, "skills/media-use/luts/index.json"), "utf8")
+		: await fetchText(`https://raw.githubusercontent.com/${REPO}/${pinnedSha}/skills/media-use/luts/index.json`);
 	await writeFile(join(SKILLS_ROOT, "media-audio-sfx/luts/index.json"), lutsRaw, "utf8");
 
-	const audits = await syncAuditScripts(pinnedSha);
-	const shaders = await syncShaderTransitions(pinnedSha);
+	const audits = await syncAuditScripts(opts, pinnedSha);
+	const shaders = await syncShaderTransitions(opts, pinnedSha, esbuildBin);
+	const coreRuntimes = await bundleLocalCoreRuntimes(opts, pinnedSha, esbuildBin);
 
 	const lock = {
 		repo: REPO,
@@ -401,9 +611,12 @@ async function main() {
 			hyperframesTypes: hfTypesCount,
 			hyperframesRegistry: regRefsCount,
 			hyperframesRegistryExamples: regExCount,
+			slideshow: slideshowCount,
+			remotionToHyperframes: remotionCount,
 		},
 		runtime: {
 			shaderTransitions: shaders,
+			...(coreRuntimes || {}),
 			audits,
 		},
 		notes: [

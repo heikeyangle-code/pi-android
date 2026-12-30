@@ -71,9 +71,20 @@ internal object StudioClockCoreJs {
     }
     var hfApi = window.__hyperframes || {};
     var __piFrameSources = [];
+    if (typeof hfApi.assetUrl !== 'function') {
+      hfApi.assetUrl = function(path){
+        try { return new URL(String(path || ''), document.baseURI).href; } catch(_) { return String(path || ''); }
+      };
+    }
     if (typeof hfApi.getVariables !== 'function') {
       hfApi.getVariables = function(){
         var src = window.__hfVariables || window.__hyperframesVars;
+        return (src && typeof src === 'object') ? Object.assign({}, src) : {};
+      };
+    }
+    if (typeof hfApi.getDeclaredVariableSources !== 'function') {
+      hfApi.getDeclaredVariableSources = function(){
+        var src = window.__hfDeclaredVariableSources;
         return (src && typeof src === 'object') ? Object.assign({}, src) : {};
       };
     }
@@ -90,7 +101,129 @@ internal object StudioClockCoreJs {
     }
     window.__hfHasFrameSources = function(){ return __piFrameSources.length > 0; };
     window.__piGetFrameSources = function(){ return __piFrameSources; };
-    if (typeof hfApi.fitTextFontSize !== 'function') {
+    if (typeof hfApi.createFilmBridge !== 'function') {
+      hfApi.createFilmBridge = function(options){
+        options = options || {};
+        var iframe = options.iframe;
+        var runnerHtml = options.runnerHtml || '';
+        var loadPayload = options.load || {};
+        var PREFIX = 'appifact-film:';
+        var perms = String(iframe && iframe.getAttribute ? (iframe.getAttribute('sandbox') || '') : '').split(/\s+/);
+        if (perms.indexOf('allow-scripts') < 0 || perms.indexOf('allow-same-origin') >= 0) {
+          throw new Error('Film runners require sandbox="allow-scripts" without allow-same-origin');
+        }
+        var seq = 0, loaded = false, disposed = false, failure = null, pending = null;
+        var resolveReady, rejectReady;
+        var ready = new Promise(function(res, rej){ resolveReady = res; rejectReady = rej; });
+        ready.catch(function(){});
+        var fail = function(err){
+          failure = err;
+          clearTimeout(startupTimer);
+          rejectReady(err);
+          if (pending) {
+            clearTimeout(pending.timer);
+            pending.reject(err);
+            pending = null;
+          }
+        };
+        var startupTimer = setTimeout(function(){ fail(new Error('Film runner did not become ready within 20 s')); }, 20000);
+        var send = function(msg){
+          try {
+            var target = iframe && iframe.contentWindow;
+            if (!target) throw new Error('Film runner window is unavailable');
+            target.postMessage(msg, '*');
+          } catch (e) { fail(e); }
+        };
+        var receive = function(ev){
+          if (disposed || failure || !iframe || ev.source !== iframe.contentWindow || ev.origin !== 'null') return;
+          var d = ev.data;
+          if (!d || typeof d !== 'object' || !('type' in d)) return;
+          if (d.type === PREFIX + 'hello') {
+            if (loaded) { fail(new Error('Film runner reloaded; recreate the bridge before seeking')); return; }
+            loaded = true;
+            send(Object.assign({}, loadPayload, { type: PREFIX + 'load' }));
+          } else if (d.type === PREFIX + 'ready' && loaded) {
+            clearTimeout(startupTimer);
+            resolveReady();
+          } else if (d.type === PREFIX + 'error') {
+            fail(new Error('message' in d ? String(d.message) : 'Film runner failed'));
+          } else if ((d.type === PREFIX + 'frame' || d.type === PREFIX + 'frame-error') && pending && d.seq === pending.seq) {
+            var req = pending;
+            pending = null;
+            clearTimeout(req.timer);
+            if (d.type === PREFIX + 'frame-error') req.reject(new Error('message' in d ? String(d.message) : 'Film frame failed'));
+            else req.resolve();
+          }
+        };
+        window.addEventListener('message', receive);
+        iframe.srcdoc = runnerHtml;
+        return {
+          ready: ready,
+          render: function(time){
+            return ready.then(function(){
+              if (failure) throw failure;
+              if (pending) throw new Error('Film seeks must be serialized; use registerFrameSource');
+              var mySeq = ++seq;
+              return new Promise(function(res, rej){
+                var timer = setTimeout(function(){ fail(new Error('Film frame did not arrive within 15 s')); }, 15000);
+                pending = { seq: mySeq, resolve: res, reject: rej, timer: timer };
+                send({ type: PREFIX + 'frame', t: time, seq: mySeq });
+              });
+            });
+          },
+          dispose: function(){
+            if (disposed) return;
+            disposed = true;
+            window.removeEventListener('message', receive);
+            fail(new Error('Film bridge was disposed'));
+            try { iframe.srcdoc = ''; } catch(_){}
+          }
+        };
+      };
+    }
+    var __piRuntimeDataRetained = {};
+    var __piRuntimeDataHandlers = {};
+    var __piRuntimeDataGen = {};
+    var __piValidChannelRe = /^[a-z][a-z0-9-]{0,63}$/;
+    function __piDeliverRuntimeData(channel, item){
+      var h = __piRuntimeDataHandlers[channel];
+      if (typeof h !== 'function') return;
+      try { Promise.resolve(h(item.payload)).catch(function(){}); } catch(_){}
+    }
+    if (typeof hfApi.registerRuntimeDataHandler !== 'function') {
+      hfApi.registerRuntimeDataHandler = function(channel, handler){
+        if (!__piValidChannelRe.test(String(channel || ''))) throw new Error('Invalid HyperFrames runtime-data channel: ' + channel);
+        __piRuntimeDataHandlers[channel] = handler;
+        if (Object.prototype.hasOwnProperty.call(__piRuntimeDataRetained, channel)) {
+          __piDeliverRuntimeData(channel, __piRuntimeDataRetained[channel]);
+        }
+        return function(){
+          if (__piRuntimeDataHandlers[channel] === handler) delete __piRuntimeDataHandlers[channel];
+        };
+      };
+    }
+    if (typeof hfApi.setRuntimeData !== 'function') {
+      hfApi.setRuntimeData = function(channel, payload, requestId){
+        if (!__piValidChannelRe.test(String(channel || ''))) return;
+        var gen = (__piRuntimeDataGen[channel] || 0) + 1;
+        __piRuntimeDataGen[channel] = gen;
+        var entry = { payload: payload, requestId: requestId || 0, generation: gen };
+        __piRuntimeDataRetained[channel] = entry;
+        __piDeliverRuntimeData(channel, entry);
+      };
+    }
+    if (typeof hfApi.clearRuntimeData !== 'function') {
+      hfApi.clearRuntimeData = function(channel, requestId){
+        if (!__piValidChannelRe.test(String(channel || ''))) return;
+        delete __piRuntimeDataRetained[channel];
+        var gen = (__piRuntimeDataGen[channel] || 0) + 1;
+        __piRuntimeDataGen[channel] = gen;
+        __piDeliverRuntimeData(channel, { payload: undefined, requestId: requestId || 0, generation: gen });
+      };
+    }
+    if (window.__piHfPretext && typeof window.__piHfPretext.fitTextFontSize === 'function') {
+      hfApi.fitTextFontSize = window.__piHfPretext.fitTextFontSize;
+    } else if (typeof hfApi.fitTextFontSize !== 'function') {
       hfApi.fitTextFontSize = function(text, opts){
         opts = opts || {};
         var family = opts.fontFamily || 'sans-serif';
@@ -110,11 +243,143 @@ internal object StudioClockCoreJs {
         return { fontSize: chosen, width: measured };
       };
     }
-    if (!hfApi.pretext) {
+    if (window.__piHfPretext && window.__piHfPretext.pretext) {
+      hfApi.pretext = window.__piHfPretext.pretext;
+    } else if (!hfApi.pretext) {
       hfApi.pretext = { measureWidth: measureTextWidth };
     }
     window.__hyperframes = hfApi;
+    window.__hfReseekGpu = function(time){
+      var t = Math.max(0, Number(time) || 0);
+      window.__hfThreeTime = t;
+      window.__hfTypegpuTime = t;
+      try {
+        window.dispatchEvent(new CustomEvent('hf-seek', { detail: { time: t, ms: Math.round(t * 1000) } }));
+      } catch(_){}
+    };
   })();
+
+  // Upstream GSAP wiggle(n, type, amplitude) ease patch (mirrors runtime/wiggleEase.ts)
+  var __piWiggleTokenRe = /^\s*wiggle\(\s*(\d+)\s*,\s*(easeOut|easeInOut|anticipate|uniform)\s*(?:,\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*)?\)\s*$/;
+  var __piWiggleCache = {};
+  function __piResolveWiggleEase(ease){
+    if (typeof ease !== 'string') return null;
+    var m = __piWiggleTokenRe.exec(ease);
+    if (!m) return null;
+    var wiggles = Number(m[1]);
+    if (!Number.isSafeInteger(wiggles) || wiggles < 1) return null;
+    var type = m[2];
+    var amp = m[3] !== undefined ? Number(m[3]) : undefined;
+    if (amp !== undefined && (!Number.isFinite(amp) || amp < 0 || amp > 1)) return null;
+    var key = wiggles + ':' + type + ':' + (amp === undefined ? 'd' : amp);
+    if (__piWiggleCache[key]) return __piWiggleCache[key];
+    var peak = amp !== undefined ? amp : (type === 'easeInOut' ? 0.08 : type === 'uniform' ? 0.14 : type === 'anticipate' ? 0.12 : 0.16);
+    var dir = type === 'anticipate' ? -1 : 1;
+    var TAU = Math.PI * 2;
+    var fn = function(p){
+      if (!Number.isFinite(p)) return p;
+      if (p <= 0) return 0;
+      if (p >= 1) return 1;
+      var env = type === 'easeInOut' ? peak * Math.sin(Math.PI * p) : type === 'uniform' ? peak : peak * (1 - p);
+      return p + dir * env * Math.sin(TAU * wiggles * p);
+    };
+    __piWiggleCache[key] = fn;
+    return fn;
+  }
+  function __piEnsureWiggleEase(){
+    try {
+      var g = window.gsap;
+      if (!g || typeof g.parseEase !== 'function' || g.parseEase.__piWiggleWrapped) return;
+      var origParse = g.parseEase.bind(g);
+      var wrapped = function(ease){
+        if (typeof ease === 'string') {
+          var w = __piResolveWiggleEase(ease);
+          if (w) return w;
+        }
+        return origParse.apply(null, arguments);
+      };
+      wrapped.__piWiggleWrapped = true;
+      g.parseEase = wrapped;
+    } catch(_){}
+  }
+
+  // Upstream Three.js DefaultLoadingManager + deterministic Clock adapter (mirrors runtime/adapters/three.ts)
+  var __piThreeMgrHooked = null;
+  var __piThreePending = null;
+  var __piThreeUserOnStart = null;
+  var __piThreeUserOnLoad = null;
+  function __piArmThreePending(mgr){
+    if (__piThreePending || !mgr || mgr.itemsTotal <= mgr.itemsLoaded) return;
+    __piThreePending = new Promise(function(resolve){
+      mgr.onLoad = function(){
+        try { if (typeof __piThreeUserOnLoad === 'function') __piThreeUserOnLoad.call(this); } finally {
+          __piThreePending = null;
+          mgr.onLoad = __piThreeUserOnLoad || null;
+          resolve();
+        }
+      };
+    });
+  }
+  function __piEnsureThreeAdapter(){
+    try {
+      var T = window.THREE;
+      if (!T) return;
+      var mgr = T.DefaultLoadingManager;
+      if (mgr && typeof mgr === 'object' && typeof mgr.itemsLoaded === 'number' && typeof mgr.itemsTotal === 'number') {
+        if (__piThreeMgrHooked !== mgr) {
+          __piThreeMgrHooked = mgr;
+          __piThreeUserOnStart = mgr.onStart || null;
+          __piThreeUserOnLoad = mgr.onLoad || null;
+          mgr.onStart = function(url, loaded, total){
+            try { if (typeof __piThreeUserOnStart === 'function') __piThreeUserOnStart.call(this, url, loaded, total); } finally {
+              __piArmThreePending(mgr);
+            }
+          };
+        }
+        __piArmThreePending(mgr);
+      }
+      if (T.Clock && T.Clock.prototype && !T.Clock.prototype.__piDeterministicPatched) {
+        var origElapsed = T.Clock.prototype.getElapsedTime;
+        var origDelta = T.Clock.prototype.getDelta;
+        T.Clock.prototype.getElapsedTime = function(){
+          if (typeof window.__hfThreeTime === 'number' && isFinite(window.__hfThreeTime)) {
+            this.elapsedTime = window.__hfThreeTime;
+            return window.__hfThreeTime;
+          }
+          return origElapsed.call(this);
+        };
+        T.Clock.prototype.getDelta = function(){
+          if (typeof window.__hfThreeTime === 'number' && isFinite(window.__hfThreeTime)) {
+            var prev = typeof this.__piLastThreeTime === 'number' ? this.__piLastThreeTime : 0;
+            var dt = Math.max(0, window.__hfThreeTime - prev);
+            this.__piLastThreeTime = window.__hfThreeTime;
+            this.elapsedTime = window.__hfThreeTime;
+            return dt;
+          }
+          return origDelta.call(this);
+        };
+        T.Clock.prototype.__piDeterministicPatched = true;
+      }
+    } catch(_){}
+  }
+
+  // Upstream VFX & Color Grading lazy runtime holders (0ms overhead when bundles are not injected)
+  window.__piColorGradingRuntime = window.__piColorGradingRuntime || null;
+  window.__piVfxInited = false;
+  function __piEnsureColorGradingAndVfx(){
+    try {
+      if (window.__piHfColorGrading && !window.__piColorGradingRuntime && typeof window.__piHfColorGrading.createColorGradingRuntime === 'function') {
+        window.__piColorGradingRuntime = window.__piHfColorGrading.createColorGradingRuntime();
+      }
+    } catch(_){}
+    try {
+      if (window.__piHfVfx && !window.__piVfxInited && typeof window.__piHfVfx.initVfx === 'function') {
+        window.__piVfxInited = true;
+        window.__piHfVfx.initVfx(document.body || document.documentElement, window.__HF_FPS || 30);
+      }
+    } catch(_){}
+  }
+
   var __piDecodedImgs = (typeof WeakSet === 'function') ? new WeakSet() : null;
   var __piDecodedSrc = (typeof WeakMap === 'function') ? new WeakMap() : null;
   var __piNudgeTick = 0;
@@ -172,6 +437,13 @@ internal object StudioClockCoreJs {
   };
   window.__piStudioWaitReady = function(){
     if (window.__piStudioAssetsReady) return;
+    __piEnsureWiggleEase();
+    __piEnsureThreeAdapter();
+    __piEnsureColorGradingAndVfx();
+    if (window.__piHfPretext && window.__hyperframes) {
+      if (window.__piHfPretext.pretext) window.__hyperframes.pretext = window.__piHfPretext.pretext;
+      if (typeof window.__piHfPretext.fitTextFontSize === 'function') window.__hyperframes.fitTextFontSize = window.__piHfPretext.fitTextFontSize;
+    }
     var tasks = [];
     try {
       if (document.fonts) {
@@ -215,6 +487,37 @@ internal object StudioClockCoreJs {
       }
     } catch(e){}
     try {
+      if (__piThreePending) tasks.push(__piBounded(__piThreePending, 8000));
+    } catch(e){}
+    try {
+      if (Array.isArray(window.__hfD3) && window.__hfD3.length > 0) {
+        for (var d3i = 0; d3i < window.__hfD3.length; d3i++) {
+          var tr = window.__hfD3[d3i];
+          if (tr && typeof tr.end === 'function') {
+            tasks.push(__piBounded(tr.end(), 6000));
+          }
+        }
+      }
+    } catch(e){}
+    try {
+      if (Array.isArray(window.__hfLottie) && window.__hfLottie.length > 0) {
+        for (var lri = 0; lri < window.__hfLottie.length; lri++) {
+          var la = window.__hfLottie[lri];
+          if (la && la.isLoaded === false && typeof la.addEventListener === 'function') {
+            tasks.push(__piBounded(new Promise(function(res){
+              var done = function(){ try { la.removeEventListener('load', done); } catch(_){} res(); };
+              try { la.addEventListener('load', done); } catch(_) { res(); }
+            }), 4000));
+          }
+        }
+      }
+    } catch(e){}
+    try {
+      if (window.__piColorGradingRuntime && typeof window.__piColorGradingRuntime.waitForActiveLuts === 'function') {
+        tasks.push(__piBounded(window.__piColorGradingRuntime.waitForActiveLuts(), 8000));
+      }
+    } catch(e){}
+    try {
       if (window.__piVideoHub && typeof window.__piVideoHub.warmup === 'function') {
         tasks.push(__piBounded(window.__piVideoHub.warmup(), 8000));
       }
@@ -233,11 +536,105 @@ internal object StudioClockCoreJs {
     if (raw == null) return null;
     var s = String(raw).trim().toLowerCase();
     if (!s) return null;
+    if (s.indexOf(':') >= 0) {
+      var parts = s.split(':');
+      if (parts.length === 2) {
+        var m = parseFloat(parts[0]), sc = parseFloat(parts[1]);
+        if (isFinite(m) && isFinite(sc) && m >= 0 && sc >= 0) return m * 60 + sc;
+      } else if (parts.length === 3) {
+        var h = parseFloat(parts[0]), m3 = parseFloat(parts[1]), s3 = parseFloat(parts[2]);
+        if (isFinite(h) && isFinite(m3) && isFinite(s3) && h >= 0 && m3 >= 0 && s3 >= 0) return h * 3600 + m3 * 60 + s3;
+      }
+      return null;
+    }
     if (s.endsWith('ms')) { var mv = parseFloat(s.slice(0, -2)); return isNaN(mv) ? null : mv / 1000.0; }
     if (s.endsWith('s')) { var sv = parseFloat(s.slice(0, -1)); return isNaN(sv) ? null : sv; }
-    var v = parseFloat(s);
-    return isNaN(v) ? null : v;
+    if (s.endsWith('m')) { var mn = parseFloat(s.slice(0, -1)); return isNaN(mn) ? null : mn * 60.0; }
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) {
+      var v = parseFloat(s);
+      return isNaN(v) ? null : v;
+    }
+    return null;
   }
+  var __piRefIdRe = /^[A-Za-z0-9_.:-]+$/;
+  var __piRefOffRe = /^([A-Za-z0-9_.:-]+)\s*([+-])\s*(\d+(?:\.\d+)?)\s*(ms|s)?$/i;
+  function __piIsElementHiddenAttr(el){
+    if (!el || !el.hasAttribute) return false;
+    if (!el.hasAttribute('data-hidden')) return false;
+    return String(el.getAttribute('data-hidden') || '').trim().toLowerCase() !== 'false';
+  }
+  function __piResolveCompositionAbsStartSec(el){
+    if (!el) return 0;
+    var stamped = el.getAttribute && el.getAttribute('data-hf-comp-start-sec');
+    if (stamped !== null && stamped !== '') {
+      var sv = parseSec(stamped);
+      if (sv !== null) return Math.max(0, sv);
+    }
+    var acc = 0;
+    var cur = el;
+    var root = __piCompRootCache || document.querySelector('[data-composition-id]');
+    while (cur && cur.nodeType === 1) {
+      if (cur !== root && cur.hasAttribute && cur.hasAttribute('data-composition-id') && cur.hasAttribute('data-start')) {
+        acc += __piResolveLocalStartSec(cur, []);
+      }
+      cur = cur.parentElement;
+    }
+    return Math.max(0, acc);
+  }
+  function __piResolvePlaybackStartSec(el){
+    if (!el || !el.getAttribute) return 0;
+    var stamped = el.getAttribute('data-hf-playback-start-sec');
+    if (stamped !== null && stamped !== '') {
+      var sv = parseSec(stamped);
+      if (sv !== null && sv > 0) return sv;
+    }
+    var own = parseSec(el.getAttribute('data-playback-start'));
+    return (own !== null && own > 0) ? own : 0;
+  }
+  function __piResolveLocalStartSec(el, visiting){
+    if (!el || !el.getAttribute) return 0;
+    if (visiting.indexOf(el) >= 0) return 0;
+    var raw = String(el.getAttribute('data-start') || '').trim();
+    if (!raw) return 0;
+    var num = parseSec(raw);
+    if (num !== null) return Math.max(0, num);
+    var refId = null, offset = 0;
+    if (__piRefIdRe.test(raw)) {
+      refId = raw;
+    } else {
+      var m = __piRefOffRe.exec(raw);
+      if (m) {
+        refId = m[1];
+        var mag = parseFloat(m[3]);
+        if (m[4] && m[4].toLowerCase() === 'ms') mag /= 1000.0;
+        offset = m[2] === '-' ? -mag : mag;
+      }
+    }
+    if (!refId) return 0;
+    visiting.push(el);
+    try {
+      var target = document.getElementById(refId) || document.querySelector('[data-composition-id="' + refId.replace(/"/g, '\\"') + '"]');
+      if (!target) return 0;
+      var tStart = __piResolveLocalStartSec(target, visiting);
+      var tDur = parseSec(target.getAttribute('data-duration'));
+      if (tDur === null) {
+        var tEnd = parseSec(target.getAttribute('data-end'));
+        if (tEnd !== null && tEnd > tStart) tDur = tEnd - tStart;
+      }
+      return Math.max(0, tStart + (tDur !== null && tDur > 0 ? tDur : 0) + offset);
+    } finally {
+      visiting.pop();
+    }
+  }
+  function __piResolveElementStartSec(el){
+    if (!el) return 0;
+    var local = __piResolveLocalStartSec(el, []);
+    var parentComp = el.parentElement && el.parentElement.closest ? el.parentElement.closest('[data-composition-id]') : null;
+    var ancestor = parentComp ? __piResolveCompositionAbsStartSec(parentComp) : 0;
+    return Math.max(0, ancestor + local);
+  }
+  window.__hfResolveMediaStartSeconds = __piResolveElementStartSec;
+
   var __piTimedNodesCache = null;
   var __piCompRootCache = null;
   var __piTimedNodesDirty = true;
@@ -250,7 +647,7 @@ internal object StudioClockCoreJs {
       var nodes = __piTimedNodesCache;
       var root = __piCompRootCache;
       if (!nodes || __piTimedNodesDirty || !__piDomObserver) {
-        nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration], [data-start][data-end]');
+        nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-composition-id][data-start], [data-start][data-duration], [data-start][data-end]');
         root = document.querySelector('[data-composition-id]');
         __piTimedNodesCache = nodes;
         __piCompRootCache = root;
@@ -262,11 +659,15 @@ internal object StudioClockCoreJs {
       var entries = [];
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
-        if (el === root || el.hasAttribute('data-composition-id')) continue;
-        var startSec = parseSec(el.getAttribute('data-start'));
-        if (startSec === null) startSec = 0;
+        if (el === root) continue;
+        if (__piIsElementHiddenAttr(el)) continue;
+        var startSec = __piResolveElementStartSec(el);
         var durSec = parseSec(el.getAttribute('data-duration'));
         var endSec = parseSec(el.getAttribute('data-end'));
+        if (endSec !== null) {
+          var parentComp = el.parentElement && el.parentElement.closest ? el.parentElement.closest('[data-composition-id]') : null;
+          if (parentComp && parentComp !== root) endSec += __piResolveCompositionAbsStartSec(parentComp);
+        }
         if (endSec === null && durSec !== null) endSec = startSec + durSec;
         var active = (sec >= startSec - 0.0005) && (endSec === null || sec < endSec - 0.0005);
         if (active) activeCount++;
@@ -403,10 +804,11 @@ internal object StudioClockCoreJs {
       // Internal `<canvas data-pi-video="1">` is tracked explicitly via `window.__piVideoPaintRev` so
       // duplicate/slow-mo video frames still benefit from zero-cost OES frame reuse!
       if (__piDynamicContentDirty || !__piDomObserver) {
-        __piDynamicContentCache = Boolean(document.querySelector('canvas:not([data-pi-video="1"]), animate, animateTransform, animateMotion'));
+        __piDynamicContentCache = Boolean(document.querySelector('canvas:not([data-pi-video="1"]), animate, animateTransform, animateMotion, [data-vfx-chain], [data-color-grading], [data-color-group], hf-color-group'));
         __piDynamicContentDirty = false;
       }
       if (__piDynamicContentCache) return null;
+      if (window.__piHfVfx || window.__piColorGradingRuntime) return null;
       if (Array.isArray(window.__hfLottie) && window.__hfLottie.length > 0) return null;
       if (window.lottie && typeof window.lottie.getRegisteredAnimations === 'function' && window.lottie.getRegisteredAnimations().length > 0) return null;
       if (Array.isArray(window.__hfAnime) && window.__hfAnime.length > 0) return null;

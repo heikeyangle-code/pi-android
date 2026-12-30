@@ -341,6 +341,8 @@ internal object StudioAudioTrackSequencer {
                 emptyList()
             }
 
+            val trackSpeedProvider = StudioMedia3Effects.buildSpeedProvider(track.speed, track.speedSegments)
+
             if (unrolledSlices.isNotEmpty()) {
                 for (slice in unrolledSlices) {
                     val mediaBuilder = MediaItem.Builder().setUri(uri)
@@ -360,6 +362,7 @@ internal object StudioAudioTrackSequencer {
                     val editedAudio = EditedMediaItem.Builder(mediaBuilder.build())
                         .setRemoveVideo(true)
                         .apply {
+                            if (trackSpeedProvider != null) setSpeed(SpeedParameters(trackSpeedProvider, track.maintainPitch))
                             if (trackProcs.isNotEmpty()) {
                                 setEffects(Effects(trackProcs, emptyList()))
                             }
@@ -374,15 +377,27 @@ internal object StudioAudioTrackSequencer {
             val canLoop = track.loop && hasPrimaryDurationReference && track.timelineStartMs == 0L
             val effectiveOutMs: Long? = when {
                 track.outMs != null && track.outMs > track.inMs -> {
-                    val requestedLen = track.outMs - track.inMs
-                    if (hasPrimaryDurationReference && requestedLen > remainingCompMs) {
-                        track.inMs + remainingCompMs
+                    val mappedLen = StudioMedia3Effects.computeSpeedMappedDurationMs(
+                        rawDurationMs = (track.outMs - track.inMs).coerceAtLeast(1L),
+                        baseSpeed = track.speed,
+                        segments = track.speedSegments,
+                    )
+                    if (hasPrimaryDurationReference && mappedLen > remainingCompMs) {
+                        track.inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(
+                            outputLocalMs = remainingCompMs,
+                            baseSpeed = track.speed,
+                            segments = track.speedSegments,
+                        ).coerceAtLeast(1L)
                     } else {
                         track.outMs
                     }
                 }
                 !canLoop && (hasPrimaryDurationReference || track.durationMs != null) ->
-                    track.inMs + maxAllowedDurMs
+                    track.inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(
+                        outputLocalMs = maxAllowedDurMs,
+                        baseSpeed = track.speed,
+                        segments = track.speedSegments,
+                    ).coerceAtLeast(1L)
                 else -> null
             }
             val mediaBuilder = MediaItem.Builder().setUri(uri)
@@ -394,8 +409,13 @@ internal object StudioAudioTrackSequencer {
                 }
                 mediaBuilder.setClippingConfiguration(clipCfg.build())
             }
-            val trackDur = effectiveOutMs?.let { (it - track.inMs).coerceAtLeast(100L) }
-                ?: maxAllowedDurMs
+            val trackDur = effectiveOutMs?.let {
+                StudioMedia3Effects.computeSpeedMappedDurationMs(
+                    rawDurationMs = (it - track.inMs).coerceAtLeast(1L),
+                    baseSpeed = track.speed,
+                    segments = track.speedSegments,
+                ).coerceAtLeast(100L)
+            } ?: maxAllowedDurMs
             val trackProcs = buildTrackProcessors(
                 itemLocalOffsetMs = 0L,
                 itemTimelineStartMs = track.timelineStartMs,
@@ -404,6 +424,7 @@ internal object StudioAudioTrackSequencer {
             val editedAudio = EditedMediaItem.Builder(mediaBuilder.build())
                 .setRemoveVideo(true)
                 .apply {
+                    if (trackSpeedProvider != null) setSpeed(SpeedParameters(trackSpeedProvider, track.maintainPitch))
                     if (trackProcs.isNotEmpty()) {
                         setEffects(Effects(trackProcs, emptyList()))
                     }

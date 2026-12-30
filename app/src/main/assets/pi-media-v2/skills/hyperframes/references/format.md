@@ -81,7 +81,7 @@ The detail behind the contract in `SKILL.md`. Full references: `pimedia docs com
 | `data-media-start`                             | Offset into the source media (a trim)                                                               |
 | `data-playback-rate`                           | Constant speed, 0.1–10; speech 0.85–1.15 (`motion.md`)                                              |
 | `data-has-audio="true"`                        | A `<video>` keeps its own sound; a timed `<video>` with neither this nor `muted` fails lint         |
-| `data-volume`, `data-fade-in`, `data-fade-out` | Gain (1 = 0 dB, up to 3.98 = +12 dB) and edge fades; `volume`/`rate` envelopes use `data-automation`, ducking uses `data-auto-duck` / `data-duck-db` / `data-duck-windows` (`media-audio-sfx`) |
+| `data-volume`, `data-fade-in`, `data-fade-out` | Gain (1 = 0 dB, up to 3.98 = +12 dB) and edge fades; envelopes use `data-automation` (`media-audio-sfx`) |
 | `data-link`, `data-sync-origin`                | A video and audio edited as one (see Linked clips)                                                  |
 | `data-hidden`                                  | Hidden in preview and render; reversible                                                            |
 | `data-no-timeline`                             | On the root of a still composition: no timeline to wait for                                         |
@@ -97,8 +97,9 @@ The detail behind the contract in `SKILL.md`. Full references: `pimedia docs com
 
 ## Variables
 
-- Declare an array of `{id, type, label, default}`: the video's own on `index.html`'s `<html>`, a scene or block file's on that file's `<html>` (or root element), where they stay inside each mount. Types: `string` (`placeholder`, `maxLength`), `number` (`min`, `max`, `step`, `unit`), `color`, `boolean`, `enum` (`options: [{value, label}]`).
+- Declare an array of `{id, type, label, default}` in `data-composition-variables`: the video's own on `index.html`'s `<html>`, a scene or block file's on that file's `<html>` (or root element), where they stay inside each mount. Types: `string` (`placeholder`, `maxLength`), `number` (`min`, `max`, `step`, `unit`), `color`, `boolean`, `enum` (`options: [{value, label}]`), `font`, `image` (a video or audio link is a `string`).
 - Bind without script: `data-var-text="id"`, `data-var-src="id"` (keep a real fallback `src` on media with audio), `var(--id)` in CSS; for logic, `window.__hyperframes.getVariables()` once at init.
+- A bound id that is not declared silently keeps its fallback (`unknown_variable_binding`). Declare, then bind: `<html data-composition-variables='[{"id":"headline","type":"string","label":"Headline","default":"Hello"}]'>` … `<h1 data-var-text="headline">Hello</h1>`.
 - Values are an object keyed by id. A host's `data-variable-values` sets one mount; Studio's Variables panel and batch renders set only the root's variables, so to vary a block, change its host's values. Variables can't change the root's `data-duration`.
 
 ## Fonts
@@ -117,7 +118,7 @@ The detail behind the contract in `SKILL.md`. Full references: `pimedia docs com
 - A fill on the composition root is dropped when the video has shader transitions or HDR media; put it on a full-bleed child.
 - `data-start="intro + 0.5"` starts after `intro` ends (spaces required). A typo, a missing id or a cycle silently resolves to 0, so snapshot what you time this way.
 - A clip nested inside another timed element counts its `data-start` from the composition, not from that element, and shows only while that element shows. `timeline` lists it under its parent and warns `never visible` when the windows miss (`lint`: `nested_clip_never_visible`).
-- `pimedia timeline --json` lists every clip by kind with `absStart`, `absEnd`, `file`, `src`, `playbackRate`, `nested`, `host` and `durationSource`: read it instead of opening every file. It reads one level of nesting (a deeper scene shows `children=unread`); `laneError` means a `data-automation` that doesn't parse (note: desktop Web Audio `data-fx-chain` is not supported on Android Media3).
+- `pimedia timeline --json` lists every clip by kind with `absStart`, `absEnd`, `file`, `src`, `playbackRate`, `nested`, `host` and `durationSource`: read it instead of opening every file. It reads one level of nesting (a deeper scene shows `children=unread`); `laneError` means a `data-automation` or `data-fx-chain` that doesn't parse.
 
 ## Adding media
 

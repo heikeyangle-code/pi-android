@@ -571,7 +571,15 @@ class StudioV4EngineTest {
             DeviceBridgeController.resolveSkillNamesForCapabilities(true, listOf("media_library")),
         )
         assertEquals(
-            listOf("android-media", "hyperframes", "hyperframes-registry", "media-audio-sfx", "reverse-any-video"),
+            listOf(
+                "android-media",
+                "hyperframes",
+                "hyperframes-registry",
+                "media-audio-sfx",
+                "reverse-any-video",
+                "slideshow",
+                "remotion-to-hyperframes",
+            ),
             DeviceBridgeController.resolveSkillNamesForCapabilities(true, listOf("video_engine")),
         )
     }
@@ -1951,7 +1959,7 @@ class StudioV4EngineTest {
     }
 
     @Test
-    fun `compileHyperFramesHtml parses data-automation volume and rate lanes, data-duck-windows, and warns on data-fx-chain`() {
+    fun `compileHyperFramesHtml parses data-automation volume, rate, fx lanes, data-duck-windows, and data-fx-chain`() {
         val html = """
             <!doctype html>
             <html>
@@ -1988,7 +1996,7 @@ class StudioV4EngineTest {
         assertEquals(1.414f, sp!!.getSpeed(2_000_000L), 0.12f)
         assertEquals(2.0f, sp.getSpeed(4_500_000L), 0.05f)
 
-        // Audio track data-duck-windows + data-automation volume lane
+        // Audio track data-duck-windows + data-automation volume lane + Web Audio FX baker binding
         assertEquals(1, ir.audioTracks.size)
         val bgm = ir.audioTracks[0]
         assertTrue("data-duck-windows implies autoDuck=true", bgm.autoDuck)
@@ -1998,10 +2006,10 @@ class StudioV4EngineTest {
         assertEquals(1500L, bgm.volumeAutomation[1].timeMs)
         assertEquals(0.25f, bgm.volumeAutomation[1].value, 1e-4f)
         assertEquals(0.5f, bgm.volumeAutomation[1].curve, 1e-4f)
-
-        // Unsupported desktop Web Audio data-fx-chain and fx.* lane emit explicit warnings
-        val fxWarnings = ir.issues.filter { it.rule == "unsupported-web-audio-fx" }
-        assertTrue("Expected warnings for data-fx-chain and fx.* target", fxWarnings.size >= 2)
+        assertTrue("data-fx-chain must be preserved for StudioWebAudioFxBaker", bgm.audioFxChainJson?.contains("highpass") == true)
+        assertTrue("fx.* automation must be preserved for StudioWebAudioFxBaker", bgm.audioFxAutomationJson?.contains("fx.n1.gain") == true)
+        assertTrue("StudioWebAudioFxBaker must detect FX tracks", StudioWebAudioFxBaker.needsBaking(ir))
+        assertTrue("Web Audio FX must no longer emit unsupported warnings", ir.issues.none { it.rule == "unsupported-web-audio-fx" })
 
         // Changing volumeAutomation MUST invalidate contentFingerprint
         val irChanged = StudioHyperFramesCompiler.compileHyperFramesHtml(html.replace("0.25", "0.5"), baseDir = null)

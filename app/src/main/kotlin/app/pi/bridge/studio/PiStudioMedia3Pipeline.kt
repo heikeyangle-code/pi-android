@@ -386,10 +386,47 @@ internal object StudioMedia3Pipeline {
         onWebViewFrameProgress: ((Long) -> Unit)? = null,
         onWebViewEffectAttached: (() -> Unit)? = null,
     ): Composition {
-        val sequences = ArrayList<EditedMediaItemSequence>()
         val isPassthrough = !forceNoPassthrough &&
             plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH &&
             frameTap == null
+        val bakedIr = if (!stripAllAudio && !isPassthrough) {
+            StudioWebAudioFxBaker.bakeIfNeeded(context, ir, baseDir, plan.clipProbes, tempFiles)
+        } else {
+            ir
+        }
+        return buildMedia3CompositionCore(
+            context = context,
+            ir = bakedIr,
+            plan = plan,
+            baseDir = baseDir,
+            container = container,
+            tempFiles = tempFiles,
+            frameTap = frameTap,
+            segmentOffsetMs = segmentOffsetMs,
+            segmentDurationMs = segmentDurationMs,
+            isPassthrough = isPassthrough,
+            stripAllAudio = stripAllAudio,
+            onWebViewFrameProgress = onWebViewFrameProgress,
+            onWebViewEffectAttached = onWebViewEffectAttached,
+        )
+    }
+
+    private fun buildMedia3CompositionCore(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        baseDir: File?,
+        container: PiMuxerFactory.OutputContainer,
+        tempFiles: MutableList<File>,
+        frameTap: InPipelineFrameTapEffect?,
+        segmentOffsetMs: Long,
+        segmentDurationMs: Long,
+        isPassthrough: Boolean,
+        stripAllAudio: Boolean,
+        onWebViewFrameProgress: ((Long) -> Unit)?,
+        onWebViewEffectAttached: (() -> Unit)?,
+    ): Composition {
+        val sequences = ArrayList<EditedMediaItemSequence>()
         val applyAudioEffects = !stripAllAudio && (!plan.passthrough.canTransmuxAudio || !isPassthrough)
 
         fun buildEditedVideoClip(
@@ -492,7 +529,8 @@ internal object StudioMedia3Pipeline {
             ir.assembledHtml != null &&
             ir.htmlIsStaticPromotable &&
             isPureTopOverlay
-        val segPlan = if (ir.hasHtmlGraphics && ir.assembledHtml != null && !isStaticTier1Html) {
+        val motionBlurEnabled = ir.motionBlur?.enabled == true
+        val segPlan = if (ir.hasHtmlGraphics && ir.assembledHtml != null && !isStaticTier1Html && !motionBlurEnabled) {
             StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir)
         } else {
             null
@@ -511,7 +549,7 @@ internal object StudioMedia3Pipeline {
             ir.videoClips.any { !it.isImage } &&
             (!ir.usesOverrideClips || (!hasMedia3OnlyClipFeatures && globalPreEffects.isEmpty()))
 
-        val spanPlan = if (useUnifiedChromiumVideo && segmentOffsetMs == 0L && segmentDurationMs == ir.durationMs) {
+        val spanPlan = if (useUnifiedChromiumVideo && !motionBlurEnabled && segmentOffsetMs == 0L && segmentDurationMs == ir.durationMs) {
             StudioSpanCompiler.compileSpans(ir, plan.clipProbes)
         } else {
             null
@@ -884,6 +922,7 @@ internal object StudioMedia3Pipeline {
                         outputHeight = ir.height,
                         demuxSession = demuxSession,
                         activeRangesMs = if (useSpanRawPassthrough && spanPlan != null) spanPlan.chromiumActiveRangesMs else emptyList(),
+                        motionBlur = ir.motionBlur,
                         onFrameProgress = onWebViewFrameProgress,
                     ),
                 )
@@ -1031,6 +1070,7 @@ internal object StudioMedia3Pipeline {
                                     outputWidth = if (skipPresentationForLivePureHtml) ir.width else 0,
                                     outputHeight = if (skipPresentationForLivePureHtml) ir.height else 0,
                                     demuxSession = null,
+                                    motionBlur = ir.motionBlur,
                                     onFrameProgress = onWebViewFrameProgress,
                                 ),
                             )

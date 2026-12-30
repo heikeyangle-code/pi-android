@@ -73,7 +73,15 @@ internal object StudioUnifiedVideoHtml {
         if (videoClips.any { it.rect != null && !it.rect.isFullFrame() }) return false
         if (CROSS_LAYER_OPTICAL_CSS_REGEX.containsMatchIn(html)) return false
         val lower = html.lowercase(Locale.US)
-        if (lower.contains("<canvas") || lower.contains("<script")) return false
+        if (lower.contains("<canvas") ||
+            lower.contains("<script") ||
+            lower.contains("data-vfx-chain") ||
+            lower.contains("data-color-grading") ||
+            lower.contains("data-color-group") ||
+            lower.contains("<hf-color-group") ||
+            lower.contains("data-motion-blur=\"on\"") ||
+            lower.contains("data-motion-blur=\"true\"")
+        ) return false
 
         val doc = parsedDoc ?: runCatching { Jsoup.parse(html) }.getOrNull() ?: return false
         val styles = doc.select("style:not([data-pi-vars=1])").joinToString("\n") { it.data() }
