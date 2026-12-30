@@ -43,6 +43,7 @@ const MEDIA_ROOT = join(ROOT, "app/src/main/assets/pi-media-v2");
 const SKILLS_ROOT = join(MEDIA_ROOT, "skills");
 const RUNTIME_ROOT = join(MEDIA_ROOT, "runtime");
 const AUDITS_ROOT = join(RUNTIME_ROOT, "audits");
+const STUDIO_EDITOR_ROOT = join(ROOT, "app/src/main/assets/studio-editor");
 
 const DESKTOP_ONLY_HF_REFS = new Set(["plugin-installation.md", "skill-lifecycle.md"]);
 const DESKTOP_ONLY_REG_REFS = new Set(["contributing.md"]);
@@ -474,14 +475,92 @@ async function bundleLocalCoreRuntimes(opts, ref, esbuildBin) {
 			format: "esm",
 			entry: `export { lintHyperframeHtml, lintMediaUrls, shouldBlockRender } from ${JSON.stringify(join(up, "packages/lint/src/browser.ts"))};`,
 		},
+		{
+			key: "studioCore",
+			file: "hf-studio-core.js",
+			outDir: STUDIO_EDITOR_ROOT,
+			bareV8Polyfill: true,
+			globalName: "__piHfStudioCore",
+			format: "iife",
+			entry: [
+				`import { patchElementInHtml as _patchEl, patchLayerOrderInHtml as _patchOrder } from ${JSON.stringify(join(up, "packages/studio-server/src/helpers/sourceMutation.ts"))};`,
+				`import { buildCaptionModel as _buildCapModel } from ${JSON.stringify(join(up, "packages/studio/src/captions/parser.ts"))};`,
+				`import { generateCaptionHtml as _genCapHtml } from ${JSON.stringify(join(up, "packages/studio/src/captions/generator.ts"))};`,
+				`import { simplifyGestureSamples as _simplifyGesture } from ${JSON.stringify(join(up, "packages/studio/src/utils/rdpSimplify.ts"))};`,
+				`import { fitEasesFromVelocity as _fitEases } from ${JSON.stringify(join(up, "packages/studio/src/utils/velocityEaseFitter.ts"))};`,
+				`export { ensureHfIds, assignHfIds, mintHfId } from ${JSON.stringify(join(up, "packages/parsers/src/hfIds.ts"))};`,
+				`export { patchElementInHtml, patchLayerOrderInHtml, splitElementInHtml, trimElementInHtml, removeElementFromHtml, removeElementsFromHtml, wrapElementsInHtml, unwrapElementsFromHtml, relinkSplitHalvesInHtml, probeElementsInSource, probeElementInSource } from ${JSON.stringify(join(up, "packages/studio-server/src/helpers/sourceMutation.ts"))};`,
+				`export { duplicateElementInHtml } from ${JSON.stringify(join(up, "packages/studio-server/src/helpers/duplicateElement.ts"))};`,
+				`export { parseGsapScriptAcorn, extractGsapLabels, gsapScriptUsesMotionPath, soleTimelineId } from ${JSON.stringify(join(up, "packages/parsers/src/gsapParserAcorn.ts"))};`,
+				`export { updateAnimationInScript, shiftPositionsInScript, retimeClipTweensInScript, scalePositionsInScript, addAnimationToScript, removeAnimationsForSelectors, removeAnimationFromScript, updateKeyframeInScript, addKeyframeToScript, removeKeyframeFromScript, moveKeyframeInScript, resizeKeyframedTweenInScript, removeAllKeyframesFromScript, convertToKeyframesFromScript, addAnimationWithKeyframesToScript, addLabelToScript, removeLabelFromScript, setArcPathInScript, updateArcSegmentInScript, updateMotionPathPointInScript, addMotionPathPointInScript, removeMotionPathPointInScript, addMotionPathToScript, removeArcPathFromScript, splitAnimationsInScript } from ${JSON.stringify(join(up, "packages/parsers/src/gsapWriterAcorn.ts"))};`,
+				`export { simplifyGestureSamples } from ${JSON.stringify(join(up, "packages/studio/src/utils/rdpSimplify.ts"))};`,
+				`export { fitEasesFromVelocity } from ${JSON.stringify(join(up, "packages/studio/src/utils/velocityEaseFitter.ts"))};`,
+				`export { scanVariableUsage } from ${JSON.stringify(join(up, "packages/parsers/src/variableUsage.ts"))};`,
+				`export { buildCaptionModel, extractTranscript } from ${JSON.stringify(join(up, "packages/studio/src/captions/parser.ts"))};`,
+				`export { generateCaptionHtml } from ${JSON.stringify(join(up, "packages/studio/src/captions/generator.ts"))};`,
+				`export function fitGestureMotionPath(samples, totalDuration, epsilon = 4) {`,
+				`  const map = _simplifyGesture(samples, totalDuration, epsilon);`,
+				`  const kfs = Array.from(map.entries()).map(([percentage, properties]) => ({ percentage, properties }));`,
+				`  return _fitEases(kfs, samples, totalDuration);`,
+				`}`,
+				`export function reorderLayersInHtml(source, patches) {`,
+				`  if (!Array.isArray(patches) || patches.length === 0) return { html: source, matched: [] };`,
+				`  if (patches.length >= 3) {`,
+				`    const fast = _patchOrder(source, patches);`,
+				`    if (fast) return { html: fast.content, matched: fast.matched };`,
+				`  }`,
+				`  let html = source;`,
+				`  const matched = [];`,
+				`  for (const p of patches) {`,
+				`    const r = _patchEl(html, p.target, p.operations);`,
+				`    html = r.html;`,
+				`    matched.push(Boolean(r.matched));`,
+				`  }`,
+				`  return { html, matched };`,
+				`}`,
+				`export function buildAndGenerateCaptionHtml(opts) {`,
+				`  const words = Array.isArray(opts?.words) ? opts.words : [];`,
+				`  const width = Number(opts?.width) || 1080;`,
+				`  const height = Number(opts?.height) || 1920;`,
+				`  const duration = Number(opts?.duration) || 5;`,
+				`  const wordsPerGroup = Number(opts?.wordsPerGroup) || 5;`,
+				`  const model = _buildCapModel(words, { width, height, duration, wordsPerGroup });`,
+				`  const styleOverride = opts?.styleOverride && typeof opts.styleOverride === "object" ? opts.styleOverride : null;`,
+				`  const containerOverride = opts?.containerOverride && typeof opts.containerOverride === "object" ? opts.containerOverride : null;`,
+				`  const animPreset = typeof opts?.animationPreset === "string" ? opts.animationPreset : null;`,
+				`  if (styleOverride || containerOverride || animPreset) {`,
+				`    for (const grp of model.groups.values()) {`,
+				`      if (styleOverride) Object.assign(grp.style, styleOverride);`,
+				`      if (containerOverride) Object.assign(grp.containerStyle, containerOverride);`,
+				`      if (animPreset && grp.animations?.entrance) grp.animations.entrance.preset = animPreset;`,
+				`    }`,
+				`  }`,
+				`  return _genCapHtml(model);`,
+				`}`,
+			].join("\n"),
+		},
 	];
+
+	const BARE_V8_SHIM = [
+		`(function(g){`,
+		`  if(typeof g.globalThis==="undefined")g.globalThis=g;`,
+		`  var ch="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";`,
+		`  if(typeof g.btoa!=="function"){g.btoa=function(s){s=String(s);var o="";for(var i=0;i<s.length;i+=3){var a=s.charCodeAt(i)&255,h2=i+1<s.length,h3=i+2<s.length,b=h2?s.charCodeAt(i+1)&255:0,c=h3?s.charCodeAt(i+2)&255:0,n=(a<<16)|(b<<8)|c;o+=ch[(n>>18)&63]+ch[(n>>12)&63]+(h2?ch[(n>>6)&63]:"=")+(h3?ch[n&63]:"=");}return o;};}`,
+		`  if(typeof g.atob!=="function"){g.atob=function(s){s=String(s).replace(/[\\t\\n\\f\\r ]+/g,"");var o="";for(var i=0;i<s.length;i+=4){var a=ch.indexOf(s[i]),b=ch.indexOf(s[i+1]),c=ch.indexOf(s[i+2]),d=ch.indexOf(s[i+3]),n=(a<<18)|(b<<12)|((c&63)<<6)|(d&63);o+=String.fromCharCode((n>>16)&255);if(c!==64&&c!==-1)o+=String.fromCharCode((n>>8)&255);if(d!==64&&d!==-1)o+=String.fromCharCode(n&255);}return o;};}`,
+		`  if(typeof g.TextEncoder!=="function"){g.TextEncoder=function(){};g.TextEncoder.prototype.encode=function(s){s=String(s);var o=[];for(var i=0;i<s.length;i++){var c=s.charCodeAt(i);if(c<128)o.push(c);else if(c<2048)o.push(192|(c>>6),128|(c&63));else if(c>=55296&&c<=56319&&i+1<s.length){var cp=65536+(((c&1023)<<10)|(s.charCodeAt(++i)&1023));o.push(240|(cp>>18),128|((cp>>12)&63),128|((cp>>6)&63),128|(cp&63));}else o.push(224|(c>>12),128|((c>>6)&63),128|(c&63));}return new Uint8Array(o);};}`,
+		`  if(typeof g.TextDecoder!=="function"){g.TextDecoder=function(){};g.TextDecoder.prototype.decode=function(buf){if(!buf)return"";var b=buf instanceof Uint8Array?buf:new Uint8Array(buf.buffer||buf,buf.byteOffset||0,buf.byteLength||buf.length||0),o="",i=0;while(i<b.length){var x=b[i++];if(x<128)o+=String.fromCharCode(x);else if((x&224)===192&&i<b.length)o+=String.fromCharCode(((x&31)<<6)|(b[i++]&63));else if((x&240)===224&&i+1<b.length)o+=String.fromCharCode(((x&15)<<12)|((b[i++]&63)<<6)|(b[i++]&63));else if((x&248)===240&&i+2<b.length){var cp=(((x&7)<<18)|((b[i++]&63)<<12)|((b[i++]&63)<<6)|(b[i++]&63))-65536;o+=String.fromCharCode(55296|(cp>>10),56320|(cp&1023));}else o+="\\ufffd";}return o;};}`,
+		`  if(typeof g.structuredClone!=="function"){g.structuredClone=function(v){if(v===null||typeof v!=="object")return v;if(Array.isArray(v))return v.map(g.structuredClone);if(v instanceof Map){var m=new Map();v.forEach(function(val,k){m.set(g.structuredClone(k),g.structuredClone(val));});return m;}if(v instanceof Set){var s=new Set();v.forEach(function(val){s.add(g.structuredClone(val));});return s;}var o={};for(var k in v){if(Object.prototype.hasOwnProperty.call(v,k))o[k]=g.structuredClone(v[k]);}return o;};}`,
+		`})(typeof globalThis!=="undefined"?globalThis:this);\n`,
+	].join("\n");
 
 	const meta = {};
 	try {
 		for (const s of specs) {
+			const destDir = s.outDir || RUNTIME_ROOT;
+			await mkdir(destDir, { recursive: true });
 			const entryPath = join(tmpDir, `entry-${s.key}.ts`);
 			await writeFile(entryPath, s.entry, "utf8");
-			const outRawPath = s.brotli ? join(tmpDir, s.file) : join(RUNTIME_ROOT, s.file);
+			const outRawPath = s.brotli ? join(tmpDir, s.file) : join(destDir, s.file);
 			const args = [
 				entryPath,
 				"--bundle",
@@ -493,13 +572,14 @@ async function bundleLocalCoreRuntimes(opts, ref, esbuildBin) {
 			];
 			if (s.globalName) args.push(`--global-name=${s.globalName}`);
 			runEsbuild(esbuildBin, args, opts.nodePath);
-			const header = `/* Auto-generated by tools/sync-hyperframes.mjs from ${REPO}@${ref} */\n`;
+			const header = `/* Auto-generated by tools/sync-hyperframes.mjs from ${REPO}@${ref} */\n` +
+				(s.bareV8Polyfill ? BARE_V8_SHIM : "");
 			const rawCode = header + (await readFile(outRawPath, "utf8"));
 			if (s.brotli) {
 				const br = brotliCompressSync(Buffer.from(rawCode, "utf8"), {
 					params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
 				});
-				const brPath = join(RUNTIME_ROOT, `${s.file}.br`);
+				const brPath = join(destDir, `${s.file}.br`);
 				await writeFile(brPath, br);
 				meta[s.key] = {
 					file: `${s.file}.br`,
@@ -510,7 +590,7 @@ async function bundleLocalCoreRuntimes(opts, ref, esbuildBin) {
 			} else {
 				await writeFile(outRawPath, rawCode, "utf8");
 				meta[s.key] = {
-					file: s.file,
+					file: s.outDir ? `../studio-editor/${s.file}` : s.file,
 					bytes: Buffer.byteLength(rawCode, "utf8"),
 					sha256: sha256(rawCode).slice(0, 16),
 				};

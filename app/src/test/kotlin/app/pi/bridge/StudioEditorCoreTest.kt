@@ -1,0 +1,239 @@
+package app.pi.bridge
+
+import app.pi.bridge.studio.editor.StudioAtomicFileStore
+import app.pi.bridge.studio.editor.StudioClipKind
+import app.pi.bridge.studio.editor.StudioProjectHistory
+import app.pi.bridge.studio.editor.StudioProjectScanner
+import app.pi.bridge.studio.editor.StudioSlideshowSlide
+import app.pi.bridge.studio.editor.StudioTimelineParser
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
+
+class StudioEditorCoreTest {
+
+    @Test
+    fun createBlankProjectProducesUpstreamV1082SkeletonAndScannerDiscoversIt() {
+        val ws = createTempDirectory("pi-studio-ws-").toFile()
+        try {
+            val summary = StudioProjectScanner.createBlankProject(
+                workspaceDir = ws,
+                rawSlug = "Launch Promo!",
+                width = 1080,
+                height = 1920,
+                fps = 30,
+                durationSec = 8,
+                title = "Launch",
+            )
+            assertEquals("launch-promo", summary.slug)
+            assertEquals(1080, summary.width)
+            assertEquals(1920, summary.height)
+            assertEquals(30, summary.fps)
+            assertEquals(8_000L, summary.durationMs)
+            assertTrue(summary.hasStandardConfig)
+            assertTrue(File(summary.projectDir, "index.html").isFile)
+            assertTrue(File(summary.projectDir, "hyperframes.json").isFile)
+            assertTrue(File(summary.projectDir, "meta.json").isFile)
+            assertTrue(File(summary.projectDir, "compositions").isDirectory)
+            assertTrue(File(summary.projectDir, "assets").isDirectory)
+            assertTrue(StudioProjectScanner.readAutoProxyEnabled(summary.projectDir))
+
+            val html = File(summary.projectDir, "index.html").readText()
+            assertTrue(html.contains("data-composition-id=\"main\""))
+            assertFalse("Offline blank project must not hardcode external CDN", html.contains("cdn.jsdelivr.net"))
+
+            val scanned = StudioProjectScanner.scanWorkspaceProjects(ws)
+            assertEquals(1, scanned.size)
+            assertEquals("launch-promo", scanned[0].slug)
+            assertEquals(summary.projectDir, StudioProjectScanner.findNearestProjectRoot(File(summary.projectDir, "compositions")))
+        } finally {
+            ws.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ignoredDirsAndRecursiveWatchedDirectoryCollectionMatchUpstream() {
+        val proj = createTempDirectory("pi-studio-watch-").toFile()
+        try {
+            File(proj, "compositions/components").mkdirs()
+            File(proj, "assets/videos").mkdirs()
+            File(proj, "assets/audio").mkdirs()
+            File(proj, ".hyperframes/recovery").mkdirs()
+            File(proj, ".transcode-cache").mkdirs()
+            File(proj, "renders").mkdirs()
+            File(proj, "node_modules/pkg").mkdirs()
+            File(proj, "hf-render-abc123").mkdirs()
+
+            val watched = StudioAtomicFileStore.collectWatchedDirectories(proj)
+                .map { it.relativeTo(proj).path.replace(File.separatorChar, '/') }
+                .toSet()
+
+            assertTrue("" in watched)
+            assertTrue("compositions" in watched)
+            assertTrue("compositions/components" in watched)
+            assertTrue("assets" in watched)
+            assertTrue("assets/videos" in watched)
+            assertTrue("assets/audio" in watched)
+
+            assertFalse(".hyperframes" in watched)
+            assertFalse(".transcode-cache" in watched)
+            assertFalse("renders" in watched)
+            assertFalse("node_modules" in watched)
+            assertFalse("hf-render-abc123" in watched)
+
+            assertTrue(StudioAtomicFileStore.isWatchedProjectFile(File(proj, "index.html")))
+            assertTrue(StudioAtomicFileStore.isWatchedProjectFile(File(proj, "assets/videos/a.mp4")))
+            assertTrue(StudioAtomicFileStore.isWatchedProjectFile(File(proj, "compositions/components/card.js")))
+            assertFalse(StudioAtomicFileStore.isWatchedProjectFile(File(proj, ".index.html.1234.tmp")))
+        } finally {
+            proj.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicFileStoreUsesPureContentSha256ConsumerDedupeNotTimeWindow() {
+        val dir = createTempDirectory("pi-studio-atomic-").toFile()
+        try {
+            StudioAtomicFileStore.clearTracking()
+            val file = File(dir, "index.html")
+            val h1 = StudioAtomicFileStore.writeTextAtomic(file, "<html>v1</html>")
+            // Own write echo is consumed and ignored
+            assertTrue(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h1))
+            // Duplicate event with identical content on disk is also ignored (no-op)
+            assertTrue(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h1))
+            // External (AI) edit produces a new SHA-256 -> MUST trigger sync immediately!
+            val h2 = StudioAtomicFileStore.sha256Text("<html>v2-from-ai</html>")
+            assertFalse(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h2))
+            // Second notification for the same external SHA-256 is now baseline -> no-op
+            assertTrue(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h2))
+
+            // Recovery draft lifecycle
+            StudioAtomicFileStore.saveRecoveryDraft(dir, "index.html", "<html>unsaved-draft</html>")
+            val loaded = StudioAtomicFileStore.loadRecoveryDraft(dir, "index.html")
+            assertNotNull(loaded)
+            assertEquals("<html>unsaved-draft</html>", loaded!!.htmlContent)
+            StudioAtomicFileStore.clearRecoveryDraft(dir, "index.html")
+            assertNull(StudioAtomicFileStore.loadRecoveryDraft(dir, "index.html"))
+        } finally {
+            StudioAtomicFileStore.clearTracking()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun projectHistoryFollowsUpstreamSchemaWithUndoRedoAndAgentBoundary() {
+        val proj = createTempDirectory("pi-studio-hist-proj-").toFile()
+        val histRoot = createTempDirectory("pi-studio-hist-root-").toFile()
+        try {
+            val indexFile = File(proj, "index.html")
+            val v0 = "<html><body>v0</body></html>"
+            val v1 = "<html><body>v1-manual</body></html>"
+            val v2 = "<html><body>v2-ai</body></html>"
+            val v3 = "<html><body>v3-manual-2</body></html>"
+            indexFile.writeText(v0)
+
+            val history = StudioProjectHistory(proj, histRoot)
+            val idFile = File(proj, ".hyperframes/history-id")
+            assertTrue(idFile.isFile)
+            assertEquals(history.getHistoryId(), idFile.readText().trim())
+            assertTrue(File(histRoot, "${history.getHistoryId()}/project.json").isFile)
+            assertTrue(File(histRoot, "${history.getHistoryId()}/log.jsonl").isFile)
+
+            // Record manual edit -> AI edit -> manual edit
+            StudioAtomicFileStore.writeTextAtomic(indexFile, v1)
+            assertNotNull(history.recordPersonStep("Trim intro", "index.html", v0, v1, listOf("hf_1")))
+            StudioAtomicFileStore.writeTextAtomic(indexFile, v2)
+            assertNotNull(history.recordExternalAgentChange("index.html", v1, v2, "AI added captions"))
+            StudioAtomicFileStore.writeTextAtomic(indexFile, v3)
+            assertNotNull(history.recordPersonStep("Nudge title", "index.html", v2, v3, listOf("hf_2")))
+
+            // Recent person summary should only include edits AFTER last agent turn
+            assertEquals("Nudge title", history.recentPersonSummary())
+            assertTrue(history.canUndo())
+            assertFalse(history.canRedo())
+
+            // Undo restores v2
+            assertNotNull(history.undo())
+            assertEquals(v2, indexFile.readText())
+            assertTrue(history.canRedo())
+
+            // Redo restores v3
+            assertNotNull(history.redo())
+            assertEquals(v3, indexFile.readText())
+
+            // Verify log.jsonl records follow upstream {type: "baseline"|"entry"} schema
+            val lines = File(histRoot, "${history.getHistoryId()}/log.jsonl").readLines().filter { it.isNotBlank() }
+            assertEquals("baseline", JSONObject(lines[0]).getString("type"))
+            assertEquals("entry", JSONObject(lines[1]).getString("type"))
+        } finally {
+            proj.deleteRecursively()
+            histRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun timelineParserHandlesUpstreamTimeUnitsRelativeStartsVariablesAndSlideshow() {
+        val html = """
+            <!doctype html>
+            <html><head><meta name="viewport" content="width=1920, height=1080" /></head>
+            <body>
+              <div id="root" data-composition-id="main" data-duration="00:12.5" data-fps="60"
+                   data-motion-blur="on" data-motion-blur-shutter="0.4" data-motion-blur-samples="12"
+                   data-composition-variables='{"headline":{"type":"text","label":"Headline","default":"Hi"}}'>
+                <video id="bg" class="clip" src="assets/videos/a.mp4" data-start="0" data-duration="10s" data-in="500ms" data-track-index="0" style="z-index:1"></video>
+                <div id="scene-wrap" data-start="2s" data-duration="6s" data-track-index="1">
+                  <h1 id="title" class="clip" data-start="500ms" data-duration="4s" data-track-index="2" data-var-text="headline" style="z-index:5">Hello</h1>
+                </div>
+                <audio id="bgm" class="clip" src="assets/audio/bgm.mp3" data-start="0" data-duration="12.5s" data-track-index="3" data-fx-chain='[{"type":"eq"}]'></audio>
+                <div id="sub" data-composition-src="compositions/scene-01.html" data-start="6s" data-duration="4s" data-track-index="4"></div>
+              </div>
+              <script type="application/hyperframes-slideshow+json">
+                {"slides":[{"id":"s1","title":"Intro","start":0,"fragments":[1.5,3.0],"notes":"Welcome"}]}
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val comp = StudioTimelineParser.parseCompositionHtml(html, "index.html", mapOf("headline" to "Override"))
+        assertEquals(1920, comp.width)
+        assertEquals(1080, comp.height)
+        assertEquals(60, comp.fps)
+        assertEquals(12_500L, comp.durationMs)
+        assertTrue(comp.hasAnyAudioFx)
+        assertEquals("on", comp.rootMotionBlur)
+        assertEquals(12, comp.rootMotionBlurSamples)
+
+        val bg = comp.clips.first { it.domId == "bg" }
+        assertEquals(StudioClipKind.VIDEO, bg.kind)
+        assertEquals(0L, bg.startMs)
+        assertEquals(10_000L, bg.durationMs)
+        assertEquals(500L, bg.mediaInMs)
+
+        // Nested clip resolves relative data-start (2s + 500ms = 2500ms)
+        val title = comp.clips.first { it.domId == "title" }
+        assertEquals(StudioClipKind.TEXT, title.kind)
+        assertEquals(2_500L, title.startMs)
+        assertEquals(4_000L, title.durationMs)
+        assertEquals(5, title.zIndex)
+
+        val sub = comp.clips.first { it.domId == "sub" }
+        assertEquals(StudioClipKind.SUBCOMPOSITION, sub.kind)
+        assertEquals("compositions/scene-01.html", sub.subCompositionSrc)
+
+        assertEquals("Override", comp.variables.first { it.name == "headline" }.currentValue)
+
+        val slides = StudioTimelineParser.parseSlideshowSlides(comp.slideshowJson)
+        assertEquals(1, slides.size)
+        assertEquals("Intro", slides[0].title)
+        assertEquals(listOf(1.5, 3.0), slides[0].fragmentsSec)
+        val reserialized = StudioTimelineParser.serializeSlideshowJson(
+            listOf(StudioSlideshowSlide("s1", "Intro", 0.0, "Welcome", listOf(1.5))),
+        )
+        assertTrue(reserialized.contains("Intro"))
+    }
+}

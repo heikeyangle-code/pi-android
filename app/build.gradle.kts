@@ -338,6 +338,7 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.navigation3)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.webkit)
+    implementation(libs.javascriptengine)
     implementation(libs.exifinterface)
     implementation(libs.kotlinx.coroutines.core)
 
@@ -346,10 +347,11 @@ dependencies {
     implementation(libs.profileinstaller)
     implementation(libs.jetbrains.markdown)
 
-    // Rich rendering: SVG (Mermaid/MathJax output), safe HTML, safe YAML.
+    // Rich rendering: SVG (Mermaid/MathJax output), safe HTML, safe YAML, offline Brotli registry.
     implementation(libs.androidsvg)
     implementation(libs.jsoup)
     implementation(libs.snakeyaml)
+    implementation(libs.brotli.dec)
 
     // Native terminal engine (Ghostty libghostty-vt + OpenGL ES renderer, MIT),
     // paired with Pi's self-contained POSIX PTY JNI bridge (libpipty.so).

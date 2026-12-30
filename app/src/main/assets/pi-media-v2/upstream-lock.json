@@ -2,7 +2,7 @@
   "repo": "heygen-com/hyperframes",
   "releaseTag": "v0.10.82",
   "commit": "43b724697ae11ba6959942b23bfd9c26a68c6a22",
-  "syncedAt": "2026-12-30T16:29:38.056Z",
+  "syncedAt": "2026-12-30T21:11:00.184Z",
   "registry": {
     "total": 461,
     "fetched": 0,
@@ -68,6 +68,11 @@
       "rawBytes": 1121638,
       "brotliBytes": 302242,
       "sha256": "d04cba23e1733483"
+    },
+    "studioCore": {
+      "file": "../studio-editor/hf-studio-core.js",
+      "bytes": 1012582,
+      "sha256": "e93e78605c9f3f61"
     },
     "audits": {
       "motion-signature.browser.js": {

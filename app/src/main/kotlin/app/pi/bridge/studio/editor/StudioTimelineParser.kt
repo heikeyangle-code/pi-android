@@ -1,0 +1,359 @@
+package app.pi.bridge.studio.editor
+
+import app.pi.bridge.studio.StudioTimelineParsingHelpers
+import org.json.JSONArray
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import java.io.File
+import java.util.Locale
+
+/**
+ * Parses HyperFrames HTML compositions (root or `<template>` sub-compositions) into structured
+ * [StudioParsedComposition] models for the native Studio timeline and property sheets.
+ *
+ * Strictly reuses [StudioTimelineParsingHelpers.parseDurationMs] so `"10s"`, `"400ms"`, `"00:12.5"`,
+ * bare numeric seconds, and relative `data-start` offsets are parsed identically to the render compiler.
+ */
+object StudioTimelineParser {
+
+    private val Z_INDEX_RE = Regex("""(?:^|;)\s*z-index\s*:\s*(-?\d+)""", RegexOption.IGNORE_CASE)
+
+    fun parseCompositionFile(
+        projectDir: File,
+        relativeHtmlPath: String = "index.html",
+    ): StudioParsedComposition? {
+        val htmlFile = File(projectDir, relativeHtmlPath)
+        if (!htmlFile.isFile) return null
+        val rawHtml = runCatching { htmlFile.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+        val renderVars = StudioAtomicFileStore.readRenderVariables(projectDir)
+        return parseCompositionHtml(rawHtml, relativeHtmlPath, renderVars)
+    }
+
+    fun parseCompositionHtml(
+        rawHtml: String,
+        relativeHtmlPath: String = "index.html",
+        renderVariablesOverride: Map<String, String> = emptyMap(),
+    ): StudioParsedComposition {
+        val doc = Jsoup.parse(rawHtml)
+        // Sub-compositions wrap their root inside `<template>...</template>`
+        val searchRoot = doc.selectFirst("template")?.let { tpl ->
+            Jsoup.parseBodyFragment(tpl.html()).body()
+        } ?: doc.body() ?: doc
+
+        val compRoot = searchRoot.selectFirst("[data-composition-id]")
+            ?: doc.selectFirst("[data-composition-id]")
+            ?: searchRoot.selectFirst("#root")
+            ?: searchRoot
+
+        val compositionId = compRoot.attr("data-composition-id").trim().ifBlank { "main" }
+        val width = StudioTimelineParsingHelpers.parsePositiveInt(compRoot.attr("data-width"))
+            ?: parseViewportDim(doc, "width")
+            ?: 1080
+        val height = StudioTimelineParsingHelpers.parsePositiveInt(compRoot.attr("data-height"))
+            ?: parseViewportDim(doc, "height")
+            ?: 1920
+        val fps = StudioTimelineParsingHelpers.parsePositiveInt(compRoot.attr("data-fps")) ?: 30
+        val authoredDurationMs = StudioTimelineParsingHelpers.parseDurationMs(compRoot.attr("data-duration"))
+
+        val rootMotionBlur = compRoot.attr("data-motion-blur").trim().lowercase(Locale.US)
+        val rootShutter = compRoot.attr("data-motion-blur-shutter").trim().toDoubleOrNull()?.coerceIn(0.05, 1.0) ?: 0.5
+        val rootSamples = compRoot.attr("data-motion-blur-samples").trim().toIntOrNull()?.coerceIn(2, 32) ?: 8
+        val rootSpace = compRoot.attr("data-motion-blur-working-space").trim().lowercase(Locale.US)
+            .takeIf { it == "srgb" || it == "linear" } ?: "srgb"
+
+        var hasAnyAudioFx = compRoot.hasAttr("data-fx-chain")
+        val clips = ArrayList<StudioTimelineClip>()
+        var autoTrackFallback = 0
+        var maxEndMs = authoredDurationMs ?: 0L
+
+        val candidates = compRoot.select(
+            "[data-start], [data-composition-src], [data-hf-group], .clip, video, audio, img",
+        )
+        val seen = HashSet<Element>()
+        for (el in candidates) {
+            if (el === compRoot || !seen.add(el)) continue
+            val tag = el.tagName().lowercase(Locale.US)
+            if (tag == "script" || tag == "style" || tag == "template" || tag == "source") continue
+            // Skip nested non-clip visual children inside a timed clip unless explicitly timed
+            val isExplicitTimed = el.hasAttr("data-start") || el.hasAttr("data-duration") ||
+                el.hasAttr("data-composition-src") || el.hasAttr("data-hf-group") || el.hasClass("clip")
+            if (!isExplicitTimed && el.parent() !== compRoot) continue
+
+            val startMs = resolveStartMs(el, compRoot, authoredDurationMs ?: 5_000L)
+            val endAttrMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-end"))
+            val durMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-duration"))
+                ?: endAttrMs?.let { (it - startMs).coerceAtLeast(100L) }
+                ?: ((authoredDurationMs ?: 5_000L) - startMs).coerceAtLeast(500L)
+
+            val trackIdx = el.attr("data-track-index").trim().toIntOrNull()
+                ?: el.attr("data-track").trim().toIntOrNull()
+                ?: (autoTrackFallback++)
+
+            val hfId = el.attr("data-hf-id").trim().ifBlank { el.id().trim().ifBlank { "el-${clips.size}" } }
+            val domId = el.id().trim()
+            val src = el.attr("src").trim()
+                .ifBlank { el.selectFirst("source[src]")?.attr("src")?.trim().orEmpty() }
+            val subSrc = el.attr("data-composition-src").trim()
+            val groupId = el.attr("data-hf-group").trim()
+            val kind = classifyClipKind(tag, subSrc, groupId, el)
+
+            val mediaInMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-in"))
+                ?: StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-playback-start"))
+                ?: 0L
+            val rate = el.attr("data-playback-rate").trim().toDoubleOrNull()?.coerceIn(0.1, 8.0) ?: 1.0
+            val inlineStyle = el.attr("style").trim()
+            val zIndex = Z_INDEX_RE.find(inlineStyle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val hasFx = el.hasAttr("data-fx-chain")
+            if (hasFx) hasAnyAudioFx = true
+
+            val text = el.ownText().trim().ifBlank { el.text().trim() }.take(120)
+            val label = buildClipLabel(domId, kind, src, subSrc, groupId, text, tag)
+
+            val clip = StudioTimelineClip(
+                hfId = hfId,
+                domId = domId,
+                tag = tag,
+                label = label,
+                kind = kind,
+                startMs = startMs.coerceAtLeast(0L),
+                durationMs = durMs.coerceAtLeast(100L),
+                trackIndex = trackIdx.coerceAtLeast(0),
+                mediaInMs = mediaInMs.coerceAtLeast(0L),
+                playbackRate = rate,
+                src = src,
+                subCompositionSrc = subSrc,
+                groupId = groupId,
+                linkId = el.attr("data-link").trim(),
+                hidden = el.attr("data-hidden").equals("true", ignoreCase = true) ||
+                    inlineStyle.contains("display:none", ignoreCase = true) ||
+                    inlineStyle.contains("display: none", ignoreCase = true),
+                muted = el.hasAttr("muted") || el.attr("data-muted").equals("true", ignoreCase = true),
+                hasAudio = !el.attr("data-has-audio").equals("false", ignoreCase = true),
+                hasFxChain = hasFx,
+                hasColorGrading = el.hasAttr("data-color-grading"),
+                hasVfxChain = el.hasAttr("data-vfx-chain"),
+                motionBlurAttr = el.attr("data-motion-blur").trim().lowercase(Locale.US),
+                zIndex = zIndex,
+                inlineStyle = inlineStyle,
+                textContent = text,
+            )
+            clips.add(clip)
+            if (clip.endMs > maxEndMs) maxEndMs = clip.endMs
+        }
+
+        val variables = parseVariables(compRoot, doc, renderVariablesOverride)
+        val scriptBody = doc.select("script:not([src]):not([type])").joinToString("\n\n") { it.data() }
+        val slideshowJson = doc.selectFirst("script[type=\"application/hyperframes-slideshow+json\"]")?.data()?.trim()
+
+        return StudioParsedComposition(
+            relativeHtmlPath = relativeHtmlPath,
+            compositionId = compositionId,
+            width = width,
+            height = height,
+            fps = fps,
+            durationMs = (authoredDurationMs ?: maxEndMs).coerceAtLeast(1_000L),
+            clips = clips,
+            variables = variables,
+            hasAnyAudioFx = hasAnyAudioFx,
+            rootMotionBlur = rootMotionBlur,
+            rootMotionBlurShutter = rootShutter,
+            rootMotionBlurSamples = rootSamples,
+            rootMotionBlurWorkingSpace = rootSpace,
+            rawHtml = rawHtml,
+            scriptBody = scriptBody,
+            slideshowJson = slideshowJson,
+        )
+    }
+
+    fun parseSlideshowSlides(slideshowJson: String?): List<StudioSlideshowSlide> {
+        if (slideshowJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val root = JSONObject(slideshowJson)
+            val arr = root.optJSONArray("slides") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val frags = ArrayList<Double>()
+                    val fArr = o.optJSONArray("fragments")
+                    if (fArr != null) {
+                        for (j in 0 until fArr.length()) {
+                            val v = fArr.optDouble(j, Double.NaN)
+                            if (v.isFinite()) frags.add(v)
+                        }
+                    }
+                    add(
+                        StudioSlideshowSlide(
+                            id = o.optString("id", "slide-${i + 1}"),
+                            title = o.optString("title", "Slide ${i + 1}"),
+                            startSec = o.optDouble("start", o.optDouble("time", 0.0)).takeIf { it.isFinite() } ?: 0.0,
+                            notes = o.optString("notes", ""),
+                            fragmentsSec = frags,
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun serializeSlideshowJson(slides: List<StudioSlideshowSlide>): String {
+        val arr = JSONArray()
+        for (s in slides) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", s.id)
+                    put("title", s.title)
+                    put("start", s.startSec)
+                    if (s.notes.isNotBlank()) put("notes", s.notes)
+                    if (s.fragmentsSec.isNotEmpty()) put("fragments", JSONArray(s.fragmentsSec))
+                },
+            )
+        }
+        return JSONObject().put("slides", arr).toString(2)
+    }
+
+    private fun resolveStartMs(el: Element, compRoot: Element, fallbackTotalMs: Long): Long {
+        var cur: Element? = el
+        var accMs = 0L
+        while (cur != null && cur !== compRoot) {
+            val raw = cur.attr("data-start").trim()
+            if (raw.isNotEmpty()) {
+                val parsed = StudioTimelineParsingHelpers.parseDurationMs(raw)
+                if (parsed != null) accMs += parsed
+            }
+            cur = cur.parent()
+        }
+        return accMs.coerceIn(0L, (fallbackTotalMs * 4L).coerceAtLeast(3_600_000L))
+    }
+
+    private fun classifyClipKind(tag: String, subSrc: String, groupId: String, el: Element): StudioClipKind = when {
+        subSrc.isNotBlank() -> StudioClipKind.SUBCOMPOSITION
+        groupId.isNotBlank() -> StudioClipKind.GROUP
+        tag == "video" -> StudioClipKind.VIDEO
+        tag == "audio" -> StudioClipKind.AUDIO
+        tag == "img" || tag == "picture" -> StudioClipKind.IMAGE
+        tag in setOf("h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "label") -> StudioClipKind.TEXT
+        el.childrenSize() == 0 && el.ownText().isNotBlank() -> StudioClipKind.TEXT
+        else -> StudioClipKind.ELEMENT
+    }
+
+    private fun buildClipLabel(
+        domId: String,
+        kind: StudioClipKind,
+        src: String,
+        subSrc: String,
+        groupId: String,
+        text: String,
+        tag: String,
+    ): String = when {
+        kind == StudioClipKind.SUBCOMPOSITION -> subSrc.substringAfterLast('/').removeSuffix(".html").ifBlank { domId.ifBlank { "Scene" } }
+        kind == StudioClipKind.GROUP -> groupId.ifBlank { domId.ifBlank { "Group" } }
+        src.isNotBlank() -> src.substringAfterLast('/').substringBefore('?')
+        text.isNotBlank() -> text.take(28)
+        domId.isNotBlank() -> "#$domId"
+        else -> "<$tag>"
+    }
+
+    private fun parseViewportDim(doc: org.jsoup.nodes.Document, key: String): Int? {
+        val content = doc.selectFirst("meta[name=viewport]")?.attr("content").orEmpty()
+        val re = Regex("""$key\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
+        return re.find(content)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    private fun parseVariables(
+        compRoot: Element,
+        doc: org.jsoup.nodes.Document,
+        renderVarsOverride: Map<String, String>,
+    ): List<StudioVariableDecl> {
+        val byName = LinkedHashMap<String, StudioVariableDecl>()
+
+        // 1. Authored `data-composition-variables` schema JSON
+        val schemaRaw = compRoot.attr("data-composition-variables").trim()
+        if (schemaRaw.startsWith("{") || schemaRaw.startsWith("[")) {
+            runCatching {
+                if (schemaRaw.startsWith("{")) {
+                    val obj = JSONObject(schemaRaw)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.opt(k)
+                        if (v is JSONObject) {
+                            val def = v.opt("default")?.toString().orEmpty()
+                            val opts = ArrayList<String>()
+                            v.optJSONArray("options")?.let { arr ->
+                                for (i in 0 until arr.length()) opts.add(arr.optString(i))
+                            }
+                            byName[k] = StudioVariableDecl(
+                                name = k,
+                                type = v.optString("type", "text"),
+                                label = v.optString("label", k).ifBlank { k },
+                                defaultValue = def,
+                                currentValue = def,
+                                options = opts,
+                            )
+                        } else {
+                            val def = v?.toString().orEmpty()
+                            byName[k] = StudioVariableDecl(name = k, defaultValue = def, currentValue = def)
+                        }
+                    }
+                } else {
+                    val arr = JSONArray(schemaRaw)
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optJSONObject(i) ?: continue
+                        val k = v.optString("name", "").trim()
+                        if (k.isEmpty()) continue
+                        val def = v.opt("default")?.toString().orEmpty()
+                        byName[k] = StudioVariableDecl(
+                            name = k,
+                            type = v.optString("type", "text"),
+                            label = v.optString("label", k).ifBlank { k },
+                            defaultValue = def,
+                            currentValue = def,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Implicit `[data-var-text]` and `[data-var-src]` slots in DOM
+        for (el in doc.select("[data-var-text]")) {
+            val k = el.attr("data-var-text").trim()
+            if (k.isNotEmpty() && k !in byName) {
+                val cur = el.text().trim()
+                byName[k] = StudioVariableDecl(name = k, type = "text", label = k, defaultValue = cur, currentValue = cur)
+            }
+        }
+        for (el in doc.select("[data-var-src]")) {
+            val k = el.attr("data-var-src").trim()
+            if (k.isNotEmpty() && k !in byName) {
+                val cur = el.attr("src").trim()
+                byName[k] = StudioVariableDecl(name = k, type = "media", label = k, defaultValue = cur, currentValue = cur)
+            }
+        }
+
+        // 3. Apply `data-variable-values` attribute overrides
+        val valuesRaw = compRoot.attr("data-variable-values").trim()
+        if (valuesRaw.startsWith("{")) {
+            runCatching {
+                val obj = JSONObject(valuesRaw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.opt(k)?.toString().orEmpty()
+                    val existing = byName[k]
+                    byName[k] = existing?.copy(currentValue = v)
+                        ?: StudioVariableDecl(name = k, defaultValue = v, currentValue = v)
+                }
+            }
+        }
+
+        // 4. Apply `.hyperframes/render-variables.json` overrides (highest priority)
+        for ((k, v) in renderVarsOverride) {
+            val existing = byName[k]
+            byName[k] = existing?.copy(currentValue = v)
+                ?: StudioVariableDecl(name = k, defaultValue = v, currentValue = v)
+        }
+
+        return byName.values.toList()
+    }
+}

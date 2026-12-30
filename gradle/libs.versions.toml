@@ -35,6 +35,8 @@ jetbrainsMarkdown = "0.7.18"
 androidsvg = "1.4"
 jsoup = "1.24.1"
 snakeyaml = "2.7"
+javascriptengine = "1.0.0"
+brotliDec = "0.1.2"
 
 # Ghostty VT + native OpenGL ES Android terminal engine (MIT, SagerNet/libghostty-android),
 # paired with Pi's self-contained POSIX PTY JNI bridge (libpipty.so).
@@ -73,6 +75,7 @@ androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runt
 androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "nav3Core" }
 lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycle" }
 webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
+javascriptengine = { module = "androidx.javascriptengine:javascriptengine", version.ref = "javascriptengine" }
 exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 
 # --- baseline profile & macrobenchmark (:benchmark) ---
@@ -97,6 +100,7 @@ jetbrains-markdown = { module = "org.jetbrains:markdown", version.ref = "jetbrai
 androidsvg = { module = "com.caverock:androidsvg-aar", version.ref = "androidsvg" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
+brotli-dec = { module = "org.brotli:dec", version.ref = "brotliDec" }
 
 # --- terminal engine ---
 libghostty-android = { module = "io.github.sagernet:libghostty-android", version.ref = "libghostty" }
