@@ -628,6 +628,10 @@ class StudioUnifiedWebCodecsTest {
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probe4k), 30, true))
         // Codec unsupported by WebCodecs (MPEG-2) -> ALWAYS prefer Media3 hardware decode over 1-2fps JPEG fallback
         assertTrue(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probeMpeg2), 30, true))
+        // CSS animation on <video> must fail canUsePureTopOverlayFastPath so <video> keyframes stay in Unified Chromium
+        val animVideoHtml = """<html><head><style>video { animation: fadeIn 1s; }</style></head><body><div data-composition-id="a"><video src="/w/a.mp4"></video><div class="cap">Hi</div></div></body></html>"""
+        assertFalse(StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(animVideoHtml, listOf(clip)))
+
         // Styled / non-pure-top-overlay, motion blur, or looping clip -> MUST stay on Unified Chromium for 100% fidelity
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(false, false, listOf(clip), listOf(probe4k), 30, false))
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, true, listOf(clip), listOf(probe4k), 30, false))

@@ -596,12 +596,12 @@ internal object StudioMedia3Pipeline {
             ir.videoClips.any { !it.isImage } &&
             (!ir.usesOverrideClips || (!hasMedia3OnlyClipFeatures && globalPreEffects.isEmpty()))
 
-        val spanPlan = if (useUnifiedChromiumVideo && !motionBlurEnabled && segmentOffsetMs == 0L && segmentDurationMs == ir.durationMs) {
+        val spanPlan = if ((useUnifiedChromiumVideo || preferNativeVideoOverlay) && !motionBlurEnabled && segmentOffsetMs == 0L && segmentDurationMs == ir.durationMs) {
             StudioSpanCompiler.compileSpans(ir, plan.clipProbes)
         } else {
             null
         }
-        val useSpanRawPassthrough = spanPlan != null && spanPlan.hasRawVideoSpans
+        val useSpanRawPassthrough = useUnifiedChromiumVideo && spanPlan != null && spanPlan.hasRawVideoSpans
 
         val videoLanes = if (useUnifiedChromiumVideo) emptyList() else assignVideoOverlayLanes(ir.videoClips, plan.clipProbes)
         val hasCustomRect = !useUnifiedChromiumVideo && ir.videoClips.any { !isFullFrameRect(it.rect) }
@@ -1118,6 +1118,7 @@ internal object StudioMedia3Pipeline {
                                     outputWidth = if (skipPresentationForLivePureHtml) ir.width else 0,
                                     outputHeight = if (skipPresentationForLivePureHtml) ir.height else 0,
                                     demuxSession = null,
+                                    activeRangesMs = if (preferNativeVideoOverlay && spanPlan != null && spanPlan.hasRawVideoSpans) spanPlan.chromiumActiveRangesMs else emptyList(),
                                     motionBlur = ir.motionBlur,
                                     onFrameProgress = onWebViewFrameProgress,
                                 ),

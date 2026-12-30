@@ -23,7 +23,7 @@ import kotlin.math.abs
 internal object StudioUnifiedVideoHtml {
 
     private val VIDEO_TAG_STYLE_EFFECT_REGEX = Regex(
-        """\b(?:transform|translate|rotate|scale|filter|clip-path|border-radius|perspective|backface-visibility|mix-blend-mode|backdrop-filter|-webkit-backdrop-filter|mask-image|-webkit-mask-image|box-shadow|object-fit|object-position|z-index|overflow|width|height|left|top|right|bottom|inset|margin|padding)\s*:""",
+        """\b(?:transform|translate|rotate|scale|filter|clip-path|border-radius|perspective|backface-visibility|mix-blend-mode|backdrop-filter|-webkit-backdrop-filter|mask-image|-webkit-mask-image|box-shadow|object-fit|object-position|z-index|overflow|width|height|left|top|right|bottom|inset|margin|padding|animation|animation-name|transition|transition-property)\s*:""",
         RegexOption.IGNORE_CASE,
     )
     private val INLINE_OPACITY_REGEX = Regex(
