@@ -655,7 +655,7 @@ object StudioSmartPlanner {
     }
 
     /** Bump when rendering semantics change so segment cache entries from older builds are invalid. */
-    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v9-span-webcodecs-event-push"
+    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v10-bframe-atlas-sync"
 
     private val HTML_LOCAL_ASSET_REF_REGEX = Regex(
         """(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')]+)["']?\s*\)""",

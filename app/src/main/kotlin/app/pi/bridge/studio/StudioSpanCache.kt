@@ -32,7 +32,7 @@ import kotlin.math.roundToLong
  */
 internal object StudioSpanCache {
 
-    private const val SPAN_CACHE_SALT = "pi-studio-span-v1-csd-verified"
+    private const val SPAN_CACHE_SALT = "pi-studio-span-v2-bframe-atlas-sync"
     private const val MIN_SCENES = 2
     private const val MAX_SCENES = 8
     private const val MIN_SCENE_DURATION_MS = 2_000L

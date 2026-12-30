@@ -516,12 +516,29 @@ class StudioUnifiedWebCodecsTest {
         assertEquals(2, preview4k.rows)
         assertEquals(4, preview4k.batchSize)
 
-        // Phase 2 WebCodecs runtime driver symbols present
+        // Phase 2 WebCodecs runtime driver & B-frame/Atlas sync invariants
         val hubJs = StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT
         assertTrue(hubJs.contains("needsManualHdrToneMap"))
         assertTrue(hubJs.contains("createSharedHdrToneMapper"))
         assertTrue(hubJs.contains("prefetchDemuxIfNeeded"))
         assertTrue(hubJs.contains("HW_SLOT_BUDGET"))
-        assertTrue(hubJs.contains("allowDirectBlit"))
+        assertTrue(hubJs.contains("inFlightPts"))
+        assertTrue(hubJs.contains("isTargetResolved"))
+        assertTrue(hubJs.contains("presentEntryToElement"))
+        assertTrue(hubJs.contains("batchChain"))
+        assertTrue(hubJs.contains("lastPresentedSnap"))
+        assertTrue(hubJs.contains("batchRetiredSnaps"))
+        assertFalse("Shared mutable stagingCanvas must stay eliminated", hubJs.contains("var stagingCanvas ="))
+
+        val atlasHostCheck = StudioTileAtlas.buildAtlasHostHtml(
+            layout = StudioTileAtlas.AtlasLayout(cols = 3, rows = 3, tileW = 1280, tileH = 720),
+            tileUrl = "https://pi.local/local/index.html",
+            bgColorArgb = 0xFF000000.toInt(),
+            authoredW = 1920,
+            authoredH = 1080,
+            videoHubManifestJson = """{"basePath":"/__pi_demux/s1/","clips":[{"id":"v0"}]}""",
+        )
+        assertTrue(atlasHostCheck.contains("commitBatchStampAndNotify"))
+        assertTrue(atlasHostCheck.contains("cw.__piStudioNudgeCompositor"))
     }
 }

@@ -8,9 +8,10 @@ package app.pi.bridge.studio
  *  - Single shared `VideoDecoder` per active clip (mounted on top-level Atlas Host when tiled,
  *    or directly on the document window when single-frame), sequentially decoding forward with
  *    ZERO GOP flush penalty.
- *  - Holds AT MOST ONE unclosed `VideoFrame` (`heldNextFrame`) per decoder at any instant,
- *    preventing Android `MediaCodec` 4-buffer output pool deadlocks while guaranteeing exact
- *    VFR / 24fps->60fps / slow-mo / 29.97fps frame matching via a GPU-resident staging canvas.
+ *  - Maintains a strict PTS-sorted reorder queue (`decodedQueue`) with exact `inFlightPts` B-frame
+ *    pyramid tracking and AT MOST ONE live unclosed `VideoFrame` at any instant, preventing
+ *    Android `MediaCodec` 4-buffer output pool deadlocks while guaranteeing exact B-frame reorder
+ *    and VFR / 24fps->60fps / slow-mo / 29.97fps frame matching without any shared mutable staging canvas.
  *  - Passes exact `MediaFormat` color space (BT.2020 HLG/PQ, BT.709, BT.601, limited/full range)
  *    to `VideoDecoder.configure()` so Skia tone-maps HDR cleanly without washout.
  *  - Automatic multi-tier codec fallback (`prefer-hardware` Annex-B -> `hev1` alias -> `avcC`
@@ -426,6 +427,7 @@ internal object StudioClockWebCodecsJs {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vf);
           gl.uniform1i(uModeLoc, transfer === 'pq' ? 2 : 1);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          gl.flush();
           return canvas;
         } catch(_) {
           failed = true;
@@ -462,29 +464,40 @@ internal object StudioClockWebCodecsJs {
     var retired = false;
     var heldHwSlots = 0;
 
-    var stagingCanvas = document.createElement('canvas');
-    var stagingCtx = null;
-    var hasStagingFrame = false;
-    var stagingPtsUs = -1e15;
-
-    // Single-copy direct VideoFrame blit state (1x1 non-Atlas single-element fast path)
-    var activeDirectEl = null;
-    var activeDirectWin = null;
-    var directPaintedThisSeek = false;
-    var lastDirectEl = null;
-    var lastDirectPtsUs = -1e15;
-    var lastDirectW = 0;
-    var lastDirectH = 0;
-
-    // Ordered queue of decoded future frames (ptsUs > activeGoalUs + activeEpsUs).
-    // At most MAX_LIVE_VIDEO_FRAMES entries keep a live VideoFrame handle; any extra burst/EOF
-    // frames are snapshotted into a recycled GPU canvas and closed immediately so Android
-    // MediaCodec's small (4-8) output buffer pool can NEVER deadlock and ZERO frames are dropped.
+    // Pure PTS-sorted reorder queue populated ONLY by VideoDecoder.output (which NEVER
+    // mutates any DOM <canvas>). At most MAX_LIVE_VIDEO_FRAMES entry keeps a live VideoFrame;
+    // any additional frames are snapshotted into dedicated recycled GPU canvases and closed
+    // immediately so Android MediaCodec's small output buffer pool can NEVER deadlock.
     var MAX_LIVE_VIDEO_FRAMES = 1;
-    var heldQueue = [];
+    var MAX_IN_FLIGHT_CHUNKS = 16;
+    var MAX_DECODED_QUEUE = 32;
+    var decodedQueue = [];
     var snapCanvasPool = [];
+    var batchRetiredSnaps = [];
     var liveVideoFrameCount = 0;
-    var hasReceivedAnyOutput = false;
+
+    // Exact tracking of compressed chunks currently inside VideoDecoder so B-frame pyramids
+    // (depth 4..10 on phone HEVC/H.264) are NEVER cut short when an out-of-order P-frame exits early.
+    var inFlightPts = [];
+    var fedSeq = 0;
+    var maxFedPtsUs = -1e15;
+    var firstSeekKeyPtsUs = -1e15;
+    var streamMinPtsUs = 1e15;
+    var hasDecodedAnySinceSeek = false;
+    var decodedOutputSeq = 0;
+    var activeTargetUs = -1e15;
+    var activeEpsUs = 0;
+
+    // Last frame actually presented to a DOM <canvas data-pi-video="1"> (immutable source
+    // for same-PTS duplicate-frame holds; ZERO shared mutable stagingCanvas!).
+    var currentBatchId = 0;
+    var lastPresentedEl = null;
+    var lastPresentedSnap = null;
+    var lastPresentedBatchId = -1;
+    var lastPresentedPtsUs = -1e15;
+    var lastPresentedW = 0;
+    var lastPresentedH = 0;
+    var hasPresentedFrame = false;
 
     var demuxQueue = [];
     var demuxEof = false;
@@ -494,10 +507,6 @@ internal object StudioClockWebCodecsJs {
     var hasEverSeeked = false;
     var lastRequestedSrcUs = -1e15;
 
-    // Active seek target state read inside VideoDecoder.output callback
-    var activeGoalUs = 0;
-    var activeEpsUs = 12000;
-    var reachedFirstPastGoal = false;
     var waiterFn = null;
     var pendingOp = Promise.resolve();
 
@@ -533,18 +542,6 @@ internal object StudioClockWebCodecsJs {
         }
         waiterFn = wake;
       });
-    }
-
-    function ensureStagingCanvas(dw, dh){
-      var dims = computeCanvasDims(dw, dh, maxCanvasDim);
-      if (stagingCanvas.width !== dims.w || stagingCanvas.height !== dims.h) {
-        stagingCanvas.width = dims.w;
-        stagingCanvas.height = dims.h;
-        stagingCtx = stagingCanvas.getContext('2d', { alpha: false });
-      } else if (!stagingCtx) {
-        stagingCtx = stagingCanvas.getContext('2d', { alpha: false });
-      }
-      return stagingCtx;
     }
 
     function drawVideoFrameToCanvas(vf, targetCanvas, targetCtx){
@@ -610,7 +607,7 @@ internal object StudioClockWebCodecsJs {
       }
     }
 
-    function releaseHeldEntry(entry){
+    function releaseEntry(entry, deferRecycle){
       if (!entry) return;
       if (entry.frame) {
         try { entry.frame.close(); } catch(_){}
@@ -618,7 +615,11 @@ internal object StudioClockWebCodecsJs {
         liveVideoFrameCount = Math.max(0, liveVideoFrameCount - 1);
       }
       if (entry.canvas) {
-        if (snapCanvasPool.length < 6) {
+        if (deferRecycle) {
+          if (batchRetiredSnaps.length < 32) {
+            batchRetiredSnaps.push(entry.canvas);
+          }
+        } else if (snapCanvasPool.length < 16) {
           snapCanvasPool.push(entry.canvas);
         }
         entry.canvas = null;
@@ -626,143 +627,130 @@ internal object StudioClockWebCodecsJs {
       }
     }
 
-    function clearHeldQueue(){
-      while (heldQueue.length > 0) {
-        releaseHeldEntry(heldQueue.shift());
+    function recycleRetiredSnaps(){
+      while (batchRetiredSnaps.length > 0) {
+        var c = batchRetiredSnaps.pop();
+        if (snapCanvasPool.length < 16) {
+          snapCanvasPool.push(c);
+        }
+      }
+    }
+
+    function clearDecodedQueue(){
+      while (decodedQueue.length > 0) {
+        releaseEntry(decodedQueue.shift(), false);
       }
       liveVideoFrameCount = 0;
     }
 
-    function hasCurrentRenderedFrame(){
-      return hasStagingFrame || (lastDirectEl !== null && lastDirectPtsUs > -1e14);
-    }
-
-    function currentRenderedPtsUs(){
-      if (lastDirectEl !== null && lastDirectPtsUs >= stagingPtsUs) return lastDirectPtsUs;
-      return stagingPtsUs;
-    }
-
-    function blitVideoFrameToActiveTarget(vf){
-      var ts = vf.timestamp;
-      try {
-        if (activeDirectEl) {
-          var el = activeDirectEl;
-          var dCtx = drawVideoFrameToCanvas(vf, el, el.__piCtx2d);
-          if (dCtx) el.__piCtx2d = dCtx;
-          lastDirectEl = el;
-          lastDirectPtsUs = ts;
-          lastDirectW = el.width;
-          lastDirectH = el.height;
-          hasStagingFrame = false;
-          stagingPtsUs = ts;
-          directPaintedThisSeek = true;
-          updateElementMetadata(el, activeDirectWin, ts, el.width, el.height);
-        } else {
-          stagingCtx = drawVideoFrameToCanvas(vf, stagingCanvas, stagingCtx);
-          hasStagingFrame = true;
-          stagingPtsUs = ts;
-          lastDirectEl = null;
-          lastDirectPtsUs = -1e15;
+    function removeInFlightNear(ts){
+      var bestIdx = -1;
+      var bestDiff = 2500;
+      for (var i = 0; i < inFlightPts.length; i++) {
+        var diff = Math.abs(inFlightPts[i].ptsUs - ts);
+        if (diff <= bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+          if (diff === 0) break;
         }
-      } finally {
-        try { vf.close(); } catch(_){}
+      }
+      if (bestIdx >= 0) {
+        inFlightPts.splice(bestIdx, 1);
       }
     }
 
-    function promoteEntryToActiveTarget(entry){
-      if (!entry) return;
-      if (entry.frame) {
-        var vf = entry.frame;
-        entry.frame = null;
-        liveVideoFrameCount = Math.max(0, liveVideoFrameCount - 1);
-        blitVideoFrameToActiveTarget(vf);
-      } else if (entry.canvas) {
-        var sc = entry.canvas;
-        if (activeDirectEl) {
-          var el = activeDirectEl;
-          if (el.width !== sc.width || el.height !== sc.height) {
-            el.width = sc.width;
-            el.height = sc.height;
-            el.__piCtx2d = el.getContext('2d', { alpha: false });
-          } else if (!el.__piCtx2d) {
-            el.__piCtx2d = el.getContext('2d', { alpha: false });
-          }
-          if (el.__piCtx2d) {
-            el.__piCtx2d.drawImage(sc, 0, 0, el.width, el.height);
-          }
-          lastDirectEl = el;
-          lastDirectPtsUs = entry.ptsUs;
-          lastDirectW = el.width;
-          lastDirectH = el.height;
-          hasStagingFrame = false;
-          stagingPtsUs = entry.ptsUs;
-          directPaintedThisSeek = true;
-          updateElementMetadata(el, activeDirectWin, entry.ptsUs, el.width, el.height);
-        } else {
-          var ctx = ensureStagingCanvas(sc.width, sc.height);
-          if (ctx) {
-            ctx.drawImage(sc, 0, 0, stagingCanvas.width, stagingCanvas.height);
-            hasStagingFrame = true;
-            stagingPtsUs = entry.ptsUs;
-            lastDirectEl = null;
-            lastDirectPtsUs = -1e15;
-          }
+    function pruneStaleInFlight(){
+      // Expire any frame dropped by hardware MediaCodec (e.g. Open-GOP CRA/RASL or corrupt packet)
+      // once 20+ newer chunks have been fed without it ever emerging.
+      var writeIdx = 0;
+      for (var i = 0; i < inFlightPts.length; i++) {
+        var item = inFlightPts[i];
+        if ((fedSeq - item.fedSeq) <= 20) {
+          inFlightPts[writeIdx++] = item;
         }
-        releaseHeldEntry(entry);
+      }
+      inFlightPts.length = writeIdx;
+    }
+
+    function hasInFlightAtOrBefore(limitUs){
+      for (var i = 0; i < inFlightPts.length; i++) {
+        if (inFlightPts[i].ptsUs <= limitUs) return true;
+      }
+      return false;
+    }
+
+    function hasDemuxAtOrBefore(limitUs){
+      for (var i = 0; i < demuxQueue.length; i++) {
+        if (demuxQueue[i].ptsUs <= limitUs) return true;
+      }
+      return false;
+    }
+
+    function hasDecodedAfter(limitUs){
+      return decodedQueue.length > 0 && decodedQueue[decodedQueue.length - 1].ptsUs > limitUs;
+    }
+
+    function discardSupersededOldDecoded(targetSrcUs, epsUs){
+      // Keep at most ONE entry <= targetSrcUs + epsUs (the highest one), discarding strictly older
+      // frames immediately so skipping forward across a long GOP never accumulates snapCanvases.
+      while (decodedQueue.length >= 2 && decodedQueue[1].ptsUs <= targetSrcUs + epsUs) {
+        releaseEntry(decodedQueue.shift(), false);
       }
     }
 
-    function enqueueHeldFrame(vf){
+    function insertDecodedFrame(vf){
       var ts = vf.timestamp;
+      if (ts < streamMinPtsUs) streamMinPtsUs = ts;
+      // Zero-blit preroll pruning: if a closer frame <= activeTargetUs + activeEpsUs is already
+      // buffered, drop this older frame immediately; if this frame supersedes an older <= target
+      // frame, release that older entry FIRST so this frame reuses the live VideoFrame slot!
+      if (activeTargetUs > -1e14) {
+        var limit = activeTargetUs + activeEpsUs;
+        if (ts <= limit) {
+          discardSupersededOldDecoded(activeTargetUs, activeEpsUs);
+          if (decodedQueue.length > 0 && decodedQueue[0].ptsUs <= limit) {
+            if (ts <= decodedQueue[0].ptsUs) {
+              try { vf.close(); } catch(_){}
+              return;
+            }
+            releaseEntry(decodedQueue.shift(), false);
+          }
+        }
+      }
       var entry;
       if (liveVideoFrameCount < MAX_LIVE_VIDEO_FRAMES) {
         liveVideoFrameCount++;
         entry = { ptsUs: ts, frame: vf, canvas: null, ctx: null };
       } else {
-        // Overflow from burst/EOF flush: snapshot into GPU canvas and close VideoFrame immediately!
         var snap = snapCanvasPool.length > 0 ? snapCanvasPool.pop() : document.createElement('canvas');
         var sCtx = drawVideoFrameToCanvas(vf, snap, null);
         try { vf.close(); } catch(_){}
         entry = { ptsUs: ts, frame: null, canvas: snap, ctx: sCtx };
       }
-      // Maintain strict ascending PTS order (handles out-of-order codecs defensively).
-      if (heldQueue.length === 0 || heldQueue[heldQueue.length - 1].ptsUs <= ts) {
-        heldQueue.push(entry);
+      // Strict ascending PTS insertion (handles B-frame out-of-order MediaCodec output cleanly).
+      if (decodedQueue.length === 0 || decodedQueue[decodedQueue.length - 1].ptsUs <= ts) {
+        decodedQueue.push(entry);
       } else {
-        var pos = heldQueue.length - 1;
-        while (pos > 0 && heldQueue[pos - 1].ptsUs > ts) pos--;
-        heldQueue.splice(pos, 0, entry);
+        var pos = decodedQueue.length - 1;
+        while (pos > 0 && decodedQueue[pos - 1].ptsUs > ts) pos--;
+        decodedQueue.splice(pos, 0, entry);
       }
     }
 
     function onDecoderOutput(vf){
-      hasReceivedAnyOutput = true;
+      hasDecodedAnySinceSeek = true;
+      decodedOutputSeq++;
       var ts = vf.timestamp;
-      if (ts <= activeGoalUs + activeEpsUs) {
-        // Any previously held frames with pts <= ts are superseded.
-        while (heldQueue.length > 0 && heldQueue[0].ptsUs <= ts) {
-          releaseHeldEntry(heldQueue.shift());
-        }
-        blitVideoFrameToActiveTarget(vf);
-        notifyWaiter();
-        return;
-      }
-      if (!hasCurrentRenderedFrame()) {
-        // First decoded frame in file/trim already lies past activeGoalUs: present it immediately
-        // instead of consuming the entire stream looking for an earlier timestamp.
-        blitVideoFrameToActiveTarget(vf);
-        reachedFirstPastGoal = true;
-        notifyWaiter();
-        return;
-      }
-      enqueueHeldFrame(vf);
+      removeInFlightNear(ts);
+      insertDecodedFrame(vf);
       notifyWaiter();
     }
 
     function onDecoderError(){
       decoderDead = true;
       useFallbackFrames = true;
-      clearHeldQueue();
+      clearDecodedQueue();
+      inFlightPts.length = 0;
       releaseHwSlotReservation();
       try { if (decoder && decoder.state !== 'closed') decoder.close(); } catch(_){}
       decoder = null;
@@ -870,7 +858,7 @@ internal object StudioClockWebCodecsJs {
         heldHwSlots = hubShared.reserveSlots(hubShared.slotWeight(cfg));
       }
       decoderDead = false;
-      hasReceivedAnyOutput = false;
+      hasDecodedAnySinceSeek = false;
       try {
         if (decoder && decoder.state !== 'closed') {
           decoder.close();
@@ -906,7 +894,7 @@ internal object StudioClockWebCodecsJs {
 
     function prefetchDemuxIfNeeded(){
       if (retired || useFallbackFrames || decoderDead || demuxEof || !hasEverSeeked) return;
-      if (prefetchPromise || demuxQueue.length > 8) return;
+      if (prefetchPromise || demuxQueue.length > 10) return;
       var gen = demuxGeneration;
       var p = performDemuxFetch(null, gen);
       prefetchPromise = p;
@@ -919,8 +907,6 @@ internal object StudioClockWebCodecsJs {
 
     async function fetchNextDemuxBatch(seekUs){
       if (typeof seekUs === 'number' && isFinite(seekUs)) {
-        // Wait for any in-flight background prefetch to finish reading MediaExtractor BEFORE seeking
-        // so an earlier non-seek fetch can never race past our new seek position.
         if (prefetchPromise) {
           var inFlight = prefetchPromise;
           prefetchPromise = null;
@@ -943,16 +929,25 @@ internal object StudioClockWebCodecsJs {
 
     async function resetAndSeekDemux(targetSrcUs){
       demuxGeneration++;
-      clearHeldQueue();
+      clearDecodedQueue();
+      inFlightPts.length = 0;
       demuxQueue.length = 0;
       demuxEof = false;
       flushedAtEof = false;
-      hasStagingFrame = false;
-      stagingPtsUs = -1e15;
-      lastDirectEl = null;
-      lastDirectPtsUs = -1e15;
-      reachedFirstPastGoal = false;
-      hasReceivedAnyOutput = false;
+      maxFedPtsUs = -1e15;
+      firstSeekKeyPtsUs = -1e15;
+      streamMinPtsUs = 1e15;
+      hasDecodedAnySinceSeek = false;
+      if (lastPresentedSnap) {
+        if (batchRetiredSnaps.length < 32) batchRetiredSnaps.push(lastPresentedSnap);
+        lastPresentedSnap = null;
+      }
+      lastPresentedEl = null;
+      lastPresentedBatchId = -1;
+      lastPresentedPtsUs = -1e15;
+      lastPresentedW = 0;
+      lastPresentedH = 0;
+      hasPresentedFrame = false;
       if (decoder && decoder.state !== 'closed') {
         try {
           decoder.reset();
@@ -964,133 +959,260 @@ internal object StudioClockWebCodecsJs {
         await ensureDecoderReady();
       }
       await fetchNextDemuxBatch(targetSrcUs);
+      if (demuxQueue.length > 0) {
+        firstSeekKeyPtsUs = demuxQueue[0].ptsUs;
+      }
       hasEverSeeked = true;
     }
 
-    async function fetchFallbackFrame(targetSrcUs){
+    async function fetchFallbackFrameToElement(targetSrcUs, el, targetWin){
       await loadConfig();
       var url = clipUrlBase + '/fallback-frame?ptsUs=' + Math.max(0, Math.floor(targetSrcUs)) + '&maxDim=' + maxCanvasDim;
       var resp = await fetch(url, { cache: 'no-store' });
-      if (!resp.ok) return;
+      if (!resp.ok || !el) return false;
       var blob = await resp.blob();
       var bmp = await createImageBitmap(blob);
       try {
-        var ctx = ensureStagingCanvas(cfg.displayWidth || bmp.width, cfg.displayHeight || bmp.height);
-        if (ctx) {
-          ctx.drawImage(bmp, 0, 0, stagingCanvas.width, stagingCanvas.height);
-          hasStagingFrame = true;
-          stagingPtsUs = Math.floor(targetSrcUs);
-          lastDirectEl = null;
-          lastDirectPtsUs = -1e15;
+        var dims = computeCanvasDims(cfg.displayWidth || bmp.width, cfg.displayHeight || bmp.height, maxCanvasDim);
+        if (el.width !== dims.w || el.height !== dims.h) {
+          el.width = dims.w;
+          el.height = dims.h;
+          el.__piCtx2d = el.getContext('2d', { alpha: false });
+        } else if (!el.__piCtx2d) {
+          el.__piCtx2d = el.getContext('2d', { alpha: false });
         }
+        if (el.__piCtx2d) {
+          el.__piCtx2d.drawImage(bmp, 0, 0, el.width, el.height);
+        }
+        var pts = Math.floor(targetSrcUs);
+        if (lastPresentedSnap) {
+          if (batchRetiredSnaps.length < 32) batchRetiredSnaps.push(lastPresentedSnap);
+          lastPresentedSnap = null;
+        }
+        lastPresentedEl = el;
+        lastPresentedBatchId = currentBatchId;
+        lastPresentedPtsUs = pts;
+        lastPresentedW = el.width;
+        lastPresentedH = el.height;
+        hasPresentedFrame = true;
+        updateElementMetadata(el, targetWin, pts, el.width, el.height);
+        return true;
       } finally {
         try { bmp.close(); } catch(_){}
       }
     }
 
-    function goalSatisfied(targetSrcUs, epsUs){
-      if (heldQueue.length > 0 && heldQueue[0].ptsUs > targetSrcUs + epsUs) return true;
-      if (reachedFirstPastGoal && hasCurrentRenderedFrame() && currentRenderedPtsUs() > targetSrcUs + epsUs) return true;
-      if (flushedAtEof && heldQueue.length === 0) return true;
+    function isTargetResolved(targetSrcUs, epsUs, bHorizonUs){
+      if (flushedAtEof) return true;
+      var limitUs = targetSrcUs + epsUs;
+      // 1. Must have fed past the B-frame reorder horizon (or hit EOF) AND no demuxed sample <= limitUs remains.
+      var fedPastHorizon = demuxEof || (maxFedPtsUs > targetSrcUs + bHorizonUs && !hasDemuxAtOrBefore(limitUs));
+      if (!fedPastHorizon) return false;
+      // 2. Zero in-flight chunks <= limitUs may still be sitting inside MediaCodec's B-frame reorder buffer.
+      if (hasInFlightAtOrBefore(limitUs)) return false;
+      // 3. Must have a decoded frame strictly past limitUs (bracketing targetSrcUs from above).
+      if (hasDecodedAfter(limitUs)) return true;
       return false;
     }
 
-    function drainHeldUpToGoal(targetSrcUs, epsUs){
-      var best = null;
-      while (heldQueue.length > 0 && heldQueue[0].ptsUs <= targetSrcUs + epsUs) {
-        if (best) releaseHeldEntry(best);
-        best = heldQueue.shift();
-      }
-      if (best) {
-        promoteEntryToActiveTarget(best);
+    function retirePreviousPresentedSnap(){
+      if (lastPresentedSnap) {
+        if (batchRetiredSnaps.length < 32) batchRetiredSnaps.push(lastPresentedSnap);
+        lastPresentedSnap = null;
       }
     }
 
-    async function seekToSourceUsInternal(targetSrcUs, directEl, directWin){
-      retired = false;
-      activeDirectEl = directEl || null;
-      activeDirectWin = directWin || null;
-      directPaintedThisSeek = false;
+    function presentEntryToElement(entry, el, targetWin, retainSnapForNextBatch){
+      if (!el || !entry) return false;
+      var ts = entry.ptsUs;
+      var keepSnap = null;
+      var usedSnapCanvas = Boolean(!entry.frame && entry.canvas);
       try {
-        var ok = await ensureDecoderReady();
-        if (!ok || useFallbackFrames) {
-          activeDirectEl = null;
-          if (!hasStagingFrame || Math.abs(stagingPtsUs - targetSrcUs) > 8000) {
-            await fetchFallbackFrame(targetSrcUs);
+        if (entry.frame) {
+          if (retainSnapForNextBatch) {
+            // Preserve an isolated offscreen snapshot of the batch's last tile so any cross-batch
+            // duplicate hold on Batch K+1 tile 0 never reads (and later overwrites) this tile canvas.
+            var snap = snapCanvasPool.length > 0 ? snapCanvasPool.pop() : document.createElement('canvas');
+            drawVideoFrameToCanvas(entry.frame, snap, null);
+            keepSnap = snap;
+            if (el.width !== snap.width || el.height !== snap.height) {
+              el.width = snap.width;
+              el.height = snap.height;
+              el.__piCtx2d = el.getContext('2d', { alpha: false });
+            } else if (!el.__piCtx2d) {
+              el.__piCtx2d = el.getContext('2d', { alpha: false });
+            }
+            if (el.__piCtx2d) {
+              el.__piCtx2d.drawImage(snap, 0, 0, el.width, el.height);
+            }
+          } else {
+            var dCtx = drawVideoFrameToCanvas(entry.frame, el, el.__piCtx2d);
+            if (dCtx) el.__piCtx2d = dCtx;
           }
+        } else if (entry.canvas) {
+          var sc = entry.canvas;
+          if (el.width !== sc.width || el.height !== sc.height) {
+            el.width = sc.width;
+            el.height = sc.height;
+            el.__piCtx2d = el.getContext('2d', { alpha: false });
+          } else if (!el.__piCtx2d) {
+            el.__piCtx2d = el.getContext('2d', { alpha: false });
+          }
+          if (el.__piCtx2d) {
+            el.__piCtx2d.drawImage(sc, 0, 0, el.width, el.height);
+          }
+          if (retainSnapForNextBatch) {
+            // Detach sc from entry so releaseEntry does not retire it while it serves as lastPresentedSnap.
+            keepSnap = sc;
+            entry.canvas = null;
+            entry.ctx = null;
+            usedSnapCanvas = false;
+          }
+        }
+        retirePreviousPresentedSnap();
+        lastPresentedSnap = keepSnap;
+        lastPresentedEl = el;
+        lastPresentedBatchId = currentBatchId;
+        lastPresentedPtsUs = ts;
+        lastPresentedW = el.width;
+        lastPresentedH = el.height;
+        hasPresentedFrame = true;
+        updateElementMetadata(el, targetWin, ts, el.width, el.height);
+        return true;
+      } finally {
+        // Never recycle a snap canvas that was just drawn onto a DOM tile until the next batch
+        // (after Blink/Skia has flushed & committed this batch to Viz).
+        releaseEntry(entry, usedSnapCanvas);
+      }
+    }
+
+    function copyLastPresentedToElement(el, targetWin, retainSnapForNextBatch){
+      if (!el || !hasPresentedFrame) return false;
+      if (el === lastPresentedEl && el.__piLastPtsUs === lastPresentedPtsUs && el.width === lastPresentedW && el.height === lastPresentedH && lastPresentedW > 0) {
+        // Exact same DOM canvas already holds this exact frame: zero GPU copy!
+        return false;
+      }
+      var copySource = null;
+      if (lastPresentedSnap && lastPresentedSnap.width > 0 && lastPresentedSnap.height > 0) {
+        // Offscreen immutable snapshot from previous batch/tile: zero tile-to-tile aliasing!
+        copySource = lastPresentedSnap;
+      } else if (lastPresentedEl && lastPresentedEl.width > 0 && lastPresentedEl.height > 0 && lastPresentedEl.__piLastPtsUs === lastPresentedPtsUs) {
+        copySource = lastPresentedEl;
+        if (retainSnapForNextBatch) {
+          var sw0 = lastPresentedEl.width;
+          var sh0 = lastPresentedEl.height;
+          var snap0 = snapCanvasPool.length > 0 ? snapCanvasPool.pop() : document.createElement('canvas');
+          if (snap0.width !== sw0 || snap0.height !== sh0) {
+            snap0.width = sw0;
+            snap0.height = sh0;
+          }
+          var sCtx0 = snap0.getContext('2d', { alpha: false });
+          if (sCtx0) {
+            sCtx0.drawImage(lastPresentedEl, 0, 0, sw0, sh0);
+            lastPresentedSnap = snap0;
+            copySource = snap0;
+          }
+        }
+      }
+      if (!copySource) return false;
+      var sw = copySource.width;
+      var sh = copySource.height;
+      if (el.width !== sw || el.height !== sh) {
+        el.width = sw;
+        el.height = sh;
+        el.__piCtx2d = el.getContext('2d', { alpha: false });
+      } else if (!el.__piCtx2d) {
+        el.__piCtx2d = el.getContext('2d', { alpha: false });
+      }
+      if (el.__piCtx2d) {
+        el.__piCtx2d.drawImage(copySource, 0, 0, sw, sh);
+      }
+      lastPresentedEl = el;
+      lastPresentedBatchId = currentBatchId;
+      lastPresentedW = sw;
+      lastPresentedH = sh;
+      updateElementMetadata(el, targetWin, lastPresentedPtsUs, sw, sh);
+      return true;
+    }
+
+    async function seekToSourceUsAndPaint(targetSrcUs, el, targetWin, retainSnapForNextBatch){
+      retired = false;
+      var ok = await ensureDecoderReady();
+      if (!ok || useFallbackFrames) {
+        if (hasPresentedFrame && Math.abs(lastPresentedPtsUs - targetSrcUs) <= 8000) {
+          var copiedFb = copyLastPresentedToElement(el, targetWin);
           lastRequestedSrcUs = targetSrcUs;
-          return;
+          return copiedFb;
         }
+        var paintedFb = await fetchFallbackFrameToElement(targetSrcUs, el, targetWin);
+        lastRequestedSrcUs = targetSrcUs;
+        return paintedFb;
+      }
 
-        var fpsVal = (cfg && cfg.fps > 0) ? cfg.fps : 30;
-        var frameDurUs = 1000000 / Math.max(1, fpsVal);
-        var epsUs = Math.min(14000, Math.max(2500, Math.round(frameDurUs * 0.45)));
-        activeGoalUs = targetSrcUs;
-        activeEpsUs = epsUs;
-        reachedFirstPastGoal = false;
+      var fpsVal = (cfg && cfg.fps > 0) ? cfg.fps : 30;
+      var frameDurUs = 1000000 / Math.max(1, fpsVal);
+      var epsUs = Math.min(14000, Math.max(2500, Math.round(frameDurUs * 0.45)));
+      // Frame-count-bounded reorder horizon (~10 frames ahead, capped to [40ms..500ms]) so deep
+      // HEVC B-frame pyramids resolve completely at 24/30/60fps AND 120/240fps never hits MAX_DECODED_QUEUE.
+      var bHorizonUs = Math.min(500000, Math.max(40000, Math.round(frameDurUs * 10)));
 
-        var curHasFrame = hasCurrentRenderedFrame();
-        var curPtsUs = currentRenderedPtsUs();
+      // Guard against spurious hard-seeks when MP4 starts at non-zero PTS (e.g. ctts=33ms..67ms).
+      var beforeFirstStreamPts = hasPresentedFrame && targetSrcUs < streamMinPtsUs - epsUs && targetSrcUs >= lastRequestedSrcUs - epsUs;
+      var needHardSeek = !hasEverSeeked ||
+        (!beforeFirstStreamPts && hasPresentedFrame && targetSrcUs < lastPresentedPtsUs - epsUs) ||
+        (!hasPresentedFrame && lastRequestedSrcUs > -1e14 && targetSrcUs < lastRequestedSrcUs - epsUs) ||
+        (hasPresentedFrame && (targetSrcUs - lastPresentedPtsUs) > 3500000);
+      if (needHardSeek) {
+        await resetAndSeekDemux(targetSrcUs);
+      }
 
-        // If previously painted via direct-blit onto a different element (e.g. DOM replaced),
-        // force a clean re-seek so the new element receives the exact pixels.
-        var directTargetChanged = activeDirectEl && lastDirectEl && lastDirectEl !== activeDirectEl && !hasStagingFrame;
-        var switchedToStaging = !activeDirectEl && !hasStagingFrame && lastDirectEl !== null;
-
-        // First seek, backward seek (loop/still jump), or large forward jump (>3.5s) -> IDR keyframe seek.
-        var needHardSeek = !hasEverSeeked ||
-          directTargetChanged ||
-          switchedToStaging ||
-          (curHasFrame && targetSrcUs < curPtsUs - epsUs) ||
-          (!curHasFrame && lastRequestedSrcUs > -1e14 && targetSrcUs < lastRequestedSrcUs - epsUs) ||
-          (curHasFrame && (targetSrcUs - curPtsUs) > 3500000);
-        if (needHardSeek) {
-          await resetAndSeekDemux(targetSrcUs);
-        } else {
-          // Promote any already-decoded queued frames up to targetSrcUs (skipping intermediate
-          // frames cleanly without drawing them when fast-forwarding!).
-          drainHeldUpToGoal(targetSrcUs, epsUs);
-        }
-
-        curHasFrame = hasCurrentRenderedFrame();
-        curPtsUs = currentRenderedPtsUs();
-        // Fast path: duplicate frame / slow-mo / 24->60fps hold or drained EOF tail already exact!
-        if (curHasFrame && targetSrcUs >= curPtsUs - epsUs && goalSatisfied(targetSrcUs, epsUs)) {
-          lastRequestedSrcUs = targetSrcUs;
-          prefetchDemuxIfNeeded();
-          return;
-        }
-
+      activeTargetUs = targetSrcUs;
+      activeEpsUs = epsUs;
+      try {
         var deadline = Date.now() + 8000;
-        while (!useFallbackFrames && !decoderDead && !goalSatisfied(targetSrcUs, epsUs)) {
+        var zeroQueueIdleTicks = 0;
+        var noOutputIdleTicks = 0;
+        var lastSeenOutputSeq = decodedOutputSeq;
+        while (!useFallbackFrames && !decoderDead && !isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) {
           if (Date.now() > deadline) {
             break;
           }
-          drainHeldUpToGoal(targetSrcUs, epsUs);
-          if (goalSatisfied(targetSrcUs, epsUs)) break;
+          discardSupersededOldDecoded(targetSrcUs, epsUs);
+          pruneStaleInFlight();
+          if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
 
-          if (demuxQueue.length === 0 && !demuxEof) {
+          var needMoreChunks = !demuxEof && (
+            maxFedPtsUs <= targetSrcUs + bHorizonUs ||
+            hasDemuxAtOrBefore(targetSrcUs + bHorizonUs) ||
+            !hasDecodedAfter(targetSrcUs + epsUs)
+          );
+          if (needMoreChunks && demuxQueue.length === 0) {
             await fetchNextDemuxBatch(null);
           }
-          // Adaptive queue depth: allow up to 10 frames before first output to satisfy deep B-frame
-          // reorder buffers, then throttle to 3 in steady state to keep burst memory tiny.
-          var maxInFlight = hasReceivedAnyOutput ? 3 : 10;
+
           var fedAny = false;
           while (
             demuxQueue.length > 0 &&
             decoder &&
             decoder.state === 'configured' &&
-            decoder.decodeQueueSize < maxInFlight &&
-            heldQueue.length < MAX_LIVE_VIDEO_FRAMES &&
-            !goalSatisfied(targetSrcUs, epsUs)
+            decoder.decodeQueueSize < MAX_IN_FLIGHT_CHUNKS &&
+            decodedQueue.length < MAX_DECODED_QUEUE &&
+            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || !hasDecodedAfter(targetSrcUs + epsUs))
           ) {
             var sample = demuxQueue.shift();
             try {
+              fedSeq++;
               decoder.decode(new EncodedVideoChunk({
                 type: sample.isKey ? 'key' : 'delta',
                 timestamp: sample.ptsUs,
                 data: sample.data
               }));
+              if (sample.ptsUs > maxFedPtsUs) maxFedPtsUs = sample.ptsUs;
+              // Open-GOP HEVC CRA/RASL leading frames (pts < firstSeekKeyPtsUs) are silently dropped
+              // by Android MediaCodec and must not block inFlightPts completion.
+              if (firstSeekKeyPtsUs < -1e14 || sample.ptsUs >= firstSeekKeyPtsUs - 2000) {
+                inFlightPts.push({ ptsUs: sample.ptsUs, fedSeq: fedSeq });
+              }
               fedAny = true;
             } catch(_) {
               onDecoderError();
@@ -1098,7 +1220,8 @@ internal object StudioClockWebCodecsJs {
             }
           }
           prefetchDemuxIfNeeded();
-          if (useFallbackFrames || decoderDead || goalSatisfied(targetSrcUs, epsUs)) break;
+          discardSupersededOldDecoded(targetSrcUs, epsUs);
+          if (useFallbackFrames || decoderDead || isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
 
           if (demuxQueue.length === 0 && demuxEof) {
             if (decoder && decoder.state === 'configured' && !flushedAtEof) {
@@ -1111,24 +1234,85 @@ internal object StudioClockWebCodecsJs {
                 onDecoderError();
               }
               flushedAtEof = true;
-              drainHeldUpToGoal(targetSrcUs, epsUs);
+              inFlightPts.length = 0;
+              discardSupersededOldDecoded(targetSrcUs, epsUs);
             }
             break;
           }
 
-          await waitSignal(fedAny ? 20 : 40);
-        }
+          if (decodedOutputSeq !== lastSeenOutputSeq) {
+            lastSeenOutputSeq = decodedOutputSeq;
+            noOutputIdleTicks = 0;
+          } else if (!fedAny) {
+            noOutputIdleTicks++;
+          } else {
+            noOutputIdleTicks = 0;
+          }
 
-        if (useFallbackFrames) {
-          activeDirectEl = null;
-          await fetchFallbackFrame(targetSrcUs);
+          // If decoder drained its entire input queue with nothing left to emit, expire ONLY
+          // dropped-frame entries <= targetSrcUs + epsUs (preserving future in-flight B-frames!).
+          if (!fedAny && decoder && decoder.decodeQueueSize === 0 && inFlightPts.length > 0) {
+            zeroQueueIdleTicks++;
+            if (zeroQueueIdleTicks >= 2 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
+              var keepIdx = 0;
+              for (var zi = 0; zi < inFlightPts.length; zi++) {
+                if (inFlightPts[zi].ptsUs > targetSrcUs + epsUs) inFlightPts[keepIdx++] = inFlightPts[zi];
+              }
+              inFlightPts.length = keepIdx;
+              if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
+            }
+          } else if (noOutputIdleTicks >= 15 && inFlightPts.length > 0 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
+            var keepIdx2 = 0;
+            for (var ni = 0; ni < inFlightPts.length; ni++) {
+              if (inFlightPts[ni].ptsUs > targetSrcUs + epsUs) inFlightPts[keepIdx2++] = inFlightPts[ni];
+            }
+            inFlightPts.length = keepIdx2;
+            if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
+          } else {
+            zeroQueueIdleTicks = 0;
+          }
+
+          await waitSignal(fedAny ? 12 : 20);
         }
-        lastRequestedSrcUs = targetSrcUs;
-        prefetchDemuxIfNeeded();
       } finally {
-        activeDirectEl = null;
-        activeDirectWin = null;
+        activeTargetUs = -1e15;
       }
+
+      if (useFallbackFrames) {
+        var fbOk = await fetchFallbackFrameToElement(targetSrcUs, el, targetWin);
+        lastRequestedSrcUs = targetSrcUs;
+        return fbOk;
+      }
+
+      // Deterministic frame selection from strictly PTS-sorted decodedQueue:
+      // 1. Pop the highest entry with ptsUs <= targetSrcUs + epsUs (discarding older ones).
+      var bestEntry = null;
+      while (decodedQueue.length > 0 && decodedQueue[0].ptsUs <= targetSrcUs + epsUs) {
+        if (bestEntry) releaseEntry(bestEntry, false);
+        bestEntry = decodedQueue.shift();
+      }
+
+      var changed = false;
+      if (bestEntry) {
+        // Guard: never step backward if an old late frame somehow arrived below lastPresentedPtsUs.
+        if (hasPresentedFrame && bestEntry.ptsUs < lastPresentedPtsUs - epsUs) {
+          releaseEntry(bestEntry, false);
+          changed = copyLastPresentedToElement(el, targetWin, retainSnapForNextBatch);
+        } else {
+          changed = presentEntryToElement(bestEntry, el, targetWin, retainSnapForNextBatch);
+        }
+      } else if (hasPresentedFrame) {
+        // Exact duplicate-frame hold (e.g. 24fps clip rendered at 60fps, or EOF hold).
+        changed = copyLastPresentedToElement(el, targetWin, retainSnapForNextBatch);
+      } else if (decodedQueue.length > 0) {
+        // Only when the stream's very first frame starts after targetSrcUs (e.g. ctts=33ms at t=0):
+        // present earliest available frame without skipping ahead.
+        changed = presentEntryToElement(decodedQueue.shift(), el, targetWin, retainSnapForNextBatch);
+      }
+
+      lastRequestedSrcUs = targetSrcUs;
+      prefetchDemuxIfNeeded();
+      return changed;
     }
 
     function computeClipWindowState(timelineMs, totalDurationMs){
@@ -1159,41 +1343,23 @@ internal object StudioClockWebCodecsJs {
       return { active: true, srcUs: Math.max(0, Math.round(srcMs * 1000)) };
     }
 
-    function blitStagingToElement(el, targetWin){
-      if (!el || !hasStagingFrame) return false;
-      var sw = stagingCanvas.width;
-      var sh = stagingCanvas.height;
-      var sizeChanged = (el.width !== sw || el.height !== sh);
-      if (sizeChanged) {
-        el.width = sw;
-        el.height = sh;
-        el.__piCtx2d = el.getContext('2d', { alpha: false });
-      }
-      if (sizeChanged || el.__piLastPtsUs !== stagingPtsUs) {
-        var ctx = el.__piCtx2d;
-        if (!ctx) {
-          ctx = el.getContext('2d', { alpha: false });
-          el.__piCtx2d = ctx;
-        }
-        if (ctx) {
-          ctx.drawImage(stagingCanvas, 0, 0, sw, sh);
-        }
-        updateElementMetadata(el, targetWin, stagingPtsUs, sw, sh);
-        return true;
-      }
-      return false;
-    }
-
     function retireResources(){
       if (retired) return;
       retired = true;
       demuxGeneration++;
       prefetchPromise = null;
-      clearHeldQueue();
+      clearDecodedQueue();
+      inFlightPts.length = 0;
       snapCanvasPool.length = 0;
+      batchRetiredSnaps.length = 0;
       demuxQueue.length = 0;
-      lastDirectEl = null;
-      lastDirectPtsUs = -1e15;
+      lastPresentedEl = null;
+      lastPresentedSnap = null;
+      lastPresentedBatchId = -1;
+      lastPresentedPtsUs = -1e15;
+      lastPresentedW = 0;
+      lastPresentedH = 0;
+      hasPresentedFrame = false;
       releaseHwSlotReservation();
       try { if (decoder && decoder.state !== 'closed') decoder.close(); } catch(_){}
       decoder = null;
@@ -1205,18 +1371,15 @@ internal object StudioClockWebCodecsJs {
       id: clipId,
       meta: meta,
       preloadConfig: loadConfig,
-      seekIntoElement: function(el, targetWin, timelineMs, totalDurationMs, allowDirectBlit){
+      beginNewBatch: function(){
+        currentBatchId++;
+        recycleRetiredSnaps();
+      },
+      seekIntoElement: function(el, targetWin, timelineMs, totalDurationMs, retainSnapForNextBatch){
         var st = computeClipWindowState(timelineMs, totalDurationMs);
         if (!st.active) return Promise.resolve(false);
         pendingOp = pendingOp.then(function(){
-          var useDirect = Boolean(allowDirectBlit && el && !useFallbackFrames);
-          return seekToSourceUsInternal(st.srcUs, useDirect ? el : null, targetWin).then(function(){
-            if (directPaintedThisSeek) return true;
-            if (useDirect && lastDirectEl === el && el.__piLastPtsUs === lastDirectPtsUs && el.width === lastDirectW && el.height === lastDirectH && lastDirectW > 0) {
-              return false;
-            }
-            return blitStagingToElement(el, targetWin);
-          });
+          return seekToSourceUsAndPaint(st.srcUs, el, targetWin, Boolean(retainSnapForNextBatch));
         }).catch(function(){ return false; });
         return pendingOp;
       },
@@ -1274,6 +1437,11 @@ internal object StudioClockWebCodecsJs {
       playerArr.push(pl);
     }
 
+    // Strict serialization + generation cancellation for Atlas seekBatch so retries or
+    // prefetches can NEVER interleave tile mutations on the same VideoDecoder.
+    var activeBatchGen = 0;
+    var batchChain = Promise.resolve();
+
     function findVideoElements(doc){
       if (!doc) return [];
       try {
@@ -1298,24 +1466,18 @@ internal object StudioClockWebCodecsJs {
       }
     }
 
-    async function seekDocAt(doc, win, timeMs, isSingleFrameMode){
+    async function seekDocAt(doc, win, timeMs, retainSnapForNextBatch){
       if (!doc || playerArr.length === 0) return false;
       var els = findVideoElements(doc);
       if (!els || els.length === 0) return false;
       var tot = totalDurOf(doc);
-      var cidCounts = {};
-      for (var cIdx = 0; cIdx < els.length; cIdx++) {
-        var cidKey = els[cIdx].getAttribute('data-pi-clip-id') || els[cIdx].id || ('video_' + cIdx);
-        cidCounts[cidKey] = (cidCounts[cidKey] || 0) + 1;
-      }
       var tasks = [];
       for (var i = 0; i < els.length; i++) {
         var el = els[i];
         var cid = el.getAttribute('data-pi-clip-id') || el.id || ('video_' + i);
         var pl = players[cid];
         if (!pl) continue;
-        var allowDirect = Boolean(isSingleFrameMode && cidCounts[cid] === 1);
-        tasks.push(pl.seekIntoElement(el, win, timeMs, tot, allowDirect));
+        tasks.push(pl.seekIntoElement(el, win, timeMs, tot, retainSnapForNextBatch));
       }
       if (tasks.length === 0) return false;
       var res = await Promise.all(tasks);
@@ -1334,42 +1496,59 @@ internal object StudioClockWebCodecsJs {
         }
         return Promise.all(tasks);
       },
-      seekSingle: async function(doc, win, timeMs){
-        for (var i = 0; i < playerArr.length; i++) {
-          playerArr[i].maybeRetireBefore(timeMs);
-        }
-        return seekDocAt(doc, win, timeMs, true);
+      seekSingle: function(doc, win, timeMs){
+        if (!doc || playerArr.length === 0) return Promise.resolve(false);
+        var myGen = ++activeBatchGen;
+        var run = batchChain.then(async function(){
+          if (myGen !== activeBatchGen) return false;
+          for (var i = 0; i < playerArr.length; i++) {
+            playerArr[i].beginNewBatch();
+            playerArr[i].maybeRetireBefore(timeMs);
+          }
+          return seekDocAt(doc, win, timeMs, false);
+        });
+        batchChain = run.catch(function(){});
+        return run;
       },
-      seekBatch: async function(frames, timesArr){
-        if (!frames || frames.length === 0 || playerArr.length === 0) return false;
-        var minT = Infinity;
-        for (var ti = 0; ti < timesArr.length; ti++) {
-          var tv = Number(timesArr[ti]);
-          if (isFinite(tv) && tv < minT) minT = tv;
-        }
-        if (isFinite(minT)) {
+      seekBatch: function(frames, timesArr){
+        if (!frames || frames.length === 0 || playerArr.length === 0) return Promise.resolve(false);
+        var myGen = ++activeBatchGen;
+        var run = batchChain.then(async function(){
+          if (myGen !== activeBatchGen) return false;
+          var minT = Infinity;
+          for (var ti = 0; ti < timesArr.length; ti++) {
+            var tv = Number(timesArr[ti]);
+            if (isFinite(tv) && tv < minT) minT = tv;
+          }
           for (var pi = 0; pi < playerArr.length; pi++) {
-            playerArr[pi].maybeRetireBefore(minT);
+            playerArr[pi].beginNewBatch();
+            if (isFinite(minT)) {
+              playerArr[pi].maybeRetireBefore(minT);
+            }
           }
-        }
-        var anyChanged = false;
-        var fallbackT = (timesArr && timesArr.length > 0) ? Number(timesArr[timesArr.length - 1]) : 0;
-        var singleTile = frames.length === 1;
-        // Strictly sequential across tiles 0..K-1 so each clip's single shared VideoDecoder
-        // steps monotonically forward with ZERO flush and holds at most 1 live VideoFrame!
-        for (var i = 0; i < frames.length; i++) {
-          var fr = frames[i];
-          var cw = fr && fr.contentWindow;
-          var doc = fr && (fr.contentDocument || (cw && cw.document));
-          var t = (timesArr && i < timesArr.length) ? Number(timesArr[i]) : fallbackT;
-          if (doc && cw) {
-            var ch = await seekDocAt(doc, cw, t, singleTile);
-            if (ch) anyChanged = true;
+          var anyChanged = false;
+          var fallbackT = (timesArr && timesArr.length > 0) ? Number(timesArr[timesArr.length - 1]) : 0;
+          // Strictly sequential across tiles 0..K-1 with per-tile cancellation guard so each clip's
+          // single shared VideoDecoder steps monotonically forward with ZERO flush and ZERO overlap!
+          for (var i = 0; i < frames.length; i++) {
+            if (myGen !== activeBatchGen) return false;
+            var fr = frames[i];
+            var cw = fr && fr.contentWindow;
+            var doc = fr && (fr.contentDocument || (cw && cw.document));
+            var t = (timesArr && i < timesArr.length) ? Number(timesArr[i]) : fallbackT;
+            if (doc && cw) {
+              var isLastAtlasTile = frames.length > 1 && i === frames.length - 1;
+              var ch = await seekDocAt(doc, cw, t, isLastAtlasTile);
+              if (ch) anyChanged = true;
+            }
           }
-        }
-        return anyChanged;
+          return anyChanged;
+        });
+        batchChain = run.catch(function(){});
+        return run;
       },
       dispose: function(){
+        activeBatchGen++;
         for (var i = 0; i < playerArr.length; i++) {
           playerArr[i].dispose();
         }

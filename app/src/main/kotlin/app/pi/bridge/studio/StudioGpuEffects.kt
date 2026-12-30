@@ -813,7 +813,9 @@ object StudioGpuEffects {
                 }
 
                 private fun clearPrefetch() {
+                    activePrefetch?.let { pendingSeekCallbacks.remove(it.seq) }
                     activePrefetch = null
+                    activeSinglePrefetch?.let { pendingSeekCallbacks.remove(it.token) }
                     activeSinglePrefetch = null
                 }
 
@@ -976,7 +978,7 @@ object StudioGpuEffects {
                         synchronized(frameLock) {
                             if (frameAvailable.get()) {
                                 frameAvailable.set(false)
-                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
+                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 32)
                             }
                         }
                         if (toDrain > 0) {
@@ -1424,9 +1426,11 @@ object StudioGpuEffects {
                     ).toInt().coerceAtLeast(0)
                     val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
                     var kickSingleNext = false
+                    var kickAtlasBatchStart = -1
                     if (atlasActive) {
                         val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
-                        if (batchStart != loadedBatchStartFrame) {
+                        val isNewBatch = batchStart != loadedBatchStartFrame
+                        if (isNewBatch) {
                             var loaded = false
                             var lastErr: Throwable? = null
                             for (attempt in atlasBatchRetryTimeouts.indices) {
@@ -1455,10 +1459,21 @@ object StudioGpuEffects {
                                 )
                             }
                             loadedBatchStartFrame = batchStart
-                            kickBatchPrefetch(batchStart + atlasLayout.batchSize)
                         }
                         val tileIdx = (frameIndex - batchStart).coerceIn(0, tileUvTable.lastIndex)
                         currentTileBounds = tileUvTable[tileIdx]
+                        // For pure HTML, kick next batch right after slot 0's GL draw is flushed.
+                        // For video-backed Atlas (WebCodecs), wait until the LAST tile of the current
+                        // batch is drawn & flushed so Chromium never floods VirtualDisplay/SurfaceTexture
+                        // with intermediate half-updated tiles while slots 0..N-1 are still encoding!
+                        val shouldKickAtlas = if (hasDemuxVideos) {
+                            tileIdx == atlasLayout.batchSize - 1
+                        } else {
+                            isNewBatch
+                        }
+                        if (shouldKickAtlas) {
+                            kickAtlasBatchStart = batchStart + atlasLayout.batchSize
+                        }
                     } else {
                         currentTileBounds = if (atlasLayout.isTiled) {
                             tileUvTable[0]
@@ -1501,9 +1516,12 @@ object StudioGpuEffects {
                         alpha = alpha,
                     )
 
-                    // 1x1 double-buffered pipelining: flush Frame N's GL draw command and immediately
-                    // kick Frame N+1 on Chromium into BufferQueue slot #2 while Media3 encodes Frame N!
-                    if (kickSingleNext) {
+                    if (kickAtlasBatchStart >= 0) {
+                        android.opengl.GLES20.glFlush()
+                        kickBatchPrefetch(kickAtlasBatchStart)
+                    } else if (kickSingleNext) {
+                        // 1x1 double-buffered pipelining: flush Frame N's GL draw command and immediately
+                        // kick Frame N+1 on Chromium into BufferQueue slot #2 while Media3 encodes Frame N!
                         android.opengl.GLES20.glFlush()
                         kickSingleFramePrefetch(frameIndex + 1)
                     }

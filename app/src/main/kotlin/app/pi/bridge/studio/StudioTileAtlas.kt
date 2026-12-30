@@ -376,14 +376,43 @@ $videoHubSetupBlock
     if (!seq || seq <= 0) return;
     for (var i = 0; i < frames.length; i++) {
       var col = encodeStampCss(seq, i);
-      var stEl = document.getElementById('pi_stamp_' + i);
-      if (stEl) stEl.style.backgroundColor = col;
       try {
         var cw = frames[i].contentWindow;
         if (cw && typeof cw.__piSetTileStamp === 'function') {
           cw.__piSetTileStamp(col);
         }
+        if (cw && typeof cw.__piStudioNudgeCompositor === 'function') {
+          cw.__piStudioNudgeCompositor();
+        }
       } catch(_){}
+      var stEl = document.getElementById('pi_stamp_' + i);
+      if (stEl) stEl.style.backgroundColor = col;
+    }
+  }
+
+  function commitBatchStampAndNotify(frames, seq, notifyWhenSync, useRafBarrier){
+    function finish(){
+      if (seq && seq !== __piActiveBatchSeq) return;
+      applyBatchStamp(frames, seq);
+      window.__piBatchUnchanged = 0;
+      window.__piStudioSeekPending = 0;
+      if (notifyWhenSync) notifyNativeSeek(seq, 1);
+    }
+    if (useRafBarrier && typeof window.requestAnimationFrame === 'function') {
+      var done = false;
+      var timer = setTimeout(function(){
+        if (done) return;
+        done = true;
+        finish();
+      }, 34);
+      window.requestAnimationFrame(function(){
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        finish();
+      });
+    } else {
+      finish();
     }
   }
 
@@ -584,15 +613,13 @@ $videoHubSetupBlock
         __piPendingTimer = setTimeout(check, 2);
       } else {
         if (mySeq !== __piActiveBatchSeq) return;
-        applyBatchStamp(frames, mySeq);
-        window.__piStudioSeekPending = 0;
-        notifyNativeSeek(mySeq, 1);
+        commitBatchStampAndNotify(frames, mySeq, true, Boolean(window.__piVideoHub && window.__piVideoHub.hasClips && window.__piVideoHub.hasClips()));
       }
     }
     check();
   }
 
-  function runTileSeeksSync(frames, timesArr, forceRepaint, seq, forceChanged, notifyWhenSync){
+  function runTileSeeksSync(frames, timesArr, forceRepaint, seq, forceChanged, notifyWhenSync, useRafBarrier){
     var anyAsync = false;
     var allUnchanged = !forceChanged && !forceRepaint;
     var count = frames.length;
@@ -630,6 +657,12 @@ $videoHubSetupBlock
       return '2';
     }
     if (!allUnchanged) {
+      if (useRafBarrier) {
+        window.__piBatchUnchanged = 0;
+        window.__piStudioSeekPending = 1;
+        commitBatchStampAndNotify(frames, seq, notifyWhenSync, true);
+        return '2';
+      }
       applyBatchStamp(frames, seq);
       window.__piBatchUnchanged = 0;
       window.__piStudioSeekPending = 0;
@@ -662,15 +695,15 @@ $videoHubSetupBlock
       }
       window.__piVideoHub.seekBatch(frames, timesArr).then(function(anyVideoChanged){
         if (seq !== __piActiveBatchSeq) return;
-        runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint), true);
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint), true, true);
       }, function(err){
         if (seq !== __piActiveBatchSeq) return;
         window.__piBatchError = String(err && err.message || err || 'video batch seek failed');
-        runTileSeeksSync(frames, timesArr, forceRepaint, seq, true, true);
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, true, true, true);
       });
       return '2';
     }
-    return runTileSeeksSync(frames, timesArr, forceRepaint, seq, false, false);
+    return runTileSeeksSync(frames, timesArr, forceRepaint, seq, false, false, false);
   };
 
   window.__piStudioSeek = function(ms, forceRepaint){
