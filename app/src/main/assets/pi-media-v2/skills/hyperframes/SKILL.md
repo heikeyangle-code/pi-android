@@ -36,6 +36,12 @@ HyperFrames turns a single deterministic `index.html` composition (and optional 
      `pimedia add <name> [destDir] --json`
    - Use bundled CSS themes (`pimedia themes` -> `bold.css`, `editorial.css`, `neutral.css`), the 13 bundled `assets/frame-presets/` skins & fonts, and `pimedia shaders` for the 13 bundled WebGL shader transitions.
 
+## Project Layout & Human-AI Studio Collaboration
+
+- **Standard upstream project layout**: Scaffold every new video project with `pimedia init <slug>` (bare slugs automatically land in `<workspace>/videos/<slug>/` with standard `index.html`, `hyperframes.json`, `meta.json`, `compositions/`, and `assets/`). Never dump loose `index.html` files in the workspace root or create parallel `v2`/`v3` duplicate folders when iterating on an existing project.
+- **In-place iteration & catch-up**: Whenever you receive Studio editor context or continue editing an existing project, run `pimedia catch-up <projectDir> --json` (or `pimedia history <projectDir> --since-agent --json`) before editing so you respect all manual timeline cuts, text edits, keyframes, and color tweaks made in Studio.
+- **Cleanup**: Use `pimedia clean <projectDir> [--dry-run] [--snapshots]` to sweep regenerable caches without touching source files or `renders/`.
+
 ## Build, Verify & Render Workflow
 
 1. **Lint, Inspect & Check**: `pimedia lint <projectDir>` runs official bundled `@hyperframes/lint` 100% offline; `pimedia info <projectDir>` summarizes clips/timings (resolving relative `data-start`); `studio` with `action: "check"` (or `pimedia check <projectDir>`) validates HTML, assets, duration, render tier (`tier0_passthrough` / `tier1_media3_hardware` / `tier2_hyperframes_oes`), official `@hyperframes/lint` rules, and upstream Blink visual audits (layout/overlap, WCAG contrast, blank-span, and frozen-motion).

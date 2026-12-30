@@ -6,9 +6,9 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
 
@@ -38,6 +38,10 @@ export const BOOLEAN_FLAGS = new Set([
 	"landscape",
 	"no-cache",
 	"no-end",
+	"since-agent",
+	"since-ai",
+	"dry-run",
+	"snapshots",
 	"help",
 	"h",
 ]);
@@ -547,34 +551,230 @@ export const DOC_TOPICS = {
 	"reverse-match": "reverse-any-video/references/match.md",
 };
 
+export const DEFAULT_HYPERFRAMES_CONFIG = {
+	$schema: "https://hyperframes.heygen.com/schema/hyperframes.json",
+	registry: "https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry",
+	paths: {
+		blocks: "compositions",
+		components: "compositions/components",
+		assets: "assets",
+	},
+	media: {
+		autoProxy: true,
+	},
+};
+
+export const PREVIEW_IGNORED_DIRS = new Set([
+	".cache",
+	".git",
+	".hyperframes",
+	".next",
+	".thumbnails",
+	".transcode-cache",
+	".vite",
+	".waveform-cache",
+	".pi",
+	"build",
+	"coverage",
+	"dist",
+	"node_modules",
+	"outputs",
+	"renders",
+]);
+
+export function resolveInitDestDir(rawArg, cwd = process.cwd()) {
+	if (!rawArg) return resolve(cwd);
+	const trimmed = String(rawArg).trim();
+	if (!trimmed) return resolve(cwd);
+	// Bare project slug (e.g. `pimedia init launch-promo`) defaults to `<cwd>/videos/<slug>`
+	// while explicit relative (`./foo`, `a/b`) or absolute paths stay untouched for compatibility.
+	if (!trimmed.includes("/") && !trimmed.includes("\\") && trimmed !== "." && trimmed !== "..") {
+		return resolve(join(cwd, "videos", trimmed));
+	}
+	return resolve(cwd, trimmed);
+}
+
 export function buildScaffoldHtml({ title = "Pi Studio Composition", width = 1080, height = 1920, fps = 30, duration = "5s", themeCss = null } = {}) {
 	const safeTitle = String(title).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+	const numericDur = (() => {
+		const m = String(duration).trim().match(/^([0-9.]+)\s*(ms|s)?$/i);
+		if (!m) return "5";
+		const v = Number(m[1]);
+		if (!Number.isFinite(v) || v <= 0) return "5";
+		return m[2]?.toLowerCase() === "ms" ? String(v / 1000) : String(v);
+	})();
 	const themeLink = themeCss ? `  <link rel="stylesheet" href="./${themeCss}" />\n` : "";
 	return `<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=${width}, height=${height}" />
   <title>${safeTitle}</title>
 ${themeLink}  <style>
+    :root {
+      --ground: #0b0d12;
+      --ink: #f5f7fb;
+      --accent: #7dd3fc;
+      --font-display: system-ui, -apple-system, sans-serif;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { width: ${width}px; height: ${height}px; overflow: hidden; background: #0b0d12; color: #f5f7fb; font-family: system-ui, -apple-system, sans-serif; }
-    .stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 20px; padding: 64px; text-align: center; }
-    .badge { font-size: 24px; letter-spacing: 0.16em; text-transform: uppercase; color: #7dd3fc; opacity: 0; animation: fadeUp 0.6s ease-out 0.15s forwards; }
-    .headline { font-size: 84px; font-weight: 800; line-height: 1.08; opacity: 0; animation: fadeUp 0.7s ease-out 0.35s forwards; }
-    @keyframes fadeUp {
-      from { opacity: 0; transform: translateY(28px); }
-      to { opacity: 1; transform: translateY(0); }
+    html, body {
+      width: ${width}px;
+      height: ${height}px;
+      overflow: hidden;
+      background: var(--ground);
+      color: var(--ink);
+      font-family: var(--font-display);
+    }
+    #root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 20px;
+      padding: 64px;
+      text-align: center;
+    }
+    #title {
+      font-size: 76px;
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
     }
   </style>
 </head>
 <body>
-  <div data-composition-id="root" data-width="${width}" data-height="${height}" data-fps="${fps}" data-duration="${duration}" data-bg="#0b0d12" class="stage">
-    <div class="badge">HyperFrames · Pi Studio</div>
-    <h1 class="headline" data-var-text="title">${safeTitle}</h1>
+  <div
+    id="root"
+    data-composition-id="main"
+    data-start="0"
+    data-duration="${numericDur}"
+    data-width="${width}"
+    data-height="${height}"
+    data-fps="${fps}"
+  >
+    <h1 id="title" class="clip" data-start="0" data-duration="${numericDur}" data-track-index="0" data-var-text="title">${safeTitle}</h1>
   </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    if (window.gsap) {
+      const tl = window.gsap.timeline({ paused: true });
+      tl.fromTo("#title", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.45, ease: "power3.out" }, 0);
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    }
+  </script>
 </body>
 </html>
 `;
+}
+
+function findNearestHyperframesConfig(startDir) {
+	let dir = resolve(startDir);
+	for (let depth = 0; depth < 6; depth++) {
+		const cfgPath = join(dir, "hyperframes.json");
+		if (existsSync(cfgPath)) return { projectRoot: dir, configPath: cfgPath };
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return null;
+}
+
+async function readHyperframesConfig(projectDir) {
+	const cfgPath = join(projectDir, "hyperframes.json");
+	if (!existsSync(cfgPath)) return null;
+	try {
+		return JSON.parse(await readFile(cfgPath, "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+async function recordRegistryItemsInConfig(projectDir, newItems) {
+	if (!projectDir || !newItems.length) return;
+	const cfgPath = join(projectDir, "hyperframes.json");
+	if (!existsSync(cfgPath)) return;
+	try {
+		const raw = await readFile(cfgPath, "utf8");
+		const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+		const existing = Array.isArray(parsed.registryItems) ? parsed.registryItems : [];
+		const byName = new Map(existing.filter((x) => x && x.name).map((x) => [x.name, x]));
+		for (const item of newItems) byName.set(item.name, item);
+		parsed.registryItems = [...byName.values()];
+		await writeFile(cfgPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+	} catch {
+		// Best-effort provenance update; never fail `add`
+	}
+}
+
+async function readHistoryHomeAsync(projectDir) {
+	const idFile = join(projectDir, ".hyperframes", "history-id");
+	const roots = [
+		process.env.HYPERFRAMES_HISTORY_ROOT,
+		process.env.HYPERFRAMES_CACHE_DIR ? join(resolve(process.env.HYPERFRAMES_CACHE_DIR), "history") : null,
+		join(homedir(), ".cache", "hyperframes", "history"),
+	].filter(Boolean);
+	if (existsSync(idFile)) {
+		try {
+			const id = (await readFile(idFile, "utf8")).trim();
+			if (/^[0-9a-f-]{36}$/i.test(id)) {
+				for (const r of roots) {
+					const candidate = join(r, id);
+					if (existsSync(candidate)) return { historyId: id, homeDir: candidate };
+				}
+				return { historyId: id, homeDir: join(roots[0], id) };
+			}
+		} catch {
+			// fall through
+		}
+	}
+	return null;
+}
+
+async function readProjectHistoryEntries(projectDir) {
+	const home = await readHistoryHomeAsync(projectDir);
+	const logPath = home ? join(home.homeDir, "log.jsonl") : null;
+	if (!logPath || !existsSync(logPath)) {
+		return { historyId: home?.historyId || null, entries: [] };
+	}
+	const raw = await readFile(logPath, "utf8");
+	const entries = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const rec = JSON.parse(trimmed);
+			if (rec?.type === "entry" && rec.entry) {
+				entries.push(rec.entry);
+			}
+		} catch {
+			// ignore torn trailing line
+		}
+	}
+	return { historyId: home.historyId, entries };
+}
+
+async function readAppHistoryTurns(projectDir) {
+	const file = join(projectDir, ".hyperframes", "app-history.jsonl");
+	if (!existsSync(file)) return [];
+	const raw = await readFile(file, "utf8");
+	const turns = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const rec = JSON.parse(trimmed);
+			if (rec && typeof rec === "object") turns.push(rec);
+		} catch {
+			// ignore torn line
+		}
+	}
+	return turns;
 }
 
 function compactObject(obj) {
@@ -823,7 +1023,7 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		rest = rawArgs.slice(1);
 		group = "studio";
 		sub = "still";
-	} else if (group === "init" || group === "docs" || group === "lint") {
+	} else if (group === "init" || group === "docs" || group === "lint" || group === "history" || group === "catch-up" || group === "clean") {
 		rest = rawArgs.slice(1);
 		sub = undefined;
 	}
@@ -831,13 +1031,16 @@ export async function main(rawArgs = process.argv.slice(2)) {
 	const { pos, flags } = parseFlags(rest);
 
 	if (group === "init") {
-		const destDir = resolve(pos[0] || process.cwd());
+		const destDir = resolveInitDestDir(pos[0], process.cwd());
 		const width = flags.width !== undefined ? parseNumberFlag(flags.width, "width") : 1080;
 		const height = flags.height !== undefined ? parseNumberFlag(flags.height, "height") : 1920;
 		const fps = flags.fps !== undefined ? parseNumberFlag(flags.fps, "fps") : 30;
 		const duration = flags.duration !== undefined ? String(flags.duration) : "5s";
+		const slug = basename(destDir) || "video";
 		const title = flags.title !== undefined ? String(flags.title) : "Pi Studio Composition";
 		await mkdir(destDir, { recursive: true });
+		await mkdir(join(destDir, "compositions"), { recursive: true });
+		await mkdir(join(destDir, "assets"), { recursive: true });
 		let themeCss = null;
 		const filesWritten = [];
 		if (flags.theme) {
@@ -856,7 +1059,94 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		const html = buildScaffoldHtml({ title, width, height, fps, duration, themeCss });
 		await writeFile(indexPath, html, "utf8");
 		filesWritten.unshift(indexPath);
-		console.log(JSON.stringify({ ok: true, projectDir: destDir, entryHtml: indexPath, width, height, fps, duration, files: filesWritten }, null, 2));
+		const configPath = join(destDir, "hyperframes.json");
+		if (!existsSync(configPath)) {
+			await writeFile(configPath, `${JSON.stringify(DEFAULT_HYPERFRAMES_CONFIG, null, 2)}\n`, "utf8");
+			filesWritten.push(configPath);
+		}
+		const metaPath = join(destDir, "meta.json");
+		if (!existsSync(metaPath)) {
+			const meta = { id: slug, name: slug, createdAt: new Date().toISOString() };
+			await writeFile(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+			filesWritten.push(metaPath);
+		}
+		console.log(JSON.stringify({ ok: true, projectDir: destDir, entryHtml: indexPath, configPath, metaPath, width, height, fps, duration, files: filesWritten }, null, 2));
+		return;
+	}
+	if (group === "history") {
+		const projectDir = resolveMaybeLocal(pos[0] || process.cwd());
+		const limit = flags.limit !== undefined ? Math.max(1, parseNumberFlag(flags.limit, "limit")) : 20;
+		const sinceAgent = Boolean(flags["since-agent"] || flags["since-ai"]);
+		const { historyId, entries } = await readProjectHistoryEntries(projectDir);
+		let filtered = entries;
+		if (sinceAgent) {
+			let lastAgentIdx = -1;
+			for (let i = entries.length - 1; i >= 0; i--) {
+				if (entries[i]?.who?.kind === "agent") {
+					lastAgentIdx = i;
+					break;
+				}
+			}
+			filtered = lastAgentIdx >= 0 ? entries.slice(lastAgentIdx + 1) : entries;
+		}
+		const sliced = filtered.slice(-limit);
+		console.log(JSON.stringify({ ok: true, projectDir, historyId, total: entries.length, count: sliced.length, entries: sliced }, null, 2));
+		return;
+	}
+	if (group === "catch-up") {
+		const projectDir = resolveMaybeLocal(pos[0] || process.cwd());
+		const turns = await readAppHistoryTurns(projectDir);
+		const { historyId, entries } = await readProjectHistoryEntries(projectDir);
+		let lastAgentIdx = -1;
+		for (let i = entries.length - 1; i >= 0; i--) {
+			if (entries[i]?.who?.kind === "agent") {
+				lastAgentIdx = i;
+				break;
+			}
+		}
+		const personEdits = (lastAgentIdx >= 0 ? entries.slice(lastAgentIdx + 1) : entries)
+			.filter((e) => e?.who?.kind === "person" || e?.who?.kind === "outside");
+		const changedFiles = [...new Set(personEdits.flatMap((e) => (e.files || []).map((f) => f.path)))].sort();
+		const recentTurns = turns.slice(-10);
+		console.log(JSON.stringify({
+			ok: true,
+			projectDir,
+			historyId,
+			turns: recentTurns,
+			personEdits: personEdits.map((e) => ({
+				id: e.id,
+				label: e.label,
+				who: e.who,
+				endedAt: e.endedAt,
+				files: (e.files || []).map((f) => f.path),
+				targets: e.targets || [],
+			})),
+			files: changedFiles,
+		}, null, 2));
+		return;
+	}
+	if (group === "clean") {
+		const projectDir = resolveMaybeLocal(pos[0] || process.cwd());
+		const dryRun = Boolean(flags["dry-run"]);
+		const includeSnapshots = Boolean(flags.snapshots);
+		const targets = [
+			{ what: "Video proxies", path: join(projectDir, ".transcode-cache") },
+			{ what: "Thumbnails cache", path: join(projectDir, ".thumbnails") },
+			{ what: "Waveform cache", path: join(projectDir, ".waveform-cache") },
+		];
+		if (includeSnapshots) {
+			targets.push(
+				{ what: "Snapshots", path: join(projectDir, ".hyperframes", "artifacts", "snapshots") },
+				{ what: "Check reports", path: join(projectDir, ".hyperframes", "artifacts", "checks") },
+			);
+		}
+		const removed = [];
+		for (const t of targets) {
+			if (!existsSync(t.path)) continue;
+			if (!dryRun) await rm(t.path, { recursive: true, force: true });
+			removed.push({ what: t.what, path: t.path });
+		}
+		console.log(JSON.stringify({ ok: true, dryRun, projectDir, removed }, null, 2));
 		return;
 	}
 
@@ -1028,10 +1318,14 @@ export async function main(rawArgs = process.argv.slice(2)) {
 				const entry = itemMap.get(name);
 				if (!entry) throw new Error(`Registry item not found: ${name}`);
 				const folder = registryFolderForType(entry.rawType);
-				const defaultSubdir = entry.type === "component" ? join("compositions", "components", name) : join("compositions", name);
+				const nearestCfg = findNearestHyperframesConfig(rawDestDir || process.cwd());
+				const hfConfig = nearestCfg ? await readHyperframesConfig(nearestCfg.projectRoot) : null;
+				const blocksDir = hfConfig?.paths?.blocks || "compositions";
+				const componentsDir = hfConfig?.paths?.components || join("compositions", "components");
+				const defaultSubdir = entry.type === "component" ? join(componentsDir, name) : join(blocksDir, name);
 				let destBase;
 				if (!rawDestDir) {
-					destBase = resolve(join(process.cwd(), defaultSubdir));
+					destBase = resolve(join(nearestCfg ? nearestCfg.projectRoot : process.cwd(), defaultSubdir));
 				} else {
 					const resolvedParent = resolve(rawDestDir);
 					// Isolate each template into `<destDir>/<name>/` unless `--flat` is requested
@@ -1093,6 +1387,14 @@ export async function main(rawArgs = process.argv.slice(2)) {
 					written.push(pf.outPath);
 				}
 				const entryHtml = written.find((p) => p.endsWith("/index.html")) || written.find((p) => /\.html?$/i.test(p)) || null;
+				if (nearestCfg && entryHtml) {
+					const relTarget = relative(nearestCfg.projectRoot, entryHtml).replace(/\\/g, "/");
+					await recordRegistryItemsInConfig(nearestCfg.projectRoot, [{
+						name,
+						type: entry.rawType || (entry.type === "component" ? "hyperframes:component" : "hyperframes:block"),
+						target: relTarget,
+					}]);
+				}
 				return { ok: true, source: sourceUsed, name, type: entry.type, destDir: destBase, entryHtml, fileCount: written.length, files: written };
 			};
 

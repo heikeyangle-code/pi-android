@@ -519,3 +519,94 @@ test("pimedia lint and check --offline run bundled official @hyperframes/lint an
 
 
 
+
+test("pimedia init creates 1:1 upstream project structure (bare slug -> videos/<slug>, hyperframes.json, meta.json, compositions, assets)", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pimedia-init-std-"));
+	const env = { ...process.env, PIMEDIA_SKILLS_DIR: SKILLS_DIR };
+	try {
+		const out = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "init", "launch-promo", "--width", "1080", "--height", "1920", "--duration", "8s"], { env, cwd: dir })).stdout,
+		);
+		const expectedDir = join(dir, "videos", "launch-promo");
+		assert.equal(out.ok, true);
+		assert.equal(out.projectDir, expectedDir);
+		const hfCfg = JSON.parse(await readFile(join(expectedDir, "hyperframes.json"), "utf8"));
+		assert.equal(hfCfg.paths.blocks, "compositions");
+		assert.equal(hfCfg.paths.components, "compositions/components");
+		assert.equal(hfCfg.paths.assets, "assets");
+		assert.equal(hfCfg.media.autoProxy, true);
+		const meta = JSON.parse(await readFile(join(expectedDir, "meta.json"), "utf8"));
+		assert.equal(meta.id, "launch-promo");
+		const html = await readFile(join(expectedDir, "index.html"), "utf8");
+		assert.match(html, /data-composition-id="main"/);
+		assert.match(html, /meta name="viewport" content="width=1080, height=1920"/);
+		assert.match(html, /class="clip"/);
+		assert.match(html, /window\.__timelines\["main"\]/);
+		// `pimedia add` inside initialized project respects hyperframes.json#paths and records registryItems
+		const addOut = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "add", "mascot-rig"], { env, cwd: expectedDir })).stdout,
+		);
+		assert.equal(addOut.ok, true);
+		const updatedCfg = JSON.parse(await readFile(join(expectedDir, "hyperframes.json"), "utf8"));
+		assert.ok(Array.isArray(updatedCfg.registryItems) && updatedCfg.registryItems.some((x) => x.name === "mascot-rig"));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("pimedia history, catch-up, and clean follow upstream .hyperframes/history-id + app-history.jsonl contracts", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pimedia-hist-"));
+	const histRoot = await mkdtemp(join(tmpdir(), "pimedia-hist-root-"));
+	const env = { ...process.env, PIMEDIA_SKILLS_DIR: SKILLS_DIR, HYPERFRAMES_HISTORY_ROOT: histRoot };
+	try {
+		const histId = "11111111-2222-4333-8444-555555555555";
+		await mkdir(join(dir, ".hyperframes", "artifacts", "snapshots"), { recursive: true });
+		await mkdir(join(dir, ".transcode-cache"), { recursive: true });
+		await writeFile(join(dir, ".transcode-cache", "dummy.mp4"), "proxy", "utf8");
+		await writeFile(join(dir, ".hyperframes", "history-id"), `${histId}\n`, "utf8");
+		await writeFile(
+			join(dir, ".hyperframes", "app-history.jsonl"),
+			JSON.stringify({ at: "2026-12-30T10:00:00.000Z", engine: "pi", asked: "Tighten pacing", did: "Trimmed intro", files: ["index.html"] }) + "\n",
+			"utf8",
+		);
+		const home = join(histRoot, histId);
+		await mkdir(home, { recursive: true });
+		await writeFile(
+			join(home, "log.jsonl"),
+			[
+				JSON.stringify({ type: "baseline", files: { "index.html": "aaa" } }),
+				JSON.stringify({ type: "entry", entry: { id: "e1", who: { kind: "agent", name: "Pi" }, label: "Initial draft", startedAt: 1000, endedAt: 1001, files: [{ path: "index.html", before: "aaa", after: "bbb" }] } }),
+				JSON.stringify({ type: "entry", entry: { id: "e2", who: { kind: "person", name: "You" }, label: "Split clip", startedAt: 2000, endedAt: 2001, files: [{ path: "index.html", before: "bbb", after: "ccc" }], targets: [{ file: "index.html", hfId: "hf_1" }] } }),
+			].join("\n") + "\n",
+			"utf8",
+		);
+		const histOut = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "history", dir, "--since-agent"], { env })).stdout,
+		);
+		assert.equal(histOut.ok, true);
+		assert.equal(histOut.historyId, histId);
+		assert.equal(histOut.count, 1);
+		assert.equal(histOut.entries[0].id, "e2");
+
+		const catchOut = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "catch-up", dir], { env })).stdout,
+		);
+		assert.equal(catchOut.ok, true);
+		assert.equal(catchOut.turns.length, 1);
+		assert.equal(catchOut.personEdits.length, 1);
+		assert.deepEqual(catchOut.files, ["index.html"]);
+
+		const cleanDry = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "clean", dir, "--dry-run", "--snapshots"], { env })).stdout,
+		);
+		assert.equal(cleanDry.ok, true);
+		assert.ok(cleanDry.removed.length >= 2);
+		const cleanReal = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "clean", dir, "--snapshots"], { env })).stdout,
+		);
+		assert.equal(cleanReal.ok, true);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+		await rm(histRoot, { recursive: true, force: true });
+	}
+});

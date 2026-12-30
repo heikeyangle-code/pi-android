@@ -46,7 +46,10 @@ Unified engine for **both** declarative Media3 hardware timelines **and** HyperF
 
 ## 3. `pimedia` CLI (Ubuntu & Termux)
 Run directly from bash for scripting, project scaffolding, offline HyperFrames registry lookup, and asset installation:
-- `pimedia init [dir] [--width 1080 --height 1920 --fps 30 --duration 5s --theme bold --title "..."]` — Scaffolds a ready-to-render HyperFrames composition offline.
+- `pimedia init [slug|dir] [--width 1080 --height 1920 --fps 30 --duration 5s --theme bold --title "..."]` — Scaffolds a 1:1 upstream HyperFrames project (`index.html`, `hyperframes.json`, `meta.json`, `compositions/`, `assets/`; bare slugs default to `videos/<slug>/`).
+- `pimedia history <projectDir> [--since-agent] [--limit 20] [--json]` — Reads persistent human/agent edit history via `.hyperframes/history-id`.
+- `pimedia catch-up <projectDir> [--json]` — Summarizes recent Studio manual edits and `.hyperframes/app-history.jsonl` turns before AI makes further changes.
+- `pimedia clean <projectDir> [--dry-run] [--snapshots]` — Cleans regenerable caches and optional `.hyperframes/artifacts/` snapshots/check reports.
 - `pimedia docs [list | <topic>]` — Prints bundled offline HyperFrames craft & audio reference guides (e.g. `format`, `runtimes`, `motion`, `captions`, `sound`, `review`, `sfx`).
 - `pimedia lint <projectDir|index.html>` — Runs official bundled `@hyperframes/lint` 100% offline.
 - `pimedia info|timeline <projectDir|index.html>` — Summarizes root dimensions, fps, duration, and every timed clip (`absStart`/`absEnd`, resolving relative `data-start`).
