@@ -636,7 +636,7 @@ object StudioSmartPlanner {
     }
 
     /** Bump when rendering semantics change so segment cache entries from older builds are invalid. */
-    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v7-atlas-visual-state-sync"
+    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v8-unified-chromium-webcodecs"
 
     fun computeInputFingerprint(context: Context, ir: StudioTimelineIr.TimelineIr, baseDir: File?): String {
         val md = MessageDigest.getInstance("SHA-256")
