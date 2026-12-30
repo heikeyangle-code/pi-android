@@ -354,12 +354,15 @@ internal object StudioDirectStillRenderer {
             }
             // Official Media3 FrameExtractor: FrameExtractorInternal allocates a fresh caller-owned Bitmap
             // (including native Gainmap when enableUltraHdr=true) and never recycles it on close().
-            val hasTimedEffects = (clipEffects + globalEffects).any { it.startMs != null || it.endMs != null }
-            val cacheKey = if (extractorCache != null && !hasTimedEffects) {
+            // Key by the exact active effect subset at this timestamp so multi-frame verify/still
+            // batches reuse FrameExtractor across all timestamps sharing the same active effects!
+            val activeClipSpecs = clipEffects.filter { it.isActiveAt(clipActiveAtMs) }
+            val activeGlobalSpecs = globalEffects.filter { it.isActiveAt(globalActiveAtMs) }
+            val cacheKey = if (extractorCache != null) {
                 buildString {
                     append(uri).append('|').append(evenW).append('x').append(evenH).append('|').append(enableUltraHdr)
-                    for (ef in clipEffects) append('|').append(ef.fingerprint())
-                    for (ef in globalEffects) append('|').append(ef.fingerprint())
+                    for (ef in activeClipSpecs) append("|C:").append(ef.fingerprint())
+                    for (ef in activeGlobalSpecs) append("|G:").append(ef.fingerprint())
                 }
             } else {
                 null

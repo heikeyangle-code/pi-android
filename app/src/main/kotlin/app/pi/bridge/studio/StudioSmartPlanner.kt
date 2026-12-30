@@ -551,6 +551,25 @@ object StudioSmartPlanner {
         }
         val isSingleClipMp4 = ir.videoClips.size == 1 && ir.container in setOf("mp4", "fmp4")
         if (hasTrim && isSingleClipMp4) {
+            val c0 = ir.videoClips[0]
+            val p0 = probes[0]
+            val tailCoversEof = c0.outMs == null && (
+                c0.durationMs == null ||
+                    p0.durationMs <= 0L ||
+                    c0.inMs + c0.durationMs >= p0.durationMs - 40L
+                )
+            val remainingMs = if (p0.durationMs > c0.inMs) p0.durationMs - c0.inMs else (c0.durationMs ?: 0L)
+            // Safe frame-accurate head-only Smart-Trim (MP4 only, NO elst edit-list rounding):
+            // Media3 re-encodes only the partial first GOP [inMs, nextKeyFrame) and stream-copies
+            // the entire remaining [nextKeyFrame, EOF) bit-exact.
+            if (ir.container == "mp4" && allAudioMatch && c0.inMs > 0L && tailCoversEof && remainingMs >= 6_000L) {
+                return PassthroughDecision(
+                    canTransmuxVideo = true,
+                    canTransmuxAudio = true,
+                    canSmartTrim = true,
+                    reason = "compatible_smart_head_trim",
+                )
+            }
             return PassthroughDecision(false, false, false, "frame_accurate_single_trim")
         }
         return PassthroughDecision(
@@ -636,29 +655,63 @@ object StudioSmartPlanner {
     }
 
     /** Bump when rendering semantics change so segment cache entries from older builds are invalid. */
-    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v8-unified-chromium-webcodecs"
+    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v9-span-webcodecs-event-push"
+
+    private val HTML_LOCAL_ASSET_REF_REGEX = Regex(
+        """(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')]+)["']?\s*\)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun updateUriStamp(context: Context, md: MessageDigest, prefix: String, uri: Uri?) {
+        if (uri == null) return
+        val path = uri.path?.takeIf { uri.scheme == "file" }
+        if (path != null) {
+            val f = File(path)
+            md.update("$prefix:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
+        } else {
+            val fp = runCatching {
+                app.pi.bridge.media.MediaExecutionScheduler.computeSourceFingerprint(context, uri)
+            }.getOrNull()
+            md.update("$prefix:${fp ?: uri.toString()}|".toByteArray(Charsets.UTF_8))
+        }
+    }
 
     fun computeInputFingerprint(context: Context, ir: StudioTimelineIr.TimelineIr, baseDir: File?): String {
         val md = MessageDigest.getInstance("SHA-256")
-        // Renderer/engine salt: bump whenever rendering semantics change (atlas grid/sync,
-        // video-fx shader, shim behavior) so cached segments from older APK builds are never
-        // reused for a different renderer.
         md.update(RENDER_CACHE_ENGINE_SALT.toByteArray(Charsets.UTF_8))
         md.update(ir.contentFingerprint().toByteArray(Charsets.UTF_8))
         for (c in ir.videoClips) {
             val uri = runCatching { resolveMediaUri(context, baseDir, c.src) }.getOrNull()
-            val vPath = uri?.path?.takeIf { uri.scheme == "file" }
-            if (vPath != null) {
-                val f = File(vPath)
-                md.update("F:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
-            }
+            updateUriStamp(context, md, "F", uri)
         }
         for (a in ir.audioTracks) {
             val uri = runCatching { resolveMediaUri(context, baseDir, a.src) }.getOrNull()
-            val aPath = uri?.path?.takeIf { uri.scheme == "file" }
-            if (aPath != null) {
-                val f = File(aPath)
-                md.update("AF:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
+            updateUriStamp(context, md, "AF", uri)
+        }
+        // Hash external local assets referenced by HTML (CSS/JS/images/fonts) inside baseDir so
+        // editing a stylesheet or replacing a local asset never returns a stale cached MP4.
+        val html = ir.assembledHtml
+        if (baseDir != null && !html.isNullOrBlank()) {
+            val seen = HashSet<String>()
+            var count = 0
+            for (m in HTML_LOCAL_ASSET_REF_REGEX.findAll(html)) {
+                if (count >= 64) break
+                val rawRef = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
+                if (rawRef.isEmpty() || rawRef.startsWith("#") || rawRef.startsWith("data:") ||
+                    rawRef.startsWith("http://", ignoreCase = true) ||
+                    rawRef.startsWith("https://", ignoreCase = true) ||
+                    rawRef.startsWith("/pi-runtime/") ||
+                    rawRef.startsWith("/__pi_demux/")
+                ) {
+                    continue
+                }
+                val cleanRef = rawRef.substringBefore('?').substringBefore('#')
+                if (cleanRef.isEmpty() || !seen.add(cleanRef)) continue
+                val f = if (cleanRef.startsWith("/")) File(cleanRef) else File(baseDir, cleanRef)
+                if (f.isFile) {
+                    md.update("HA:$cleanRef:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
+                    count++
+                }
             }
         }
         return md.digest().joinToString("") { "%02x".format(it) }.take(28)
@@ -799,6 +852,13 @@ object StudioSegmentCache {
             freed
         } else {
             evictToLimit(dir, MAX_CACHE_BYTES / 3L)
+        }
+    }
+
+    internal fun enforceLimit(context: Context) {
+        val dir = File(context.applicationContext.cacheDir, CACHE_DIR_NAME)
+        if (dir.isDirectory) {
+            evictToLimit(dir, MAX_CACHE_BYTES)
         }
     }
 

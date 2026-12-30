@@ -733,8 +733,8 @@ internal object StudioBinaryDemuxer {
 
         private fun handleChunks(slot: ClipSlot, url: Uri): WebResourceResponse {
             val seekUs = url.getQueryParameter("seekUs")?.toLongOrNull()
-            val maxSamples = (url.getQueryParameter("maxSamples")?.toIntOrNull() ?: 16).coerceIn(1, 64)
-            val maxBytes = (url.getQueryParameter("maxBytes")?.toIntOrNull() ?: (2 * 1024 * 1024)).coerceIn(64 * 1024, 12 * 1024 * 1024)
+            val maxSamples = (url.getQueryParameter("maxSamples")?.toIntOrNull() ?: 24).coerceIn(1, 64)
+            val maxBytes = (url.getQueryParameter("maxBytes")?.toIntOrNull() ?: (3 * 1024 * 1024)).coerceIn(64 * 1024, 12 * 1024 * 1024)
             val useAvcc = url.getQueryParameter("format").equals("avcc", ignoreCase = true)
 
             val batchBytes = synchronized(slot.lock) {
@@ -745,10 +745,14 @@ internal object StudioBinaryDemuxer {
                     slot.isFirstSampleAfterSeek = true
                     slot.eofReached = false
                 }
-                val samples = ArrayList<DemuxSample>(maxSamples)
+                val baos = ByteArrayOutputStream(min(maxBytes, 256 * 1024) + 1024)
+                val hdr16 = ByteArray(16)
+                // Reserve 8-byte batch header; patched after all samples are written.
+                baos.write(hdr16, 0, 8)
+                var sampleCount = 0
                 var totalPayloadBytes = 0
                 var eof = slot.eofReached
-                while (!eof && samples.size < maxSamples) {
+                while (!eof && sampleCount < maxSamples) {
                     val sampleTimeUs = ext.sampleTime
                     if (sampleTimeUs < 0L) {
                         eof = true
@@ -780,22 +784,45 @@ internal object StudioBinaryDemuxer {
                     val isKey = ((rawFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) || slot.isFirstSampleAfterSeek
                     slot.isFirstSampleAfterSeek = false
                     val rawArr = buf.array()
-                    val (finalPayload, prepended) = if (useAvcc) {
-                        convertAnnexBToLengthPrefixed(rawArr, readLen) to false
+                    var wireFlags = if (isKey) WIRE_SAMPLE_FLAG_KEY else 0
+                    val payloadBytes: ByteArray
+                    val payloadLen: Int
+                    if (useAvcc) {
+                        payloadBytes = convertAnnexBToLengthPrefixed(rawArr, readLen)
+                        payloadLen = payloadBytes.size
                     } else if (isKey) {
-                        ensureAnnexBKeyFramePrefix(slot.mime, rawArr, readLen, slot.csd0, slot.csd1)
+                        val (prefixed, prepended) = ensureAnnexBKeyFramePrefix(slot.mime, rawArr, readLen, slot.csd0, slot.csd1)
+                        if (prepended) wireFlags = wireFlags or WIRE_SAMPLE_FLAG_CONFIG_PREPENDED
+                        payloadBytes = prefixed
+                        payloadLen = prefixed.size
                     } else {
-                        rawArr.copyOf(readLen) to false
+                        // Zero-copy write directly from slot.readBuf for delta frames (95%+ of stream).
+                        payloadBytes = rawArr
+                        payloadLen = readLen
                     }
-                    samples.add(
-                        DemuxSample(
-                            ptsUs = sampleTimeUs,
-                            isKey = isKey,
-                            configPrepended = prepended,
-                            payload = finalPayload,
-                        ),
-                    )
-                    totalPayloadBytes += finalPayload.size
+                    // Write 16-byte little-endian sample header (ptsUs: int64, flags: uint32, len: uint32)
+                    hdr16[0] = (sampleTimeUs and 0xFF).toByte()
+                    hdr16[1] = ((sampleTimeUs ushr 8) and 0xFF).toByte()
+                    hdr16[2] = ((sampleTimeUs ushr 16) and 0xFF).toByte()
+                    hdr16[3] = ((sampleTimeUs ushr 24) and 0xFF).toByte()
+                    hdr16[4] = ((sampleTimeUs ushr 32) and 0xFF).toByte()
+                    hdr16[5] = ((sampleTimeUs ushr 40) and 0xFF).toByte()
+                    hdr16[6] = ((sampleTimeUs ushr 48) and 0xFF).toByte()
+                    hdr16[7] = ((sampleTimeUs ushr 56) and 0xFF).toByte()
+                    hdr16[8] = (wireFlags and 0xFF).toByte()
+                    hdr16[9] = ((wireFlags ushr 8) and 0xFF).toByte()
+                    hdr16[10] = ((wireFlags ushr 16) and 0xFF).toByte()
+                    hdr16[11] = ((wireFlags ushr 24) and 0xFF).toByte()
+                    hdr16[12] = (payloadLen and 0xFF).toByte()
+                    hdr16[13] = ((payloadLen ushr 8) and 0xFF).toByte()
+                    hdr16[14] = ((payloadLen ushr 16) and 0xFF).toByte()
+                    hdr16[15] = ((payloadLen ushr 24) and 0xFF).toByte()
+                    baos.write(hdr16, 0, 16)
+                    if (payloadLen > 0) {
+                        baos.write(payloadBytes, 0, payloadLen)
+                    }
+                    sampleCount++
+                    totalPayloadBytes += payloadLen
                     val advanced = ext.advance()
                     if (!advanced) {
                         eof = true
@@ -803,7 +830,18 @@ internal object StudioBinaryDemuxer {
                     }
                     if (totalPayloadBytes >= maxBytes) break
                 }
-                packBinaryChunkBatch(samples, isEof = eof)
+                val out = baos.toByteArray()
+                val clampedCount = sampleCount.coerceIn(0, 65535)
+                val batchFlags = if (eof) BATCH_FLAG_EOF else 0
+                out[0] = (BATCH_MAGIC and 0xFF).toByte()
+                out[1] = ((BATCH_MAGIC ushr 8) and 0xFF).toByte()
+                out[2] = ((BATCH_MAGIC ushr 16) and 0xFF).toByte()
+                out[3] = ((BATCH_MAGIC ushr 24) and 0xFF).toByte()
+                out[4] = (clampedCount and 0xFF).toByte()
+                out[5] = ((clampedCount ushr 8) and 0xFF).toByte()
+                out[6] = (batchFlags and 0xFF).toByte()
+                out[7] = ((batchFlags ushr 8) and 0xFF).toByte()
+                out
             }
             return WebResourceResponse(
                 "application/octet-stream",

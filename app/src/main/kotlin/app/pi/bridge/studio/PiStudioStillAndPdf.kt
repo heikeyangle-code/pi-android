@@ -134,7 +134,10 @@ internal object StudioStillAndPdfRenderer {
         onFrame: (index: Int, timeMs: Long, bitmap: Bitmap) -> Unit,
     ) {
         if (timesMs.isEmpty()) return
-        PiWebViewBootstrap.ensureWholeDocumentDraw()
+        // Do NOT call WebView.enableSlowWholeDocumentDraw() here: stills render a fixed
+        // overflow:hidden viewport (outW x outH), and enabling whole-document draw is a permanent
+        // process-wide Chromium flag that disables tile culling and causes cc::TileManager OOM
+        // on subsequent multi-tile Atlas renders in the same app session!
         if (!PiStudioEngine.webViewSemaphore.tryAcquire(25, TimeUnit.SECONDS)) {
             throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染队列繁忙，请稍后重试。", stage = "still"))
         }
@@ -151,6 +154,9 @@ internal object StudioStillAndPdfRenderer {
         val readerRef = AtomicReference<ImageReader?>(null)
         val copyThreadRef = AtomicReference<HandlerThread?>(null)
         val copyHandlerRef = AtomicReference<Handler?>(null)
+        val pooledHostRef = AtomicReference<StudioStillWebViewPool.PooledStillHost?>(null)
+        val reusedWarmHostRef = AtomicBoolean(false)
+        val hostHealthyRef = AtomicBoolean(true)
         val useHardwareRef = AtomicBoolean(false)
         val visualSeq = AtomicLong(1L)
 
@@ -333,85 +339,62 @@ internal object StudioStillAndPdfRenderer {
                     val activity = PiActivityTracker.currentActivity()
                     val dm = if (transparentBg) null else context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
                     var usePresentation = false
-                    var vd: VirtualDisplay? = null
-                    var pres: android.app.Presentation? = null
-                    val hwWvHolder = AtomicReference<WebView?>(null)
+                    var wv: WebView? = null
 
                     if (!transparentBg && activity != null && !activity.isFinishing && !activity.isDestroyed && dm != null) {
-                        val copyThread = HandlerThread("PiStudioStillCopy").apply { start() }
-                        val copyHandler = Handler(copyThread.looper)
-                        // Lightweight VirtualDisplay sink: drains frames without copying so SurfaceFlinger stays active.
-                        val r = ImageReader.newInstance(outW, outH, PixelFormat.RGBA_8888, 2)
-                        r.setOnImageAvailableListener({ reader ->
-                            runCatching { reader.acquireLatestImage()?.close() }
-                        }, copyHandler)
-
-                        val createdVd = StudioWebViewRuntime.createRenderVirtualDisplay(
-                            dm, "PiStudioStill_${System.nanoTime()}", outW, outH, r.surface,
+                        val pooled = StudioStillWebViewPool.acquireOnMain(
+                            context = context,
+                            activity = activity,
+                            dm = dm,
+                            outW = outW,
+                            outH = outH,
+                            bgColorArgb = bgColorArgb,
                         )
-                        if (createdVd != null) {
-                            vd = createdVd
-                            readerRef.set(r)
-                            copyThreadRef.set(copyThread)
-                            copyHandlerRef.set(copyHandler)
-                            vdRef.set(createdVd)
-                            pres = object : android.app.Presentation(
-                                activity,
-                                createdVd.display,
-                                android.R.style.Theme_Translucent_NoTitleBar_Fullscreen,
-                            ) {
-                                override fun onCreate(savedInstanceState: android.os.Bundle?) {
-                                    super.onCreate(savedInstanceState)
-                                    val contentWv = hwWvHolder.get() ?: return
-                                    setContentView(contentWv, android.view.ViewGroup.LayoutParams(outW, outH))
-                                    StudioWebViewRuntime.configurePresentationWindow(window, outW, outH, translucent = false)
-                                }
-                            }
-                            presRef.set(pres)
+                        if (pooled != null) {
+                            pooledHostRef.set(pooled)
+                            reusedWarmHostRef.set(pooled.isWarm)
+                            wv = pooled.webView
+                            wvRef.set(pooled.webView)
+                            presRef.set(pooled.presentation)
+                            vdRef.set(pooled.virtualDisplay)
+                            readerRef.set(pooled.imageReader)
+                            copyThreadRef.set(pooled.copyThread)
+                            copyHandlerRef.set(pooled.copyHandler)
                             usePresentation = true
-                        } else {
-                            runCatching { r.setOnImageAvailableListener(null, null); r.close() }
-                            runCatching { copyThread.quitSafely() }
                         }
                     }
 
-                    val hostContext: Context = if (usePresentation && pres != null) {
-                        StudioWebViewRuntime.presentationWebViewContext(pres)
-                    } else {
-                        StudioWebViewRuntime.create160DpiContext(context)
+                    if (wv == null) {
+                        val hostContext = StudioWebViewRuntime.create160DpiContext(context)
+                        wv = WebView(hostContext).apply {
+                            setBackgroundColor(if (transparentBg) Color.TRANSPARENT else bgColorArgb)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.useWideViewPort = false
+                            settings.loadWithOverviewMode = false
+                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            settings.textZoom = 100
+                            settings.offscreenPreRaster = true
+                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        }
+                        wvRef.set(wv)
                     }
-
-                    val wv = WebView(hostContext).apply {
-                        setBackgroundColor(if (transparentBg) Color.TRANSPARENT else bgColorArgb)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        // useWideViewPort=false guarantees layout viewport == (outW, outH) with 1 CSS px == 1 output px.
-                        settings.useWideViewPort = false
-                        settings.loadWithOverviewMode = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                        settings.textZoom = 100
-                        settings.offscreenPreRaster = true
-                        // Use LAYER_TYPE_NONE on Presentation so Chromium renders straight to the VirtualDisplay
-                        // surface without a redundant HWUI offscreen FBO.
-                        setLayerType(if (usePresentation) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE, null)
-                    }
-                    hwWvHolder.set(wv)
-                    wvRef.set(wv)
+                    val activeWv = wv
 
                     fun triggerAssetsReady() {
                         if (!readyTriggered.compareAndSet(false, true) || disposed.get()) return
-                        wv.evaluateJavascript("(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){}})();") {
+                        activeWv.evaluateJavascript("(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){}})();") {
                             var tries = 0
                             fun pollAssets() {
                                 if (disposed.get() || tries >= 200) { readyLatch.countDown(); return }
                                 tries++
-                                wv.evaluateJavascript("window.__piStudioAssetsReady === true ? '1' : '0'") { res ->
-                                    if (res?.contains("1") == true) readyLatch.countDown() else postMain(40L) { pollAssets() }
+                                activeWv.evaluateJavascript("window.__piStudioAssetsReady === true ? '1' : '0'") { res ->
+                                    if (res?.contains("1") == true) readyLatch.countDown() else postMain(24L) { pollAssets() }
                                 }
                             }
-                            postMain(24L) { pollAssets() }
+                            postMain(12L) { pollAssets() }
                         }
                     }
 
@@ -422,7 +405,7 @@ internal object StudioStillAndPdfRenderer {
                     val stillHostPath = "${stillSessionPrefix}__pi_scaled_host.html"
                     val preparedInnerHtmlRef = AtomicReference<String>("")
 
-                    wv.webViewClient = object : WebViewClient() {
+                    activeWv.webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                             val req = request ?: return null
                             demuxSession?.intercept(req)?.let { return it }
@@ -446,18 +429,33 @@ internal object StudioStillAndPdfRenderer {
                         }
 
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            hostHealthyRef.set(false)
                             errRef.compareAndSet(null, IllegalStateException("WebView render process exited during still capture"))
-                            if (view != null && wvRef.compareAndSet(view, null)) runCatching { view.destroy() }
+                            val pooled = pooledHostRef.getAndSet(null)
+                            if (pooled != null) {
+                                StudioStillWebViewPool.destroyOnMain(pooled)
+                                wvRef.set(null); presRef.set(null); vdRef.set(null); readerRef.set(null)
+                                copyThreadRef.set(null); copyHandlerRef.set(null)
+                            } else if (view != null && wvRef.compareAndSet(view, null)) {
+                                runCatching { view.destroy() }
+                            }
                             readyLatch.countDown()
                             return true
                         }
 
-                        override fun onPageCommitVisible(view: WebView?, url: String?) { postMain(5000L) { triggerAssetsReady() } }
-                        override fun onPageFinished(view: WebView?, url: String?) { triggerAssetsReady() }
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            if (url.isNullOrBlank() || url == "about:blank") return
+                            postMain(5000L) { triggerAssetsReady() }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (url.isNullOrBlank() || url == "about:blank") return
+                            triggerAssetsReady()
+                        }
                     }
 
                     val videoHubManifestJson = if (hasUnifiedVideo) demuxSession!!.buildJsClipsManifestJson() else ""
-                    val maxVideoCanvasDim = max(outW, outH).coerceAtLeast(1920) * 2
+                    val maxVideoCanvasDim = max(outW, outH).coerceIn(360, 3840)
 
                     fun startDocumentLoad() {
                         if (useScaledIframe) {
@@ -481,7 +479,7 @@ internal object StudioStillAndPdfRenderer {
                                 bgColorArgb = bgColorArgb,
                                 transparentBackground = transparentBg,
                             )
-                            wv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
+                            activeWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
                         } else {
                             val prepared = StudioWebViewClockShim.injectDeterministicClockShim(
                                 html = stripped, authoredW = authoredW, authoredH = authoredH,
@@ -491,16 +489,17 @@ internal object StudioStillAndPdfRenderer {
                                 mountLocalVideoHub = hasUnifiedVideo,
                                 maxVideoCanvasDim = maxVideoCanvasDim,
                             )
-                            wv.loadDataWithBaseURL(baseUrl, prepared, "text/html", "UTF-8", null)
+                            activeWv.loadDataWithBaseURL(baseUrl, prepared, "text/html", "UTF-8", null)
                         }
                     }
 
-                    if (usePresentation && vd != null && pres != null) {
-                        try {
-                            pres.show()
-                            useHardwareRef.set(true)
+                    if (usePresentation) {
+                        useHardwareRef.set(true)
+                        if (reusedWarmHostRef.get()) {
+                            startDocumentLoad()
+                        } else {
                             StudioWebViewRuntime.awaitPresentationLayoutThen(
-                                wv = wv,
+                                wv = activeWv,
                                 targetW = outW,
                                 targetH = outH,
                                 mainHandler = mainHandler,
@@ -509,37 +508,27 @@ internal object StudioStillAndPdfRenderer {
                             ) {
                                 startDocumentLoad()
                             }
-                        } catch (_: Throwable) {
-                            usePresentation = false
-                            useHardwareRef.set(false)
-                            runCatching { pres.dismiss() }; presRef.set(null)
-                            runCatching { vdRef.getAndSet(null)?.release() }
-                            runCatching { readerRef.getAndSet(null)?.let { it.setOnImageAvailableListener(null, null); it.close() } }
-                            runCatching { copyThreadRef.getAndSet(null)?.quitSafely() }
-                            copyHandlerRef.set(null)
-                            wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                            wv.measure(View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY))
-                            wv.layout(0, 0, outW, outH)
-                            StudioWebViewRuntime.applyDeterministicScale(wv)
-                            startDocumentLoad()
                         }
                     } else {
                         useHardwareRef.set(false)
-                        wv.measure(View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY))
-                        wv.layout(0, 0, outW, outH)
-                        StudioWebViewRuntime.applyDeterministicScale(wv)
+                        activeWv.measure(View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY))
+                        activeWv.layout(0, 0, outW, outH)
+                        StudioWebViewRuntime.applyDeterministicScale(activeWv)
                         startDocumentLoad()
                     }
                 } catch (t: Throwable) {
+                    hostHealthyRef.set(false)
                     errRef.set(t)
                     readyLatch.countDown()
                 }
             }
 
             if (!readyLatch.await(18, TimeUnit.SECONDS)) {
+                hostHealthyRef.set(false)
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧页面初始化超时（18s）。", stage = "still"))
             }
             errRef.get()?.let {
+                hostHealthyRef.set(false)
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still"))
             }
             val wv = wvRef.get() ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧 WebView 不可用。", stage = "still"))
@@ -547,9 +536,9 @@ internal object StudioStillAndPdfRenderer {
             val copyHandler = copyHandlerRef.get()
             val useHardware = useHardwareRef.get() && !transparentBg && activePres != null && copyHandler != null
 
-            // Prime HardwareRenderer once so BrowserViewRenderer populates external_draw_constraints_
-            // and cc::TileManager memory budget BEFORE the first target timestamp is captured.
-            if (useHardware) {
+            // Prime HardwareRenderer once on cold Presentation hosts so BrowserViewRenderer populates
+            // external_draw_constraints_ and cc::TileManager memory budget BEFORE first capture.
+            if (useHardware && !reusedWarmHostRef.get()) {
                 awaitCommit(wv, nudge = true)
                 awaitNextViewDraw(wv)
             }
@@ -583,7 +572,7 @@ internal object StudioStillAndPdfRenderer {
                             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(seekPollTimeoutMs)
                             while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
                                 if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
-                                Thread.sleep(20L)
+                                Thread.sleep(12L)
                             }
                         }
                     }
@@ -595,7 +584,7 @@ internal object StudioStillAndPdfRenderer {
                             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(seekPollTimeoutMs)
                             while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
                                 if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
-                                Thread.sleep(20L)
+                                Thread.sleep(12L)
                             }
                         }
                     }
@@ -627,6 +616,9 @@ internal object StudioStillAndPdfRenderer {
             } finally {
                 cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
             }
+        } catch (t: Throwable) {
+            hostHealthyRef.set(false)
+            throw t
         } finally {
             if (hasUnifiedVideo) {
                 wvRef.get()?.let { activeWv ->
@@ -643,12 +635,19 @@ internal object StudioStillAndPdfRenderer {
             mainHandler.removeCallbacksAndMessages(callbackToken)
             val cleanLatch = CountDownLatch(1)
             mainHandler.post {
-                runCatching { presRef.getAndSet(null)?.dismiss() }
-                runCatching { wvRef.getAndSet(null)?.let { it.stopLoading(); it.onPause(); it.destroy() } }
-                runCatching { vdRef.getAndSet(null)?.release() }
-                runCatching { readerRef.getAndSet(null)?.let { it.setOnImageAvailableListener(null, null); it.close() } }
-                runCatching { copyThreadRef.getAndSet(null)?.quitSafely() }
-                copyHandlerRef.set(null)
+                val pooled = pooledHostRef.getAndSet(null)
+                if (pooled != null) {
+                    StudioStillWebViewPool.releaseOnMain(pooled, healthy = hostHealthyRef.get() && errRef.get() == null)
+                    presRef.set(null); wvRef.set(null); vdRef.set(null); readerRef.set(null)
+                    copyThreadRef.set(null); copyHandlerRef.set(null)
+                } else {
+                    runCatching { presRef.getAndSet(null)?.dismiss() }
+                    runCatching { wvRef.getAndSet(null)?.let { it.stopLoading(); it.onPause(); it.destroy() } }
+                    runCatching { vdRef.getAndSet(null)?.release() }
+                    runCatching { readerRef.getAndSet(null)?.let { it.setOnImageAvailableListener(null, null); it.close() } }
+                    runCatching { copyThreadRef.getAndSet(null)?.quitSafely() }
+                    copyHandlerRef.set(null)
+                }
                 cleanLatch.countDown()
             }
             cleanLatch.await(1500, TimeUnit.MILLISECONDS)

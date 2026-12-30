@@ -222,6 +222,11 @@ internal object StudioClockCoreJs {
     Promise.all(tasks).catch(function(){}).then(function(){
       window.__renderReady = true;
       window.__piStudioAssetsReady = true;
+      try {
+        if (window === window.top && window.__piStudioNative && typeof window.__piStudioNative.onAssetsReady === 'function') {
+          window.__piStudioNative.onAssetsReady(window.__hfStartupError || '');
+        }
+      } catch(_){}
     });
   };
   function parseSec(raw){

@@ -4,11 +4,15 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.exifinterface.media.ExifInterface
+import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import app.pi.bridge.DeviceActionException
 import app.pi.bridge.DeviceDenial
@@ -731,11 +735,16 @@ object PiStudioEngine {
 
             try {
                 MediaPathResolver.withRequestCwd(appContext, capturedCwd) {
-                    if (useCache && verifyTimesMs.isEmpty()) {
+                    if (useCache) {
                         val cached = StudioSegmentCache.lookup(appContext, plan.segmentFingerprint)
                         if (cached != null) {
                             job.updateProgress(90, "cache_hit")
                             cached.copyTo(outFile, overwrite = true)
+                            val cachedVerify = if (verifyTimesMs.isNotEmpty()) {
+                                extractVerifyFramesFromFile(appContext, job.id, outFile, verifyTimesMs)
+                            } else {
+                                emptyList()
+                            }
                             val elapsed = System.currentTimeMillis() - startWallMs
                             val hitJson = StudioTransformerRunner.buildResultJson(
                                 context = appContext,
@@ -744,7 +753,7 @@ object PiStudioEngine {
                                 plan = plan,
                                 elapsedMs = elapsed,
                                 cacheHit = true,
-                                verifyFrames = emptyList(),
+                                verifyFrames = cachedVerify,
                                 parallelUsed = 1,
                             )
                             maybeSaveToGallery(hitJson)
@@ -755,7 +764,28 @@ object PiStudioEngine {
 
                     val runtimeWarnings = ArrayList<String>()
                     job.updateProgress(0, "preparing")
-                    val capturedVerify = executeSinglePassRender(
+                    // Release any idle still VirtualDisplay/WebView so full video render gets 100% GPU VRAM.
+                    StudioStillWebViewPool.evictAll(waitSync = true)
+
+                    val splicedVerify = if (useCache &&
+                        container == PiMuxerFactory.OutputContainer.MP4 &&
+                        plan.tier != StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH
+                    ) {
+                        tryExecutePerSceneCachedRender(
+                            context = appContext,
+                            ir = ir,
+                            plan = plan,
+                            baseDir = compiled.baseDir,
+                            outFile = outFile,
+                            verifyTimesMs = verifyTimesMs,
+                            job = job,
+                            tempFiles = tempFiles,
+                        )
+                    } else {
+                        null
+                    }
+
+                    val capturedVerify = splicedVerify ?: executeSinglePassRender(
                         context = appContext,
                         ir = ir,
                         plan = plan,
@@ -929,7 +959,8 @@ object PiStudioEngine {
         )
 
         // Closed-loop size-budget convergence: when targetSizeMb is specified and hardware encoder
-        // overshoots >2%, perform up to 2 tight-bitrate retry passes using measured output bytes.
+        // overshoots >2%, perform up to 2 tight-bitrate hardware transcode passes directly from
+        // Pass 1's rendered output file (skipping WebView / WebCodecs / audio re-mix entirely).
         if (ir.targetSizeMb != null && !container.isAudioOnly && outFile.isFile) {
             val targetBytes = (ir.targetSizeMb * 1_000_000.0).toLong().coerceAtLeast(32_000L)
             val hasAudio = StudioTransformerRunner.hasOutputAudio(ir, plan)
@@ -950,6 +981,7 @@ object PiStudioEngine {
                 audioBitrate = aBps,
                 hasAudio = hasAudio,
             )
+            var pass1File: File? = null
             val maxRetries = 2
             for (attempt in 1..maxRetries) {
                 val actualBytes = outFile.length()
@@ -964,39 +996,42 @@ object PiStudioEngine {
                 )
                 if (nextVideoBps >= currentVideoBps) break
                 currentVideoBps = nextVideoBps
+                if (pass1File == null) {
+                    val savedPass1 = File(context.cacheDir, "studio_pass1_${job.id}_${System.nanoTime()}.${container.extension}")
+                    synchronized(tempFiles) { tempFiles.add(savedPass1) }
+                    if (!outFile.renameTo(savedPass1)) {
+                        outFile.copyTo(savedPass1, overwrite = true)
+                        outFile.delete()
+                    }
+                    pass1File = savedPass1
+                }
                 val pMin = if (attempt == 1) 79 else 88
                 val pMax = if (attempt == 1) 87 else 96
                 job.updateProgress(pMin, "size_budget_retry_$attempt")
-                val (retryWebViewAttached, retryFrameProgress) = createWebViewProgressCallback(
-                    pMin = pMin,
-                    pMax = pMax,
-                    stage = "size_budget_retry_$attempt",
-                )
-                val retryComp = StudioMedia3Pipeline.buildMedia3Composition(
-                    context = context,
-                    ir = ir,
-                    plan = plan,
-                    baseDir = baseDir,
-                    container = container,
-                    tempFiles = tempFiles,
-                    frameTap = null,
-                    segmentOffsetMs = segmentOffsetMs,
-                    segmentDurationMs = segmentDurationMs,
-                    onWebViewFrameProgress = retryFrameProgress,
-                    onWebViewEffectAttached = { retryWebViewAttached.set(true) },
+                val pass1Item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(pass1File))).build()
+                val retryComp = Composition.Builder(EditedMediaItemSequence.Builder(pass1Item).build())
+                    .setHdrMode(Composition.HDR_MODE_KEEP_HDR)
+                    .build()
+                val retryPlan = plan.copy(
+                    tier = StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
+                    passthrough = plan.passthrough.copy(
+                        canTransmuxVideo = false,
+                        canTransmuxAudio = hasAudio,
+                        canSmartTrim = false,
+                    ),
                 )
                 StudioTransformerRunner.runTransformerSync(
                     context = context,
                     composition = retryComp,
                     ir = ir,
-                    plan = plan,
+                    plan = retryPlan,
                     container = container,
                     outFile = outFile,
                     job = job,
                     progressMin = pMin,
                     progressMax = pMax,
                     bitrateOverrideBps = currentVideoBps,
-                    useExternalFrameProgress = retryWebViewAttached.get(),
+                    useExternalFrameProgress = false,
                 )
             }
             val finalBytes = outFile.length()
@@ -1017,41 +1052,62 @@ object PiStudioEngine {
         // Backfill any missing requested verifyFrames (e.g. Tier-0 passthrough or exact-end timestamps)
         // directly from the final encoded output file so callers ALWAYS receive the exact requested count.
         if (tapDir != null && verifyTimesMs.isNotEmpty() && outFile.isFile) {
-            val targets = verifyTimesMs.distinct().sorted()
-            val missingTargets = targets.filter { !capturedByReq.containsKey(it) }
-            val extracted = if (missingTargets.isNotEmpty()) {
-                StudioDirectStillRenderer.extractVerifyFramesBatch(context, outFile, missingTargets, maxWidth = 480)
-            } else {
-                emptyMap()
-            }
-            for ((idx, reqMs) in targets.withIndex()) {
-                if (capturedByReq.containsKey(reqMs)) continue
-                val bmp = extracted[reqMs] ?: continue
-                try {
-                    val targetW = min(bmp.width, 480).coerceAtLeast(64)
-                    val targetH = ((bmp.height.toDouble() * targetW) / bmp.width.coerceAtLeast(1).toDouble())
-                        .roundToInt().coerceAtLeast(64)
-                    val scaled = if (bmp.width == targetW && bmp.height == targetH) {
-                        bmp
-                    } else {
-                        Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
-                    }
-                    val f = File(tapDir, "verify_${idx}_${reqMs}ms.jpg")
-                    FileOutputStream(f).use { fos -> scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
-                    if (scaled !== bmp) scaled.recycle()
-                    capturedByReq[reqMs] = InPipelineFrameTapEffect.CapturedFrame(
-                        requestedMs = reqMs,
-                        actualMs = reqMs,
-                        file = f,
-                        width = targetW,
-                        height = targetH,
-                    )
-                } finally {
-                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
-                }
-            }
+            return extractVerifyFramesFromFile(
+                context = context,
+                jobId = job.id,
+                videoFile = outFile,
+                verifyTimesMs = verifyTimesMs,
+                alreadyCaptured = capturedByReq,
+            )
         }
         return capturedByReq.values.sortedBy { it.requestedMs }
+    }
+
+    private fun extractVerifyFramesFromFile(
+        context: Context,
+        jobId: String,
+        videoFile: File,
+        verifyTimesMs: List<Long>,
+        alreadyCaptured: MutableMap<Long, InPipelineFrameTapEffect.CapturedFrame> = LinkedHashMap(),
+    ): List<InPipelineFrameTapEffect.CapturedFrame> {
+        if (verifyTimesMs.isEmpty() || !videoFile.isFile) {
+            return alreadyCaptured.values.sortedBy { it.requestedMs }
+        }
+        val tapDir = File(context.cacheDir, "studio_verify/$jobId").apply { mkdirs() }
+        val targets = verifyTimesMs.distinct().sorted()
+        val missingTargets = targets.filter { !alreadyCaptured.containsKey(it) }
+        val extracted = if (missingTargets.isNotEmpty()) {
+            StudioDirectStillRenderer.extractVerifyFramesBatch(context, videoFile, missingTargets, maxWidth = 480)
+        } else {
+            emptyMap()
+        }
+        for ((idx, reqMs) in targets.withIndex()) {
+            if (alreadyCaptured.containsKey(reqMs)) continue
+            val bmp = extracted[reqMs] ?: continue
+            try {
+                val targetW = min(bmp.width, 480).coerceAtLeast(64)
+                val targetH = ((bmp.height.toDouble() * targetW) / bmp.width.coerceAtLeast(1).toDouble())
+                    .roundToInt().coerceAtLeast(64)
+                val scaled = if (bmp.width == targetW && bmp.height == targetH) {
+                    bmp
+                } else {
+                    Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                }
+                val f = File(tapDir, "verify_${idx}_${reqMs}ms.jpg")
+                FileOutputStream(f).use { fos -> scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
+                if (scaled !== bmp) scaled.recycle()
+                alreadyCaptured[reqMs] = InPipelineFrameTapEffect.CapturedFrame(
+                    requestedMs = reqMs,
+                    actualMs = reqMs,
+                    file = f,
+                    width = targetW,
+                    height = targetH,
+                )
+            } finally {
+                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            }
+        }
+        return alreadyCaptured.values.sortedBy { it.requestedMs }
     }
 
 
@@ -1126,7 +1182,212 @@ object PiStudioEngine {
     ): Pair<List<String>, JSONArray> =
         StudioTransformerRunner.collectResultWarnings(ir, planWarnings, runtimeWarnings)
 
+    /**
+     * Level 2 Per-Scene Content-Addressed Cache + `csdHash`-Verified Lossless Splice.
+     * Returns verified frames (possibly empty) on success, or `null` if the composition does not
+     * qualify or bitstream verification fails (caller then seamlessly runs single-pass render).
+     */
+    private fun tryExecutePerSceneCachedRender(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        plan: StudioSmartPlanner.ExecutionPlan,
+        baseDir: File?,
+        outFile: File,
+        verifyTimesMs: List<Long>,
+        job: MediaJobManager.JobHandle,
+        tempFiles: MutableList<File>,
+    ): List<InPipelineFrameTapEffect.CapturedFrame>? {
+        val scenePlan = StudioSpanCache.planCacheableScenes(ir) ?: return null
+        val isStaticTier1 = ir.htmlIsStaticPromotable &&
+            (ir.videoClips.isEmpty() || StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(ir.assembledHtml, ir.videoClips))
+        if (isStaticTier1) return null
+        if (ir.videoClips.isNotEmpty()) {
+            val hasMedia3Only = ir.videoClips.any { it.videoEffects.isNotEmpty() || it.isImage }
+            val hasGlobalPre = ir.videoEffects.any { !it.isOverlay() }
+            if (ir.videoClips.none { !it.isImage }) return null
+            if (ir.usesOverrideClips && (hasMedia3Only || hasGlobalPre)) return null
+            if (StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir) != null) return null
+            if (StudioSpanCompiler.compileSpans(ir, plan.clipProbes).hasRawVideoSpans) return null
+        }
+
+        val hasAudio = StudioTransformerRunner.hasOutputAudio(ir, plan)
+        val lockedAudioBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
+            explicitAudioBitrate = ir.audioBitrate,
+            targetSizeMb = null,
+            durationMs = ir.durationMs,
+            hasAudio = hasAudio,
+        )
+        val lockedVideoBps = StudioSmartPlanner.resolveTargetBitrate(
+            width = ir.width,
+            height = ir.height,
+            fps = ir.fps,
+            quality = ir.quality,
+            explicitBitrate = ir.bitrate,
+            targetSizeMb = null,
+            durationMs = ir.durationMs,
+            audioBitrate = lockedAudioBps,
+            hasAudio = hasAudio,
+        )
+        val videoOnlyPlan = plan.copy(
+            passthrough = plan.passthrough.copy(
+                canTransmuxVideo = false,
+                canTransmuxAudio = true,
+                canSmartTrim = false,
+            ),
+        )
+
+        val scenes = scenePlan.scenes
+        val sceneKeys = scenes.map { scene ->
+            StudioSpanCache.computeSceneFingerprint(
+                context = context,
+                ir = ir,
+                baseDir = baseDir,
+                sharedChromeHash = scenePlan.sharedChromeHash,
+                scene = scene,
+                lockedVideoBitrateBps = lockedVideoBps,
+                probes = plan.clipProbes,
+            )
+        }
+        val sceneFiles = ArrayList<Pair<StudioSpanCache.CacheableScene, File>>(scenes.size)
+        val totalScenes = scenes.size
+
+        for (i in scenes.indices) {
+            if (job.isCancelled) {
+                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
+            }
+            val scene = scenes[i]
+            val key = sceneKeys[i]
+            val pMin = (i * 84) / totalScenes
+            val pMax = (((i + 1) * 84) / totalScenes).coerceAtLeast(pMin + 1)
+            val cached = StudioSpanCache.lookupSpanFile(context, key, "mp4")
+            if (cached != null) {
+                job.updateProgress(pMax, "scene_cache_hit_${i + 1}")
+                sceneFiles.add(scene to cached)
+                continue
+            }
+            job.updateProgress(pMin, "scene_${i + 1}_of_$totalScenes")
+            val tmpScene = File(context.cacheDir, "studio_scene_${job.id}_${i}_${System.nanoTime()}.mp4")
+            synchronized(tempFiles) { tempFiles.add(tmpScene) }
+            val sceneWebViewAttached = AtomicBoolean(false)
+            val lastPct = AtomicInteger(pMin - 1)
+            val sceneDurSafe = scene.durationMs.coerceAtLeast(1L)
+            val sceneProgressCb: (Long) -> Unit = { localMs ->
+                val frac = (localMs.toDouble() / sceneDurSafe.toDouble()).coerceIn(0.0, 1.0)
+                val mapped = (pMin + ((pMax - pMin) * frac).roundToInt()).coerceIn(pMin, pMax)
+                while (true) {
+                    val prev = lastPct.get()
+                    if (mapped <= prev) break
+                    if (lastPct.compareAndSet(prev, mapped)) {
+                        job.updateProgress(mapped, "scene_${i + 1}_of_$totalScenes")
+                        break
+                    }
+                }
+            }
+            val sceneComp = StudioMedia3Pipeline.buildMedia3Composition(
+                context = context,
+                ir = ir,
+                plan = videoOnlyPlan,
+                baseDir = baseDir,
+                container = PiMuxerFactory.OutputContainer.MP4,
+                tempFiles = tempFiles,
+                frameTap = null,
+                segmentOffsetMs = scene.startMs,
+                segmentDurationMs = scene.durationMs,
+                stripAllAudio = true,
+                onWebViewFrameProgress = sceneProgressCb,
+                onWebViewEffectAttached = { sceneWebViewAttached.set(true) },
+            )
+            StudioTransformerRunner.runTransformerSync(
+                context = context,
+                composition = sceneComp,
+                ir = ir,
+                plan = videoOnlyPlan,
+                container = PiMuxerFactory.OutputContainer.MP4,
+                outFile = tmpScene,
+                job = job,
+                progressMin = pMin,
+                progressMax = pMax,
+                bitrateOverrideBps = lockedVideoBps,
+                useExternalFrameProgress = sceneWebViewAttached.get(),
+            )
+            if (!tmpScene.isFile || tmpScene.length() < 512L) return null
+            StudioSpanCache.storeSpanFile(context, key, "mp4", tmpScene)
+            sceneFiles.add(scene to tmpScene)
+        }
+
+        // Strict bitstream verification gate: ANY mismatch on csdHash/ColorInfo/dims/profile/IDR aborts splice safely.
+        val signatures = sceneFiles.map { (_, f) ->
+            StudioSpanCache.probeVideoStreamSignature(f) ?: return null
+        }
+        val validation = StudioSpanCache.validateSpliceCompatibility(signatures)
+        if (!validation.compatible) {
+            return null
+        }
+
+        // Render or reuse continuous mixed audio track (0 cut pops, 0 lip-sync drift).
+        var audioM4aFile: File? = null
+        if (hasAudio) {
+            val audioKey = StudioSpanCache.computeAudioTrackFingerprint(context, ir, baseDir, lockedAudioBps)
+            val cachedAudio = StudioSpanCache.lookupSpanFile(context, audioKey, "m4a")
+            if (cachedAudio != null) {
+                audioM4aFile = cachedAudio
+            } else {
+                job.updateProgress(85, "mixing_continuous_audio")
+                val tmpAudio = File(context.cacheDir, "studio_audio_${job.id}_${System.nanoTime()}.m4a")
+                synchronized(tempFiles) { tempFiles.add(tmpAudio) }
+                val audioPlan = plan.copy(
+                    tier = StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
+                    passthrough = plan.passthrough.copy(
+                        canTransmuxVideo = false,
+                        canTransmuxAudio = false,
+                        canSmartTrim = false,
+                    ),
+                )
+                val audioComp = StudioMedia3Pipeline.buildMedia3Composition(
+                    context = context,
+                    ir = ir,
+                    plan = audioPlan,
+                    baseDir = baseDir,
+                    container = PiMuxerFactory.OutputContainer.M4A,
+                    tempFiles = tempFiles,
+                )
+                StudioTransformerRunner.runTransformerSync(
+                    context = context,
+                    composition = audioComp,
+                    ir = ir,
+                    plan = audioPlan,
+                    container = PiMuxerFactory.OutputContainer.M4A,
+                    outFile = tmpAudio,
+                    job = job,
+                    progressMin = 85,
+                    progressMax = 90,
+                    useExternalFrameProgress = false,
+                )
+                if (!tmpAudio.isFile || tmpAudio.length() < 512L) return null
+                StudioSpanCache.storeSpanFile(context, audioKey, "m4a", tmpAudio)
+                audioM4aFile = tmpAudio
+            }
+        }
+
+        job.updateProgress(91, "splicing_scenes")
+        val splicedOk = StudioSpanCache.spliceScenesAndAudioToMp4(
+            sceneFiles = sceneFiles,
+            audioM4aFile = audioM4aFile,
+            fps = ir.fps,
+            outFile = outFile,
+        )
+        if (!splicedOk) return null
+        job.updateProgress(95, "splicing_done")
+
+        return if (verifyTimesMs.isNotEmpty()) {
+            extractVerifyFramesFromFile(context, job.id, outFile, verifyTimesMs)
+        } else {
+            emptyList()
+        }
+    }
+
     fun trimMemory(context: Context, aggressive: Boolean) {
+        StudioStillWebViewPool.evictAll(waitSync = false)
         StudioSegmentCache.clear(context, aggressive = aggressive)
         StudioSmartPlanner.clearProbeCache()
         StudioMedia3Effects.clearCaches()
@@ -1138,6 +1399,7 @@ object PiStudioEngine {
     }
 
     fun clearCache(context: Context): JSONObject {
+        StudioStillWebViewPool.evictAll(waitSync = false)
         val freed = StudioSegmentCache.clear(context, aggressive = true)
         StudioSmartPlanner.clearProbeCache()
         StudioMedia3Effects.clearCaches()

@@ -1,8 +1,11 @@
 package app.pi.bridge
 
 import app.pi.bridge.studio.StudioBinaryDemuxer
+import app.pi.bridge.studio.StudioClockWebCodecsJs
 import app.pi.bridge.studio.StudioHyperFramesCompiler
 import app.pi.bridge.studio.StudioSmartPlanner
+import app.pi.bridge.studio.StudioSpanCache
+import app.pi.bridge.studio.StudioSpanCompiler
 import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
 import app.pi.bridge.studio.StudioUnifiedVideoHtml
@@ -10,6 +13,7 @@ import app.pi.bridge.studio.StudioWebViewClockShim
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -201,7 +205,7 @@ class StudioUnifiedWebCodecsTest {
         assertFalse("Original <video> tag must be upgraded to <canvas data-pi-video=1>", prepared.contains("<video"))
         assertTrue("Rotated 1920x1080@90deg clip must expose display dims 1080x1920", prepared.contains("""width="1080"""") && prepared.contains("""height="1920""""))
         assertTrue("Canvas must carry unified clip id and loop marker", prepared.contains("""data-pi-video="1"""") && prepared.contains("""data-pi-clip-id="hero"""") && prepared.contains("""data-pi-loop="true""""))
-        assertTrue("Audio src must be stripped so Media3 owns audio", !prepared.contains("""src="/w/bgm.mp3""""))
+        assertTrue("Active audio src attribute must be stripped so Media3 owns audio", !prepared.contains(""" src="/w/bgm.mp3"""") && prepared.contains("""data-pi-original-src="/w/bgm.mp3""""))
         assertTrue("Rewritten CSS must not HTML-escape quotes or '>'", prepared.contains(""".stage > :is(video,canvas:where([data-pi-video="1"]))"""))
         assertFalse("Rewritten <style> must never contain &quot; or &gt;", prepared.contains("&quot;") || prepared.contains("&gt;"))
 
@@ -310,5 +314,214 @@ class StudioUnifiedWebCodecsTest {
         )
         assertTrue(tileShim.contains("window.__piAtlasManagedVideo = true;"))
         assertFalse("Atlas tile must share top-level VideoHub instead of mounting a duplicate hub", tileShim.contains("window.__piVideoHub = window.__piCreateVideoHub"))
+        assertTrue(atlasHost.contains("onSeekDone"))
+        assertTrue(atlasHost.contains("onAssetsReady"))
+    }
+
+    @Test
+    fun `StudioSpanCompiler splits long footage with localized HTML overlays into hardware raw spans and rejects unsafe scenes`() {
+        val probe60s = StudioSmartPlanner.StreamProbe(
+            valid = true,
+            hasVideo = true,
+            width = 1080,
+            height = 1920,
+            durationMs = 60_000L,
+            frameRate = 30f,
+        )
+        val localizedHtml = """
+            <!doctype html>
+            <html>
+            <head>
+              <style>
+                video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+                @keyframes pop { from { opacity: 0; } to { opacity: 1; } }
+                .intro { position: absolute; inset: 0; backdrop-filter: blur(20px); animation: pop 1s ease; }
+                .outro { position: absolute; inset: 0; mix-blend-mode: screen; }
+              </style>
+            </head>
+            <body>
+              <div data-composition-id="vlog" data-width="1080" data-height="1920" data-duration="60s">
+                <video src="/w/vlog.mp4" data-start="0s" data-duration="60s"></video>
+                <div class="intro" data-start="0s" data-duration="4s">Intro Card</div>
+                <div class="outro" data-start="55s" data-duration="5s">Subscribe!</div>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+        val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(localizedHtml)
+        val plan = StudioSpanCompiler.compileSpans(ir, listOf(probe60s))
+        assertTrue("Expected Level 1 raw video passthrough span for 4s..55s", plan.hasRawVideoSpans)
+        assertEquals(StudioSpanCompiler.VideoFitMode.COVER, plan.fitMode)
+        assertEquals(3, plan.spans.size)
+        assertEquals(StudioSpanCompiler.SpanBackend.UNIFIED_CHROMIUM, plan.spans[0].backend)
+        assertEquals(StudioSpanCompiler.SpanBackend.MEDIA3_RAW_VIDEO, plan.spans[1].backend)
+        assertEquals(StudioSpanCompiler.SpanBackend.UNIFIED_CHROMIUM, plan.spans[2].backend)
+        assertTrue("Raw span should cover ~50s of 60s footage", plan.spans[1].durationMs >= 48_000L)
+        assertFalse(StudioSpanCompiler.isTimeInRanges(25_000L, plan.chromiumActiveRangesMs))
+        assertTrue(StudioSpanCompiler.isTimeInRanges(2_000L, plan.chromiumActiveRangesMs))
+        assertTrue(StudioSpanCompiler.isTimeInRanges(57_000L, plan.chromiumActiveRangesMs))
+
+        // Unbounded persistent watermark -> MUST NOT split (falls back to single UNIFIED_CHROMIUM)
+        val withWatermark = localizedHtml.replace(
+            """<div class="outro" data-start="55s" data-duration="5s">Subscribe!</div>""",
+            """<div class="outro" data-start="55s" data-duration="5s">Subscribe!</div><div class="wm">Logo</div>""",
+        )
+        val irWm = StudioHyperFramesCompiler.compileHyperFramesHtml(withWatermark)
+        assertFalse(StudioSpanCompiler.compileSpans(irWm, listOf(probe60s)).hasRawVideoSpans)
+
+        // Styled <video> (border-radius) -> MUST NOT split
+        val styledVideo = localizedHtml.replace("object-fit: cover;", "object-fit: cover; border-radius: 32px;")
+        val irStyled = StudioHyperFramesCompiler.compileHyperFramesHtml(styledVideo)
+        assertFalse(StudioSpanCompiler.compileSpans(irStyled, listOf(probe60s)).hasRawVideoSpans)
+
+        // Scripted composition -> MUST NOT split
+        val scripted = localizedHtml.replace("</body>", "<script>window.__hf={seek:function(){}};</script></body>")
+        val irScript = StudioHyperFramesCompiler.compileHyperFramesHtml(scripted)
+        assertFalse(StudioSpanCompiler.compileSpans(irScript, listOf(probe60s)).hasRawVideoSpans)
+    }
+
+    @Test
+    fun `StudioSpanCache plans contiguous scene chapters with chrome isolation and enforces strict csdHash splice gate`() {
+        val multiSceneHtml = """
+            <!doctype html>
+            <html>
+            <head><style>.title { font-size: 64px; color: #fff; }</style></head>
+            <body>
+              <div data-composition-id="deck" data-width="1080" data-height="1920" data-duration="9s">
+                <div data-scene-id="s1" data-start="0s" data-duration="3s"><h1 class="title">Scene 1</h1></div>
+                <div data-scene-id="s2" data-start="3s" data-duration="3s"><h1 class="title">Scene 2</h1></div>
+                <div data-scene-id="s3" data-start="6s" data-duration="3s"><h1 class="title">Scene 3</h1></div>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+        val ir1 = StudioHyperFramesCompiler.compileHyperFramesHtml(multiSceneHtml)
+        val plan1 = StudioSpanCache.planCacheableScenes(ir1)
+        assertNotNull(plan1)
+        assertEquals(3, plan1!!.scenes.size)
+        assertEquals(0L, plan1.scenes[0].startMs)
+        assertEquals(3_000L, plan1.scenes[0].endMs)
+        assertEquals(6_000L, plan1.scenes[2].startMs)
+        assertEquals(9_000L, plan1.scenes[2].endMs)
+
+        // Local edit inside Scene 2 only: sharedChromeHash + Scene 1 & Scene 3 outerHtml remain unchanged!
+        val editedScene2Html = multiSceneHtml.replace("Scene 2", "Scene 2 Updated")
+        val ir2 = StudioHyperFramesCompiler.compileHyperFramesHtml(editedScene2Html)
+        val plan2 = StudioSpanCache.planCacheableScenes(ir2)!!
+        assertEquals(plan1.sharedChromeHash, plan2.sharedChromeHash)
+        assertEquals(plan1.scenes[0].outerHtml, plan2.scenes[0].outerHtml)
+        assertNotEquals(plan1.scenes[1].outerHtml, plan2.scenes[1].outerHtml)
+        assertEquals(plan1.scenes[2].outerHtml, plan2.scenes[2].outerHtml)
+
+        // Global <style> edit invalidates sharedChromeHash for all scenes!
+        val editedStyleHtml = multiSceneHtml.replace("#fff", "#ff0")
+        val ir3 = StudioHyperFramesCompiler.compileHyperFramesHtml(editedStyleHtml)
+        val plan3 = StudioSpanCache.planCacheableScenes(ir3)!!
+        assertNotEquals(plan1.sharedChromeHash, plan3.sharedChromeHash)
+
+        // Overlapping scenes must be rejected cleanly
+        val overlapHtml = multiSceneHtml.replace("""data-start="3s"""", """data-start="2s"""")
+        assertNull(StudioSpanCache.planCacheableScenes(StudioHyperFramesCompiler.compileHyperFramesHtml(overlapHtml)))
+
+        // Strict bitstream compatibility gate
+        val baseSig = StudioSpanCache.VideoStreamSignature(
+            mime = "video/avc",
+            width = 1080,
+            height = 1920,
+            rotation = 0,
+            colorStandard = 1,
+            colorTransfer = 3,
+            colorRange = 2,
+            profile = 8,
+            csdHash = "abc123def456",
+            firstSampleIsKey = true,
+            sampleCount = 90,
+        )
+        assertTrue(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig)).compatible)
+        assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(csdHash = "other"))).compatible)
+        assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(colorTransfer = 7))).compatible)
+        assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(width = 720))).compatible)
+        assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(profile = 2))).compatible)
+        assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(firstSampleIsKey = false))).compatible)
+        assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(sampleCount = 0))).compatible)
+    }
+
+    @Test
+    fun `StudioSmartPlanner enables safe head-only Smart-Trim while keeping trimmed-tail and short clips frame-accurate`() {
+        val probe20s = StudioSmartPlanner.StreamProbe(
+            valid = true,
+            hasVideo = true,
+            videoMime = "video/avc",
+            width = 1920,
+            height = 1080,
+            hasAudio = true,
+            audioMime = "audio/mp4a-latm",
+            sampleRate = 48000,
+            channelCount = 2,
+            durationMs = 20_000L,
+        )
+        // Head-only trim (inMs=2500, untrimmed tail, remaining=17.5s >= 6s) -> safe Tier 0 smart head trim
+        val headTrimIr = StudioTimelineIr.TimelineIr(
+            container = "mp4",
+            videoClips = listOf(
+                StudioTimelineIr.VideoClipIr("c1", "/w/a.mp4", inMs = 2_500L, outMs = null, durationMs = null),
+            ),
+        )
+        val pHead = StudioSmartPlanner.evaluatePassthrough(headTrimIr, listOf(probe20s))
+        assertTrue(pHead.canTransmuxVideo)
+        assertTrue(pHead.canTransmuxAudio)
+        assertTrue(pHead.canSmartTrim)
+        assertEquals("compatible_smart_head_trim", pHead.reason)
+        assertEquals(StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH, StudioSmartPlanner.selectTier(headTrimIr, pHead))
+
+        // Short remaining duration (< 6s) -> stays frame-accurate Tier 1
+        val shortHeadIr = StudioTimelineIr.TimelineIr(
+            container = "mp4",
+            videoClips = listOf(
+                StudioTimelineIr.VideoClipIr("c1", "/w/a.mp4", inMs = 16_000L, outMs = null, durationMs = null),
+            ),
+        )
+        val pShort = StudioSmartPlanner.evaluatePassthrough(shortHeadIr, listOf(probe20s))
+        assertFalse(pShort.canSmartTrim)
+        assertEquals("frame_accurate_single_trim", pShort.reason)
+    }
+
+    @Test
+    fun `StudioTileAtlas unlocks Lottie and Anime Atlas batching and caps 4K-authored scaled previews at 2x2`() {
+        val lottieHtml = "<html><body><div id='l'></div><script>window.lottie.loadAnimation({});</script></body></html>"
+        val lottieLayout = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1080,
+            tileH = 1920,
+            html = lottieHtml,
+            totalFrames = 90,
+            staticSinglePaint = false,
+            transparentBackground = false,
+            availableRamBytes = 2L * 1024L * 1024L * 1024L,
+        )
+        assertTrue("Deterministic Lottie HTML should now benefit from Atlas batching", lottieLayout.isTiled)
+
+        // 4K-authored scaled down to 720p preview: capped at 2x2 to protect cc::TileManager
+        val preview4k = StudioTileAtlas.selectAtlasLayout(
+            tileW = 720,
+            tileH = 406,
+            html = "<html><body><div>4K scene</div></body></html>",
+            totalFrames = 90,
+            staticSinglePaint = false,
+            transparentBackground = false,
+            availableRamBytes = 4L * 1024L * 1024L * 1024L,
+            authoredW = 3840,
+            authoredH = 2160,
+        )
+        assertEquals(2, preview4k.cols)
+        assertEquals(2, preview4k.rows)
+        assertEquals(4, preview4k.batchSize)
+
+        // Phase 2 WebCodecs runtime driver symbols present
+        val hubJs = StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT
+        assertTrue(hubJs.contains("needsManualHdrToneMap"))
+        assertTrue(hubJs.contains("createSharedHdrToneMapper"))
+        assertTrue(hubJs.contains("prefetchDemuxIfNeeded"))
+        assertTrue(hubJs.contains("HW_SLOT_BUDGET"))
+        assertTrue(hubJs.contains("allowDirectBlit"))
     }
 }

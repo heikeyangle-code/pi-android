@@ -15,7 +15,17 @@ internal object StudioClockSeekJs {
     return syncTimedClips(sec);
   };
 
-  function __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig){
+  function __piNotifyNativeSeek(token, statusCode){
+    if (!token) return;
+    try {
+      var bridge = window.__piStudioNative || (window.parent && window.parent !== window && window.parent.__piStudioNative);
+      if (bridge && typeof bridge.onSeekDone === 'function') {
+        bridge.onSeekDone(Number(token) || 0, Number(statusCode) || 1);
+      }
+    } catch(_){}
+  }
+
+  function __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, seekToken, notifyWhenSync){
     var pendingPromises = [];
     try {
       // If a timed clip/badge/stamp just became visible (display:none -> visible),
@@ -191,17 +201,20 @@ internal object StudioClockSeekJs {
         window.__piStudioSeekPending = pendingPromises.length;
         Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
           window.__piStudioSeekPending = 0;
+          __piNotifyNativeSeek(seekToken, 1);
         });
         return '2';
       }
       window.__piStudioSeekPending = 0;
       var visualSig = computeVisualFrameSig(clipSig);
       if (!forceRepaint && __piPaintedOnce && visualSig !== null && visualSig === __piLastVisualSig) {
+        if (notifyWhenSync) __piNotifyNativeSeek(seekToken, 3);
         return '3';
       }
       __piPaintedOnce = true;
       __piLastClipSig = clipSig;
       __piLastVisualSig = visualSig;
+      if (notifyWhenSync) __piNotifyNativeSeek(seekToken, 1);
       if (__piReportDirtyBand) {
         return '1:' + computeVisibleVerticalBand();
       }
@@ -212,8 +225,9 @@ internal object StudioClockSeekJs {
   }
 
   var __piSeekGen = 0;
-  window.__piStudioSeek = function(ms, forceRepaint){
+  window.__piStudioSeek = function(ms, forceRepaint, seekToken){
     var myGen = ++__piSeekGen;
+    var tok = Number(seekToken) || 0;
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
     window.__hfThreeTime = sec;
@@ -223,14 +237,14 @@ internal object StudioClockSeekJs {
       window.__piStudioSeekPending = 1;
       window.__piVideoHub.seekSingle(document, window, ms).then(function(){
         if (myGen !== __piSeekGen) return;
-        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig);
+        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true);
       }, function(){
         if (myGen !== __piSeekGen) return;
-        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig);
+        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true);
       });
       return '2';
     }
-    return __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig);
+    return __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, false);
   };
 
   function silenceDomMedia(){

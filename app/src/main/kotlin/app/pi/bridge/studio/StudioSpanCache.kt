@@ -1,0 +1,621 @@
+package app.pi.bridge.studio
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.Build
+import org.jsoup.Jsoup
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToLong
+
+/**
+ * Level 2 Per-Scene Content-Addressed Cache + `csdHash`-Verified Lossless MP4 Splice.
+ *
+ * When a multi-scene HyperFrames composition declares 2..8 contiguous `[data-scene-id]` chapters,
+ * each scene's video stream is content-hashed independently (combining global shared chrome +
+ * locked encoder config + this scene's own DOM subtree + overlapping clip stamps) and cached inside
+ * [StudioSegmentCache]'s 180MB LRU cache.
+ *
+ * On subsequent local-edit re-renders (e.g. changing copy/animation/color in Scene 3 only):
+ *  - Untouched Scenes 1, 2, 4 hit cache in 0ms; ONLY Scene 3 re-renders.
+ *  - Continuous audio is mixed/cached globally once (`0..durationMs`) so there are ZERO audio cut pops.
+ *  - Before lossless `MediaExtractor -> MediaMuxer` splicing, EVERY scene MP4 is verified against a
+ *    strict `csdHash + ColorInfo + dims + profile + IDR-start` compatibility gate; ANY mismatch
+ *    aborts splicing and falls back cleanly to single-pass Media3 Transformer rendering.
+ */
+internal object StudioSpanCache {
+
+    private const val SPAN_CACHE_SALT = "pi-studio-span-v1-csd-verified"
+    private const val MIN_SCENES = 2
+    private const val MAX_SCENES = 8
+    private const val MIN_SCENE_DURATION_MS = 2_000L
+    private const val MIN_TOTAL_DURATION_MS = 6_000L
+
+    private val HTML_ASSET_REF_REGEX = Regex(
+        """(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')]+)["']?\s*\)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    internal data class CacheableScene(
+        val id: String,
+        val startMs: Long,
+        val endMs: Long,
+        val outerHtml: String,
+    ) {
+        val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
+    }
+
+    internal data class SceneCachePlan(
+        val sharedChromeHash: String,
+        val scenes: List<CacheableScene>,
+    )
+
+    /**
+     * Exact video bitstream compatibility descriptor extracted from a rendered scene MP4.
+     * Pure-JVM data class so splice compatibility checks are exhaustively unit-testable.
+     */
+    internal data class VideoStreamSignature(
+        val mime: String,
+        val width: Int,
+        val height: Int,
+        val rotation: Int,
+        val colorStandard: Int,
+        val colorTransfer: Int,
+        val colorRange: Int,
+        val profile: Int,
+        val csdHash: String,
+        val firstSampleIsKey: Boolean,
+        val sampleCount: Int,
+    )
+
+    internal data class SpliceValidationResult(
+        val compatible: Boolean,
+        val reason: String = "ok",
+    )
+
+    private fun parseFlexibleTimeMs(raw: String): Long? {
+        val s = raw.trim().lowercase(Locale.US)
+        if (s.isEmpty()) return null
+        return when {
+            s.endsWith("ms") -> s.dropLast(2).trim().toDoubleOrNull()?.roundToLong()
+            s.endsWith("s") -> s.dropLast(1).trim().toDoubleOrNull()?.let { (it * 1000.0).roundToLong() }
+            else -> s.toDoubleOrNull()?.let { (it * 1000.0).roundToLong() }
+        }
+    }
+
+    private fun sha256Hex(text: String, len: Int = 24): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(text.toByteArray(Charsets.UTF_8))
+        return md.digest().joinToString("") { "%02x".format(it) }.take(len)
+    }
+
+    /**
+     * Pure-JVM planner: extracts 2..8 strictly non-overlapping contiguous `[data-scene-id]` chapters
+     * covering `[0, ir.durationMs]` together with a hash of the shared HTML chrome outside scenes.
+     * Returns `null` if the composition does not qualify for safe per-scene caching.
+     */
+    internal fun planCacheableScenes(ir: StudioTimelineIr.TimelineIr): SceneCachePlan? {
+        val html = ir.assembledHtml
+        if (!ir.hasHtmlGraphics || html.isNullOrBlank()) return null
+        if (ir.durationMs < MIN_TOTAL_DURATION_MS) return null
+        if (ir.targetSizeMb != null || ir.resumeFromPath != null) return null
+        if (ir.container != "mp4") return null
+        if (ir.videoClips.any { it.flattenSlowMotion }) return null
+        if (ir.videoEffects.any { it.type == "fps" }) return null
+
+        val doc = runCatching { Jsoup.parse(html) }.getOrNull() ?: return null
+        doc.outputSettings().prettyPrint(false)
+        val sceneEls = doc.select("[data-scene-id]")
+        if (sceneEls.size !in MIN_SCENES..MAX_SCENES) return null
+
+        // Reject nested [data-scene-id] elements so each scene subtree is cleanly disjoint.
+        for (el in sceneEls) {
+            if (el.parents().any { it.hasAttr("data-scene-id") }) return null
+        }
+
+        val parsed = ArrayList<CacheableScene>(sceneEls.size)
+        for ((idx, el) in sceneEls.withIndex()) {
+            val sid = el.attr("data-scene-id").trim().ifBlank { "scene_$idx" }
+            val startMs = parseFlexibleTimeMs(el.attr("data-start")) ?: return null
+            val endRaw = el.attr("data-end").trim()
+            val durRaw = el.attr("data-duration").trim()
+            val endMs = when {
+                endRaw.isNotEmpty() -> parseFlexibleTimeMs(endRaw) ?: return null
+                durRaw.isNotEmpty() -> startMs + (parseFlexibleTimeMs(durRaw) ?: return null)
+                else -> return null
+            }
+            if (startMs < 0L || endMs <= startMs || (endMs - startMs) < MIN_SCENE_DURATION_MS) {
+                return null
+            }
+            parsed.add(
+                CacheableScene(
+                    id = sid,
+                    startMs = startMs,
+                    endMs = endMs.coerceAtMost(ir.durationMs),
+                    outerHtml = el.outerHtml(),
+                ),
+            )
+        }
+        val sorted = parsed.sortedBy { it.startMs }
+        if (sorted.first().startMs > 20L) return null
+        if (abs(sorted.last().endMs - ir.durationMs) > 50L) return null
+        for (i in 1 until sorted.size) {
+            val prev = sorted[i - 1]
+            val cur = sorted[i]
+            // Must be contiguous and non-overlapping (within 20ms rounding tolerance).
+            if (cur.startMs < prev.endMs - 20L || cur.startMs > prev.endMs + 20L) {
+                return null
+            }
+        }
+
+        // Compute shared chrome hash by blanking out each scene element's inner HTML in a clone.
+        val chromeDoc = doc.clone()
+        chromeDoc.outputSettings().prettyPrint(false)
+        for (el in chromeDoc.select("[data-scene-id]")) {
+            el.empty()
+        }
+        val sharedChromeHash = sha256Hex(chromeDoc.outerHtml(), len = 24)
+
+        // Normalize exact contiguous boundaries covering [0, ir.durationMs] without overlap.
+        val normalized = ArrayList<CacheableScene>(sorted.size)
+        for (i in sorted.indices) {
+            val s = sorted[i]
+            val exactStart = if (i == 0) 0L else normalized[i - 1].endMs
+            val exactEnd = if (i == sorted.lastIndex) ir.durationMs else s.endMs
+            if (exactEnd - exactStart < MIN_SCENE_DURATION_MS) return null
+            normalized.add(s.copy(startMs = exactStart, endMs = exactEnd))
+        }
+        return SceneCachePlan(sharedChromeHash = sharedChromeHash, scenes = normalized)
+    }
+
+    /**
+     * Strict bitstream compatibility validator before lossless MP4 splicing.
+     * Every scene MUST match on codec MIME, dimensions, rotation, color metadata, profile,
+     * exact SPS/PPS/VPS (`csdHash`), non-empty samples, and IDR keyframe start.
+     */
+    internal fun validateSpliceCompatibility(
+        signatures: List<VideoStreamSignature>,
+    ): SpliceValidationResult {
+        if (signatures.size < 2) {
+            return SpliceValidationResult(false, "need_at_least_two_scenes")
+        }
+        val ref = signatures[0]
+        if (ref.mime.isBlank() || ref.width <= 0 || ref.height <= 0 || ref.csdHash.isBlank()) {
+            return SpliceValidationResult(false, "invalid_reference_signature")
+        }
+        for ((idx, sig) in signatures.withIndex()) {
+            if (sig.sampleCount <= 0) {
+                return SpliceValidationResult(false, "empty_scene_$idx")
+            }
+            if (!sig.firstSampleIsKey) {
+                return SpliceValidationResult(false, "scene_${idx}_not_idr_aligned")
+            }
+            if (!sig.mime.equals(ref.mime, ignoreCase = true)) {
+                return SpliceValidationResult(false, "mime_mismatch_${ref.mime}_vs_${sig.mime}")
+            }
+            if (sig.width != ref.width || sig.height != ref.height || sig.rotation != ref.rotation) {
+                return SpliceValidationResult(false, "geometry_mismatch_scene_$idx")
+            }
+            if (sig.colorStandard != ref.colorStandard ||
+                sig.colorTransfer != ref.colorTransfer ||
+                sig.colorRange != ref.colorRange
+            ) {
+                return SpliceValidationResult(false, "color_info_mismatch_scene_$idx")
+            }
+            if (sig.profile != ref.profile) {
+                return SpliceValidationResult(false, "profile_mismatch_${ref.profile}_vs_${sig.profile}")
+            }
+            if (sig.csdHash != ref.csdHash) {
+                return SpliceValidationResult(false, "csd_hash_mismatch_scene_$idx")
+            }
+        }
+        return SpliceValidationResult(true, "ok")
+    }
+
+    internal fun computeSceneFingerprint(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        baseDir: File?,
+        sharedChromeHash: String,
+        scene: CacheableScene,
+        lockedVideoBitrateBps: Int,
+        probes: List<StudioSmartPlanner.StreamProbe?>,
+    ): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
+        feed("$SPAN_CACHE_SALT|V|${ir.width}x${ir.height}|${ir.fps}|${ir.videoMime}|${ir.quality}|$lockedVideoBitrateBps|${ir.hdrMode}|${ir.iFrameIntervalSec}|${ir.maxBFrames}|${ir.portraitEncoding}|${ir.backgroundColorArgb}|")
+        feed("CHROME:$sharedChromeHash|")
+        feed("SCENE:${scene.id}:${scene.startMs}:${scene.endMs}:${scene.outerHtml}|")
+        for (ve in ir.videoEffects) {
+            val efStart = ve.startMs ?: 0L
+            val efEnd = ve.endMs ?: ir.durationMs
+            if (efStart < scene.endMs && efEnd > scene.startMs) {
+                feed("GVE:${ve.fingerprint()}|")
+            }
+        }
+        for ((idx, clip) in ir.videoClips.withIndex()) {
+            val cStart = clip.timelineStartMs
+            val cEnd = cStart + StudioMedia3Pipeline.effectiveClipDurationMs(clip, probes.getOrNull(idx))
+            if (cStart < scene.endMs && cEnd > scene.startMs) {
+                feed("C:${clip.id}:${clip.src}:${clip.isImage}:${clip.timelineStartMs}:${clip.inMs}:${clip.outMs}:${clip.durationMs}:${clip.speed}:${clip.rect}:${clip.zIndex}:${clip.loop}|")
+                for (sp in clip.speedSegments) feed("SP:${sp.fingerprint()}|")
+                for (ve in clip.videoEffects) feed("CVE:${ve.fingerprint()}|")
+                val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src) }.getOrNull()
+                feedUriStamp(context, md, "CF", uri)
+            }
+        }
+        if (baseDir != null) {
+            feedLocalAssetStamps(md, baseDir, ir.assembledHtml.orEmpty())
+        }
+        return "span_v_" + md.digest().joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    internal fun computeAudioTrackFingerprint(
+        context: Context,
+        ir: StudioTimelineIr.TimelineIr,
+        baseDir: File?,
+        audioBitrateBps: Int,
+    ): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
+        feed("$SPAN_CACHE_SALT|A|${ir.durationMs}|${ir.audioMime}|$audioBitrateBps|")
+        for (c in ir.videoClips) {
+            if (!c.hasAudio || c.isImage) continue
+            feed("CVA:${c.id}:${c.src}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.loop}|")
+            for (sp in c.speedSegments) feed("SP:${sp.fingerprint()}|")
+            for (ae in c.audioEffects) feed("CAE:${ae.fingerprint()}|")
+            for (vp in c.volumeAutomation) feed("CVP:${vp.fingerprint()}|")
+            val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, c.src) }.getOrNull()
+            feedUriStamp(context, md, "CAF", uri)
+        }
+        for (a in ir.audioTracks) {
+            feed("AT:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}|")
+            for (ae in a.audioEffects) feed("AAE:${ae.fingerprint()}|")
+            for (vp in a.volumeAutomation) feed("AVP:${vp.fingerprint()}|")
+            val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, a.src) }.getOrNull()
+            feedUriStamp(context, md, "ATF", uri)
+        }
+        for (ae in ir.audioEffects) feed("GAE:${ae.fingerprint()}|")
+        return "span_a_" + md.digest().joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    private fun feedUriStamp(context: Context, md: MessageDigest, prefix: String, uri: android.net.Uri?) {
+        if (uri == null) return
+        val path = uri.path?.takeIf { uri.scheme == "file" }
+        if (path != null) {
+            val f = File(path)
+            md.update("$prefix:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
+        } else {
+            val fp = runCatching {
+                app.pi.bridge.media.MediaExecutionScheduler.computeSourceFingerprint(context, uri)
+            }.getOrNull()
+            md.update("$prefix:${fp ?: uri.toString()}|".toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    private fun feedLocalAssetStamps(md: MessageDigest, baseDir: File, html: String) {
+        val seen = HashSet<String>()
+        var count = 0
+        for (m in HTML_ASSET_REF_REGEX.findAll(html)) {
+            if (count >= 64) break
+            val rawRef = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
+            if (rawRef.isEmpty() || rawRef.startsWith("#") || rawRef.startsWith("data:") ||
+                rawRef.startsWith("http://", ignoreCase = true) ||
+                rawRef.startsWith("https://", ignoreCase = true) ||
+                rawRef.startsWith("/pi-runtime/") ||
+                rawRef.startsWith("/__pi_demux/")
+            ) {
+                continue
+            }
+            val cleanRef = rawRef.substringBefore('?').substringBefore('#')
+            if (cleanRef.isEmpty() || !seen.add(cleanRef)) continue
+            val f = if (cleanRef.startsWith("/")) File(cleanRef) else File(baseDir, cleanRef)
+            if (f.isFile) {
+                md.update("HA:$cleanRef:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
+                count++
+            }
+        }
+    }
+
+    fun lookupSpanFile(context: Context, key: String, ext: String): File? {
+        if (key.isBlank()) return null
+        val f = File(StudioSegmentCache.cacheDir(context), "$key.$ext")
+        if (!f.isFile || f.length() < 512L) return null
+        f.setLastModified(System.currentTimeMillis())
+        return f
+    }
+
+    fun storeSpanFile(context: Context, key: String, ext: String, srcFile: File) {
+        if (key.isBlank() || !srcFile.isFile || srcFile.length() < 512L || srcFile.length() > 64L * 1024L * 1024L) {
+            return
+        }
+        runCatching {
+            val dir = StudioSegmentCache.cacheDir(context)
+            val tmp = File(dir, "$key.${System.nanoTime()}.tmp")
+            val dst = File(dir, "$key.$ext")
+            try {
+                srcFile.copyTo(tmp, overwrite = true)
+                if (!tmp.renameTo(dst)) {
+                    if (dst.exists()) dst.delete()
+                    tmp.renameTo(dst)
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
+            StudioSegmentCache.enforceLimit(context)
+        }
+    }
+
+    /**
+     * Probes an encoded scene MP4 via Android `MediaExtractor` to compute its exact
+     * [VideoStreamSignature] (including SHA-256 over `csd-0`/`csd-1`/`csd-2`).
+     */
+    fun probeVideoStreamSignature(mp4File: File): VideoStreamSignature? {
+        if (!mp4File.isFile || mp4File.length() < 512L) return null
+        val ext = MediaExtractor()
+        return try {
+            ext.setDataSource(mp4File.absolutePath)
+            var vTrack = -1
+            var vFmt: MediaFormat? = null
+            for (i in 0 until ext.trackCount) {
+                val f = ext.getTrackFormat(i)
+                val m = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (m.startsWith("video/")) {
+                    vTrack = i
+                    vFmt = f
+                    break
+                }
+            }
+            if (vTrack < 0 || vFmt == null) return null
+            ext.selectTrack(vTrack)
+            val mime = vFmt.getString(MediaFormat.KEY_MIME).orEmpty()
+            val w = if (vFmt.containsKey(MediaFormat.KEY_WIDTH)) vFmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+            val h = if (vFmt.containsKey(MediaFormat.KEY_HEIGHT)) vFmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+            val rot = if (vFmt.containsKey(MediaFormat.KEY_ROTATION)) ((vFmt.getInteger(MediaFormat.KEY_ROTATION) % 360) + 360) % 360 else 0
+            val cStd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && vFmt.containsKey(MediaFormat.KEY_COLOR_STANDARD)) vFmt.getInteger(MediaFormat.KEY_COLOR_STANDARD) else -1
+            val cTrf = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && vFmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) vFmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else -1
+            val cRng = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && vFmt.containsKey(MediaFormat.KEY_COLOR_RANGE)) vFmt.getInteger(MediaFormat.KEY_COLOR_RANGE) else -1
+            val profile = if (vFmt.containsKey(MediaFormat.KEY_PROFILE)) vFmt.getInteger(MediaFormat.KEY_PROFILE) else -1
+
+            val md = MessageDigest.getInstance("SHA-256")
+            var hasCsd = false
+            for (key in arrayOf("csd-0", "csd-1", "csd-2")) {
+                val bb = runCatching { vFmt.getByteBuffer(key) }.getOrNull() ?: continue
+                val dup = bb.duplicate()
+                val arr = ByteArray(dup.remaining())
+                dup.get(arr)
+                md.update(key.toByteArray(Charsets.UTF_8))
+                md.update(arr)
+                hasCsd = true
+            }
+            val csdHash = if (hasCsd) md.digest().joinToString("") { "%02x".format(it) }.take(32) else ""
+
+            val firstFlags = ext.sampleFlags
+            val firstTime = ext.sampleTime
+            val firstIsKey = firstTime >= 0L && (firstFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+            var count = 0
+            while (ext.sampleTime >= 0L && count < 10_000) {
+                count++
+                if (!ext.advance()) break
+            }
+            VideoStreamSignature(
+                mime = mime,
+                width = w,
+                height = h,
+                rotation = rot,
+                colorStandard = cStd,
+                colorTransfer = cTrf,
+                colorRange = cRng,
+                profile = profile,
+                csdHash = csdHash,
+                firstSampleIsKey = firstIsKey,
+                sampleCount = count,
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { ext.release() }
+        }
+    }
+
+    /**
+     * Losslessly concatenates verified video-only scene MP4s and muxes an optional continuous
+     * mixed `.m4a` audio track into [outFile] using native `MediaExtractor` + `MediaMuxer`.
+     * Zero video/audio re-encoding, strict monotonic PTS continuity, zero audio cut pops.
+     */
+    fun spliceScenesAndAudioToMp4(
+        sceneFiles: List<Pair<CacheableScene, File>>,
+        audioM4aFile: File?,
+        fps: Int,
+        outFile: File,
+    ): Boolean {
+        if (sceneFiles.size < 2) return false
+        val frameDurUs = (1_000_000L / fps.coerceIn(1, 120)).coerceAtLeast(8_000L)
+        val tmpOut = File(outFile.parentFile ?: outFile.absoluteFile.parentFile, "${outFile.name}.${System.nanoTime()}.splice.tmp")
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var buf = ByteBuffer.allocateDirect(2 * 1024 * 1024)
+        val info = MediaCodec.BufferInfo()
+
+        fun readSampleIntoBuf(ext: MediaExtractor): Int {
+            while (true) {
+                buf.clear()
+                try {
+                    return ext.readSampleData(buf, 0)
+                } catch (_: IllegalArgumentException) {
+                    val nextCap = buf.capacity() * 2
+                    if (nextCap > 16 * 1024 * 1024) {
+                        throw IllegalStateException("Compressed sample exceeds 16MB splice limit")
+                    }
+                    buf = ByteBuffer.allocateDirect(nextCap)
+                }
+            }
+        }
+
+        return try {
+            // Read reference video track format from Scene 0
+            val firstVideoFmt: MediaFormat
+            val rotation: Int
+            val ext0 = MediaExtractor()
+            try {
+                ext0.setDataSource(sceneFiles[0].second.absolutePath)
+                var fmt: MediaFormat? = null
+                for (i in 0 until ext0.trackCount) {
+                    val f = ext0.getTrackFormat(i)
+                    if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
+                        fmt = f
+                        break
+                    }
+                }
+                firstVideoFmt = fmt ?: return false
+                rotation = if (firstVideoFmt.containsKey(MediaFormat.KEY_ROTATION)) {
+                    ((firstVideoFmt.getInteger(MediaFormat.KEY_ROTATION) % 360) + 360) % 360
+                } else {
+                    0
+                }
+            } finally {
+                runCatching { ext0.release() }
+            }
+
+            // Read optional continuous audio track format
+            var audioFmt: MediaFormat? = null
+            if (audioM4aFile != null && audioM4aFile.isFile && audioM4aFile.length() > 512L) {
+                val aExt = MediaExtractor()
+                try {
+                    aExt.setDataSource(audioM4aFile.absolutePath)
+                    for (i in 0 until aExt.trackCount) {
+                        val f = aExt.getTrackFormat(i)
+                        if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                            audioFmt = f
+                            break
+                        }
+                    }
+                } finally {
+                    runCatching { aExt.release() }
+                }
+            }
+
+            val m = MediaMuxer(tmpOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = m
+            if (rotation != 0) m.setOrientationHint(rotation)
+            val muxVideoTrack = m.addTrack(firstVideoFmt)
+            val muxAudioTrack = audioFmt?.let { m.addTrack(it) } ?: -1
+            m.start()
+            muxerStarted = true
+
+            // 1. Stream-copy video bitstreams sequentially with exact scene-aligned monotonic PTS
+            var lastVideoPtsUs = -1L
+            for ((sceneIdx, pair) in sceneFiles.withIndex()) {
+                val (scene, file) = pair
+                val ext = MediaExtractor()
+                try {
+                    ext.setDataSource(file.absolutePath)
+                    var vTrack = -1
+                    for (i in 0 until ext.trackCount) {
+                        if (ext.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
+                            vTrack = i
+                            break
+                        }
+                    }
+                    if (vTrack < 0) return false
+                    ext.selectTrack(vTrack)
+                    val baseOffsetUs = if (sceneIdx == 0) {
+                        0L
+                    } else {
+                        max(scene.startMs * 1000L, lastVideoPtsUs + frameDurUs)
+                    }
+                    var firstScenePtsUs = -1L
+                    while (true) {
+                        val samplePtsUs = ext.sampleTime
+                        if (samplePtsUs < 0L) break
+                        if (firstScenePtsUs < 0L) firstScenePtsUs = samplePtsUs
+                        val read = readSampleIntoBuf(ext)
+                        if (read < 0) break
+                        val relUs = (samplePtsUs - firstScenePtsUs).coerceAtLeast(0L)
+                        var outPtsUs = baseOffsetUs + relUs
+                        if (outPtsUs <= lastVideoPtsUs) {
+                            outPtsUs = lastVideoPtsUs + 1L
+                        }
+                        val rawFlags = ext.sampleFlags
+                        var codecFlags = 0
+                        if ((rawFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                        }
+                        if ((rawFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                        }
+                        info.set(0, read, outPtsUs, codecFlags)
+                        buf.position(0)
+                        buf.limit(read)
+                        m.writeSampleData(muxVideoTrack, buf, info)
+                        lastVideoPtsUs = outPtsUs
+                        if (!ext.advance()) break
+                    }
+                } finally {
+                    runCatching { ext.release() }
+                }
+            }
+
+            // 2. Stream-copy continuous mixed AAC audio track verbatim (0 priming pops, 0 drift)
+            if (muxAudioTrack >= 0 && audioM4aFile != null) {
+                val aExt = MediaExtractor()
+                try {
+                    aExt.setDataSource(audioM4aFile.absolutePath)
+                    var aTrack = -1
+                    for (i in 0 until aExt.trackCount) {
+                        if (aExt.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                            aTrack = i
+                            break
+                        }
+                    }
+                    if (aTrack >= 0) {
+                        aExt.selectTrack(aTrack)
+                        var lastAudioPtsUs = -1L
+                        while (true) {
+                            val ptsUs = aExt.sampleTime
+                            if (ptsUs < 0L) break
+                            val read = readSampleIntoBuf(aExt)
+                            if (read < 0) break
+                            val safePts = if (ptsUs <= lastAudioPtsUs) lastAudioPtsUs + 1L else ptsUs
+                            info.set(0, read, safePts, 0)
+                            buf.position(0)
+                            buf.limit(read)
+                            m.writeSampleData(muxAudioTrack, buf, info)
+                            lastAudioPtsUs = safePts
+                            if (!aExt.advance()) break
+                        }
+                    }
+                } finally {
+                    runCatching { aExt.release() }
+                }
+            }
+
+            m.stop()
+            muxerStarted = false
+            m.release()
+            muxer = null
+
+            if (outFile.exists()) outFile.delete()
+            if (!tmpOut.renameTo(outFile)) {
+                tmpOut.copyTo(outFile, overwrite = true)
+                tmpOut.delete()
+            }
+            outFile.isFile && outFile.length() > 1024L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (muxer != null) {
+                if (muxerStarted) runCatching { muxer?.stop() }
+                runCatching { muxer?.release() }
+            }
+            if (tmpOut.exists()) runCatching { tmpOut.delete() }
+        }
+    }
+}

@@ -44,6 +44,10 @@ uniform float uSkipBaseSample;
 uniform vec4 uTileBounds;
 varying vec2 vTexSamplingCoord;
 void main() {
+    if (uOverlayAlpha <= 0.0005) {
+        gl_FragColor = texture2D(uTexSampler, vTexSamplingCoord);
+        return;
+    }
     vec4 ov;
     if (uUse2dOverlay > 0.5) {
         vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
@@ -135,6 +139,20 @@ uniform sampler2D uTexSampler;
 varying vec2 vTexSamplingCoord;
 void main() {
     gl_FragColor = texture2D(uTexSampler, vTexSamplingCoord);
+}
+"""
+
+    internal const val FLIP_Y_PASSTHROUGH_FRAG_SHADER = """
+#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexSampler;
+varying vec2 vTexSamplingCoord;
+void main() {
+    gl_FragColor = texture2D(uTexSampler, vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y));
 }
 """
 

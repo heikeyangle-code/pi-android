@@ -2,6 +2,7 @@ package app.pi.bridge.studio
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -314,6 +315,62 @@ internal object StudioMedia3Pipeline {
     }
 
 
+    /**
+     * Prevents 50MP–200MP camera photos from blowing up `GL_MAX_TEXTURE_SIZE` or causing OOM in
+     * Media3 `ImageAssetLoader` while leaving `retainUltraHdr` Gainmap originals and normal-sized
+     * photos completely untouched.
+     */
+    private fun maybePresampleLargeImageUri(
+        context: Context,
+        uri: Uri,
+        clip: StudioTimelineIr.VideoClipIr,
+        ir: StudioTimelineIr.TimelineIr,
+        tempFiles: MutableList<File>,
+    ): Uri {
+        if (!clip.isImage || ir.retainUltraHdr) return uri
+        if (clip.videoEffects.any { it.type == "crop" || it.type == "scale_rotate" }) return uri
+        val maxOut = max(ir.width, ir.height).coerceIn(1080, 3840)
+        val threshold = maxOut * 2
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                BitmapFactory.decodeFile(uri.path, bounds)
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            }
+        }
+        val srcMax = max(bounds.outWidth, bounds.outHeight)
+        if (srcMax <= threshold || bounds.outWidth <= 0 || bounds.outHeight <= 0) return uri
+
+        val sourceSpec = uri.path?.takeIf { uri.scheme == "file" } ?: uri.toString()
+        val bmp = runCatching {
+            MediaPathResolver.decodeBitmap(
+                context = context,
+                rawSource = sourceSpec,
+                maxSide = maxOut,
+                allowHardware = false,
+            )
+        }.getOrNull() ?: return uri
+        return try {
+            val isAlpha = bmp.hasAlpha()
+            val ext = if (isAlpha) "png" else "jpg"
+            val tmp = File(context.cacheDir, "studio_img_${System.nanoTime()}.$ext")
+            FileOutputStream(tmp).use { fos ->
+                if (isAlpha) {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                } else {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+                }
+            }
+            synchronized(tempFiles) { tempFiles.add(tmp) }
+            Uri.fromFile(tmp)
+        } catch (_: Throwable) {
+            uri
+        } finally {
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        }
+    }
+
     internal fun buildMedia3Composition(
         context: Context,
         ir: StudioTimelineIr.TimelineIr,
@@ -325,6 +382,7 @@ internal object StudioMedia3Pipeline {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         forceNoPassthrough: Boolean = false,
+        stripAllAudio: Boolean = false,
         onWebViewFrameProgress: ((Long) -> Unit)? = null,
         onWebViewEffectAttached: (() -> Unit)? = null,
     ): Composition {
@@ -332,7 +390,7 @@ internal object StudioMedia3Pipeline {
         val isPassthrough = !forceNoPassthrough &&
             plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH &&
             frameTap == null
-        val applyAudioEffects = !plan.passthrough.canTransmuxAudio || !isPassthrough
+        val applyAudioEffects = !stripAllAudio && (!plan.passthrough.canTransmuxAudio || !isPassthrough)
 
         fun buildEditedVideoClip(
             clip: StudioTimelineIr.VideoClipIr,
@@ -340,7 +398,8 @@ internal object StudioMedia3Pipeline {
             forceRemoveAudio: Boolean = false,
             perClipVideoEffects: List<Effect> = emptyList(),
         ): EditedMediaItem {
-            val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
+            val rawUri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
+            val uri = maybePresampleLargeImageUri(context, rawUri, clip, ir, tempFiles)
             val mediaItemBuilder = MediaItem.Builder().setUri(uri)
             val hasExplicitTrim = !clip.isImage && (clip.inMs > 0L || clip.outMs != null || clip.hasExplicitDuration)
             val effOutMs = if (hasExplicitTrim) {
@@ -452,6 +511,13 @@ internal object StudioMedia3Pipeline {
             ir.videoClips.any { !it.isImage } &&
             (!ir.usesOverrideClips || (!hasMedia3OnlyClipFeatures && globalPreEffects.isEmpty()))
 
+        val spanPlan = if (useUnifiedChromiumVideo && segmentOffsetMs == 0L && segmentDurationMs == ir.durationMs) {
+            StudioSpanCompiler.compileSpans(ir, plan.clipProbes)
+        } else {
+            null
+        }
+        val useSpanRawPassthrough = spanPlan != null && spanPlan.hasRawVideoSpans
+
         val videoLanes = if (useUnifiedChromiumVideo) emptyList() else assignVideoOverlayLanes(ir.videoClips, plan.clipProbes)
         val hasCustomRect = !useUnifiedChromiumVideo && ir.videoClips.any { !isFullFrameRect(it.rect) }
         val useMultiTrackCompositor = !container.isAudioOnly &&
@@ -471,25 +537,66 @@ internal object StudioMedia3Pipeline {
                 StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
             }
         } else if (useUnifiedChromiumVideo) {
-            // Lightweight clock track drives exact output timestamps into WebViewOesCompositeEffect;
-            // all <video> tracks are hardware-decoded via WebCodecs inside Chromium, and all <video>
-            // audio tracks are decoupled cleanly into Media3's hardware AudioMixer.
-            val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
-            val clockItem = MediaItem.Builder()
-                .setUri(Uri.fromFile(blankPng))
-                .setImageDurationMs(segmentDurationMs.coerceAtLeast(100L))
-                .build()
-            sequences.add(
-                EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                    .addItem(
-                        EditedMediaItem.Builder(clockItem)
+            if (useSpanRawPassthrough) {
+                // Level 1 Span-Aware Smart Rendering: feed Media3 hardware-decoded real video frames
+                // (with blank clock padding for any gaps before/after clips) so clean footage spans
+                // bypass WebView + WebCodecs completely at 120-180fps hardware speed!
+                val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                val videoSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                var cursorMs = 0L
+                for ((clip, probe) in sortedClipPairs) {
+                    val gapMs = clip.timelineStartMs - cursorMs
+                    if (gapMs > 16L) {
+                        val gapItem = MediaItem.Builder()
+                            .setUri(Uri.fromFile(blankPng))
+                            .setImageDurationMs(gapMs.coerceAtLeast(1L))
+                            .build()
+                        videoSeq.addItem(
+                            EditedMediaItem.Builder(gapItem)
+                                .setFrameRate(ir.fps)
+                                .setRemoveAudio(true)
+                                .build(),
+                        )
+                        cursorMs += gapMs
+                    }
+                    videoSeq.addItem(buildEditedVideoClip(clip = clip, probe = probe, forceRemoveAudio = true))
+                    cursorMs += effectiveClipDurationMs(clip, probe)
+                }
+                val trailingMs = ir.durationMs - cursorMs
+                if (trailingMs > 50L) {
+                    val tailItem = MediaItem.Builder()
+                        .setUri(Uri.fromFile(blankPng))
+                        .setImageDurationMs(trailingMs)
+                        .build()
+                    videoSeq.addItem(
+                        EditedMediaItem.Builder(tailItem)
                             .setFrameRate(ir.fps)
                             .setRemoveAudio(true)
                             .build(),
                     )
-                    .build(),
-            )
-            if (sortedClipPairs.isNotEmpty()) {
+                }
+                sequences.add(videoSeq.build())
+            } else {
+                // Lightweight clock track drives exact output timestamps into WebViewOesCompositeEffect;
+                // all <video> tracks are hardware-decoded via WebCodecs inside Chromium, and all <video>
+                // audio tracks are decoupled cleanly into Media3's hardware AudioMixer.
+                val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                val clockItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(blankPng))
+                    .setImageDurationMs(segmentDurationMs.coerceAtLeast(100L))
+                    .build()
+                sequences.add(
+                    EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                        .addItem(
+                            EditedMediaItem.Builder(clockItem)
+                                .setFrameRate(ir.fps)
+                                .setRemoveAudio(true)
+                                .build(),
+                        )
+                        .build(),
+                )
+            }
+            if (!stripAllAudio && sortedClipPairs.isNotEmpty()) {
                 StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
             }
         } else if (useMultiTrackCompositor) {
@@ -664,13 +771,15 @@ internal object StudioMedia3Pipeline {
             }
         }
 
-        StudioAudioTrackSequencer.appendAudioTrackSequences(
-            context = context,
-            ir = ir,
-            baseDir = baseDir,
-            sequences = sequences,
-            clipProbes = plan.clipProbes,
-        )
+        if (!stripAllAudio) {
+            StudioAudioTrackSequencer.appendAudioTrackSequences(
+                context = context,
+                ir = ir,
+                baseDir = baseDir,
+                sequences = sequences,
+                clipProbes = plan.clipProbes,
+            )
+        }
 
         if (sequences.isEmpty()) {
             throw DeviceActionException(
@@ -726,6 +835,20 @@ internal object StudioMedia3Pipeline {
             val globalVideoEffects = ArrayList<Effect>()
 
             if (useUnifiedChromiumVideo) {
+                if (useSpanRawPassthrough && spanPlan != null) {
+                    val fitLayout = if (spanPlan.fitMode == StudioSpanCompiler.VideoFitMode.COVER) {
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                    } else {
+                        Presentation.LAYOUT_SCALE_TO_FIT
+                    }
+                    globalVideoEffects.add(
+                        Presentation.createForWidthAndHeight(
+                            ir.width,
+                            ir.height,
+                            fitLayout,
+                        ),
+                    )
+                }
                 val preparedUnifiedHtml = StudioUnifiedVideoHtml.prepareUnifiedVideoHtml(
                     html = ir.assembledHtml!!,
                     clips = ir.videoClips,
@@ -760,6 +883,7 @@ internal object StudioMedia3Pipeline {
                         outputWidth = ir.width,
                         outputHeight = ir.height,
                         demuxSession = demuxSession,
+                        activeRangesMs = if (useSpanRawPassthrough && spanPlan != null) spanPlan.chromiumActiveRangesMs else emptyList(),
                         onFrameProgress = onWebViewFrameProgress,
                     ),
                 )

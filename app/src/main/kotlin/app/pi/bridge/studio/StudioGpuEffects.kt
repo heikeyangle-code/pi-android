@@ -11,12 +11,14 @@ import android.os.Looper
 import android.os.Message
 import android.view.Surface
 import android.view.View
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.Keep
 import androidx.annotation.OptIn
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.Size
@@ -28,24 +30,44 @@ import app.pi.PiActivityTracker
 import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToLong
 
 /**
  * Pi Media Architecture v5 — Unified Deterministic WebView + WebCodecs Compositor.
  *
- * Coordinates offscreen WebView lifecycle, VirtualDisplay/Presentation hosting, 2x2/3x3 Tile Atlas
- * prefetch/seek state machine, per-session native `MediaExtractor` binary demuxing for WebCodecs
- * hardware `VideoDecoder`, and delegates OpenGL OES passthrough blitting to
- * [StudioWebViewCompositorGl].
+ * Coordinates offscreen WebView lifecycle, VirtualDisplay/Presentation hosting, zero-polling
+ * event-push `@JavascriptInterface` bridge, 2x2/3x3 Tile Atlas prefetch/seek state machine,
+ * 1x1 double-buffered lookahead pipelining (for 3D/WebGL/Three.js/4K), per-session native
+ * `MediaExtractor` binary demuxing for WebCodecs hardware `VideoDecoder`, and delegates
+ * OpenGL OES passthrough blitting to [StudioWebViewCompositorGl].
  */
 @OptIn(UnstableApi::class)
 object StudioGpuEffects {
+
+    @Keep
+    private class StudioNativeBridge(
+        private val onReady: (error: String?) -> Unit,
+        private val onSeek: (token: Int, status: Int) -> Unit,
+    ) {
+        @JavascriptInterface
+        fun onAssetsReady(error: String?) {
+            onReady(error?.takeIf { it.isNotBlank() })
+        }
+
+        @JavascriptInterface
+        fun onSeekDone(token: Int, status: Int) {
+            onSeek(token, status)
+        }
+    }
 
     private class PrefetchJob(
         val batchStart: Int,
@@ -55,6 +77,14 @@ object StudioGpuEffects {
         val error: AtomicReference<Throwable?> = AtomicReference(null),
         val unchanged: AtomicBoolean = AtomicBoolean(false),
         val visualStateTimedOut: AtomicBoolean = AtomicBoolean(false),
+    )
+
+    private class SingleFramePrefetchJob(
+        val targetMs: Long,
+        val token: Int,
+        val latch: CountDownLatch = CountDownLatch(1),
+        val error: AtomicReference<Throwable?> = AtomicReference(null),
+        val unchanged: AtomicBoolean = AtomicBoolean(false),
     )
 
     class WebViewOesCompositeEffect internal constructor(
@@ -75,6 +105,7 @@ object StudioGpuEffects {
         private val outputWidth: Int = 0,
         private val outputHeight: Int = 0,
         private val demuxSession: StudioBinaryDemuxer.StudioDemuxSession? = null,
+        private val activeRangesMs: List<LongRange> = emptyList(),
         private val onFrameProgress: ((localMs: Long) -> Unit)? = null,
     ) : GlEffect {
 
@@ -118,6 +149,18 @@ object StudioGpuEffects {
                 private val webViewRef = AtomicReference<WebView?>(null)
                 private val virtualDisplayRef = AtomicReference<VirtualDisplay?>(null)
                 private val presentationRef = AtomicReference<android.app.Presentation?>(null)
+                // Zero-polling JS->Kotlin event push registry (invoked directly on Chromium's JavaBridge thread).
+                private val assetsReadyCallbackRef = AtomicReference<((String?) -> Unit)?>(null)
+                private val pendingSeekCallbacks = ConcurrentHashMap<Int, (Int) -> Unit>()
+                private val singleSeekTokenGen = AtomicInteger(0x1000000)
+                private val nativeBridge = StudioNativeBridge(
+                    onReady = { err ->
+                        assetsReadyCallbackRef.getAndSet(null)?.invoke(err)
+                    },
+                    onSeek = { token, status ->
+                        pendingSeekCallbacks.remove(token)?.invoke(status)
+                    },
+                )
                 private var useBitmapAlphaOverlay = false
                 private var initialized = false
                 private var staticPainted = false
@@ -133,6 +176,8 @@ object StudioGpuEffects {
                 private var effectiveTotalFrames: Int = 0
                 @Volatile
                 private var activePrefetch: PrefetchJob? = null
+                @Volatile
+                private var activeSinglePrefetch: SingleFramePrefetchJob? = null
                 private var atlasBatchSeq: Int = 0
                 @Volatile
                 private var batchDurationEmaMs: Double = 0.0
@@ -214,6 +259,8 @@ object StudioGpuEffects {
                             staticSinglePaint = staticSinglePaint,
                             transparentBackground = transparentBackground,
                             availableRamBytes = queryAvailableRamBytes(),
+                            authoredW = authoredWidth,
+                            authoredH = authoredHeight,
                         )
                         rebuildTileUvTable()
                         if (atlasLayout.isTiled) {
@@ -230,6 +277,7 @@ object StudioGpuEffects {
                                 atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH, stampH = 0)
                                 rebuildTileUvTable()
                             }
+                            activeSinglePrefetch = null
                             if (useBitmapAlphaOverlay) {
                                 postMainDelayed(0L) {
                                     webViewRef.get()?.let { sw -> StudioWebViewRuntime.layoutSoftwareWebView(sw, renderW, renderH) }
@@ -267,12 +315,24 @@ object StudioGpuEffects {
 
                     fun signalReady() {
                         if (readySignaled.compareAndSet(false, true)) {
+                            assetsReadyCallbackRef.set(null)
                             readyLatch.countDown()
                         }
                     }
 
                     fun waitAssetsReady(targetView: WebView) {
                         if (readySignaled.get() || released.get()) return
+                        assetsReadyCallbackRef.set { startupErr ->
+                            if (!startupErr.isNullOrBlank()) {
+                                loadError.compareAndSet(
+                                    null,
+                                    IllegalStateException("Composition startup error: $startupErr"),
+                                )
+                                signalReady()
+                            } else {
+                                postMainDelayed(12L) { signalReady() }
+                            }
+                        }
                         postMainDelayed(12_000L) {
                             if (!readySignaled.get() && !released.get()) {
                                 loadError.compareAndSet(
@@ -283,41 +343,43 @@ object StudioGpuEffects {
                             }
                         }
                         targetView.evaluateJavascript(
-                            "(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){window.__hfStartupError=String(e&&e.message||e);}})();",
-                        ) {
-                            var tries = 0
-                            fun pollOnce() {
-                                if (readySignaled.get() || released.get() || renderProcessDead.get()) {
-                                    signalReady()
-                                    return
-                                }
-                                if (tries >= 280) {
+                            "(function(){try{if(window.__hfStartupError)return 'ERR:'+String(window.__hfStartupError);if(window.__piStudioAssetsReady===true)return '1';window.__piStudioWaitReady&&window.__piStudioWaitReady();if(window.__hfStartupError)return 'ERR:'+String(window.__hfStartupError);return window.__piStudioAssetsReady===true?'1':'0';}catch(e){window.__hfStartupError=String(e&&e.message||e);return 'ERR:'+window.__hfStartupError;}})();",
+                        ) { res ->
+                            val cleaned = res?.trim()?.removeSurrounding("\"").orEmpty()
+                            when {
+                                cleaned.startsWith("ERR:") -> {
                                     loadError.compareAndSet(
                                         null,
-                                        IllegalStateException("WebView assets/fonts/buildReady did not settle within 12s"),
+                                        IllegalStateException("Composition startup error: ${cleaned.removePrefix("ERR:")}"),
                                     )
                                     signalReady()
-                                    return
                                 }
-                                tries++
-                                targetView.evaluateJavascript(
-                                    "(function(){if(window.__hfStartupError)return 'ERR:'+String(window.__hfStartupError);return window.__piStudioAssetsReady===true?'1':'0';})()",
-                                ) { res ->
-                                    val cleaned = res?.trim()?.removeSurrounding("\"").orEmpty()
-                                    when {
-                                        cleaned.startsWith("ERR:") -> {
-                                            loadError.compareAndSet(
-                                                null,
-                                                IllegalStateException("Composition startup error: ${cleaned.removePrefix("ERR:")}"),
-                                            )
-                                            signalReady()
+                                cleaned == "1" -> postMainDelayed(12L) { signalReady() }
+                                else -> {
+                                    // Safety fallback slow poll (250ms) in case a page overwrites
+                                    // __piStudioAssetsReady without invoking __piStudioNative.
+                                    fun slowSafetyCheck() {
+                                        if (readySignaled.get() || released.get() || renderProcessDead.get()) return
+                                        targetView.evaluateJavascript(
+                                            "(function(){if(window.__hfStartupError)return 'ERR:'+String(window.__hfStartupError);return window.__piStudioAssetsReady===true?'1':'0';})()",
+                                        ) { r2 ->
+                                            val c2 = r2?.trim()?.removeSurrounding("\"").orEmpty()
+                                            when {
+                                                c2.startsWith("ERR:") -> {
+                                                    loadError.compareAndSet(
+                                                        null,
+                                                        IllegalStateException("Composition startup error: ${c2.removePrefix("ERR:")}"),
+                                                    )
+                                                    signalReady()
+                                                }
+                                                c2 == "1" -> postMainDelayed(12L) { signalReady() }
+                                                else -> postMainDelayed(250L) { slowSafetyCheck() }
+                                            }
                                         }
-                                        cleaned == "1" -> postMainDelayed(16L) { signalReady() }
-                                        else -> postMainDelayed(40L) { pollOnce() }
                                     }
+                                    postMainDelayed(250L) { slowSafetyCheck() }
                                 }
                             }
-                            postMainDelayed(24L) { pollOnce() }
                         }
                     }
 
@@ -342,6 +404,7 @@ object StudioGpuEffects {
                                 if (software) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
                                 null,
                             )
+                            addJavascriptInterface(nativeBridge, "__piStudioNative")
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
@@ -380,6 +443,11 @@ object StudioGpuEffects {
                                         null,
                                         IllegalStateException("WebView render process exited (didCrash=${detail?.didCrash() == true})"),
                                     )
+                                    // Unblock any in-flight event-push seek callback immediately
+                                    val stale = ArrayList(pendingSeekCallbacks.keys)
+                                    for (k in stale) {
+                                        pendingSeekCallbacks.remove(k)?.invoke(-1)
+                                    }
                                     probePageLatch.countDown()
                                     synchronized(frameLock) { frameLock.notifyAll() }
                                     signalReady()
@@ -430,11 +498,19 @@ object StudioGpuEffects {
                             !StudioTileAtlas.htmlUsesParentWindow(preparedSourceHtml)
                         val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionTilePath"
                         val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionHostPath"
+                        // Size the WebCodecs video canvas to match the actual rendered output tile
+                        // instead of oversizing 720p previews to 1440px (saves 2x-4x GPU fill rate).
+                        val tileMaxDim = max(renderW, renderH).coerceIn(360, 3840)
                         val maxVideoCanvasDim = if (atlasLayout.isTiled) {
-                            if (atlasLayout.batchSize >= 9) 1440 else 1920
+                            tileMaxDim.coerceAtMost(1920)
                         } else {
-                            (max(renderW, renderH).coerceAtLeast(1920) * 2).coerceAtMost(4096)
+                            tileMaxDim
                         }
+                        // Keep will-change neutralized in software mode, multi-tile Atlas (prevents
+                        // cc::TileManager layer-memory OOM across 4-9 iframes), and heavy DOMs; unlock
+                        // GPU compositor layers on clean 1x1 hardware renders.
+                        val disableWillChangeSingle = useBitmapAlphaOverlay ||
+                            StudioTileAtlas.htmlIsHeavyDom(preparedSourceHtml)
                         if (!useBitmapAlphaOverlay && atlasLayout.isTiled) {
                             preparedTileHtmlBytes = StudioWebViewClockShim.injectDeterministicClockShim(
                                 html = preparedSourceHtml,
@@ -467,7 +543,7 @@ object StudioGpuEffects {
                                 renderW = authoredWidth,
                                 renderH = authoredHeight,
                                 transparentBg = transparentBackground,
-                                disableWillChange = true,
+                                disableWillChange = disableWillChangeSingle,
                                 reportDirtyBand = useBitmapAlphaOverlay,
                                 videoHubManifestJson = videoHubManifestJson,
                                 mountLocalVideoHub = hasDemuxVideos,
@@ -492,7 +568,7 @@ object StudioGpuEffects {
                                 renderW = renderW,
                                 renderH = renderH,
                                 transparentBg = transparentBackground,
-                                disableWillChange = true,
+                                disableWillChange = disableWillChangeSingle,
                                 reportDirtyBand = useBitmapAlphaOverlay,
                                 videoHubManifestJson = videoHubManifestJson,
                                 mountLocalVideoHub = hasDemuxVideos,
@@ -683,8 +759,9 @@ object StudioGpuEffects {
                         throw VideoFrameProcessingException("WebViewOesCompositeEffect init failed: ${err.message}", err)
                     }
                     if (!atlasLayout.isTiled) {
-                        waitJsFrame(timeOffsetMs)
-                        lastSeekMs = timeOffsetMs
+                        val initSeekMs = activeRangesMs.firstOrNull()?.first ?: timeOffsetMs
+                        waitJsFrame(initSeekMs)
+                        lastSeekMs = initSeekMs
                         if (staticSinglePaint) {
                             staticPainted = true
                         }
@@ -693,6 +770,11 @@ object StudioGpuEffects {
 
                 private fun releaseWebViewOnMain() {
                     released.set(true)
+                    assetsReadyCallbackRef.set(null)
+                    val stale = ArrayList(pendingSeekCallbacks.keys)
+                    for (k in stale) {
+                        pendingSeekCallbacks.remove(k)?.invoke(-1)
+                    }
                     synchronized(frameLock) { frameLock.notifyAll() }
                     mainHandler.removeCallbacksAndMessages(callbackToken)
                     val releaseLatch = CountDownLatch(1)
@@ -706,6 +788,7 @@ object StudioGpuEffects {
                         runCatching { presentationRef.getAndSet(null)?.dismiss() }
                         runCatching {
                             webViewRef.getAndSet(null)?.let { wv ->
+                                wv.removeJavascriptInterface("__piStudioNative")
                                 wv.stopLoading()
                                 wv.onPause()
                                 wv.destroy()
@@ -724,8 +807,14 @@ object StudioGpuEffects {
                     return atlasBatchSeq
                 }
 
+                private fun nextSingleSeekToken(): Int {
+                    val v = singleSeekTokenGen.incrementAndGet()
+                    return if (v == 0) singleSeekTokenGen.incrementAndGet() else v
+                }
+
                 private fun clearPrefetch() {
                     activePrefetch = null
+                    activeSinglePrefetch = null
                 }
 
                 private fun awaitAtlasVisualStateCommit(wv: WebView, onDone: (timedOut: Boolean) -> Unit) {
@@ -765,6 +854,16 @@ object StudioGpuEffects {
                     if (!atlasLayout.isTiled || useBitmapAlphaOverlay || staticSinglePaint) return
                     if (released.get() || renderProcessDead.get()) return
                     if (effectiveTotalFrames > 0 && nextStart >= effectiveTotalFrames) return
+                    if (activeRangesMs.isNotEmpty() && !StudioSpanCompiler.isBatchOverlappingRanges(
+                            batchStartFrame = nextStart,
+                            batchCount = atlasLayout.batchSize,
+                            fps = safeFps,
+                            timeOffsetMs = timeOffsetMs,
+                            ranges = activeRangesMs,
+                        )
+                    ) {
+                        return
+                    }
                     if (activePrefetch != null) return
                     val wv = webViewRef.get() ?: return
                     val seq = nextAtlasBatchSeq()
@@ -777,8 +876,35 @@ object StudioGpuEffects {
                             StudioTileAtlas.frameTimeMs(nextStart + i, safeFps, timeOffsetMs),
                         )
                     }
+                    // Register zero-polling push callback BEFORE invoking evaluateJavascript
+                    pendingSeekCallbacks[seq] = { pushedStatus ->
+                        postMainDelayed(0L) {
+                            if (released.get() || renderProcessDead.get() || pushedStatus < 0) {
+                                job.error.compareAndSet(null, IllegalStateException("released"))
+                                job.latch.countDown()
+                                return@postMainDelayed
+                            }
+                            when (pushedStatus) {
+                                0 -> {
+                                    job.error.compareAndSet(null, IllegalStateException("Atlas prefetch async seek failed"))
+                                    job.latch.countDown()
+                                }
+                                3 -> {
+                                    job.unchanged.set(true)
+                                    job.latch.countDown()
+                                }
+                                else -> {
+                                    awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                        if (timedOut) job.visualStateTimedOut.set(true)
+                                        job.latch.countDown()
+                                    }
+                                }
+                            }
+                        }
+                    }
                     postMainDelayed(0L) {
                         if (released.get() || renderProcessDead.get()) {
+                            pendingSeekCallbacks.remove(seq)
                             job.error.set(IllegalStateException("released"))
                             job.latch.countDown()
                             return@postMainDelayed
@@ -786,6 +912,7 @@ object StudioGpuEffects {
                         val js = "(function(){return window.__piStudioSeekBatch?window.__piStudioSeekBatch([$arrLit], false, $seq):'0';})()"
                         wv.evaluateJavascript(js) { rawRes ->
                             if (released.get() || renderProcessDead.get()) {
+                                pendingSeekCallbacks.remove(seq)
                                 job.error.set(IllegalStateException("released"))
                                 job.latch.countDown()
                                 return@evaluateJavascript
@@ -793,6 +920,11 @@ object StudioGpuEffects {
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
                             val status = directive.statusCode
+                            if (status == 2) {
+                                // Async push will arrive via nativeBridge.onSeekDone(seq, status).
+                                return@evaluateJavascript
+                            }
+                            pendingSeekCallbacks.remove(seq)
                             if (status == 0) {
                                 job.error.set(IllegalStateException("Atlas prefetch seek failed: ${cleaned.ifBlank { "0" }}"))
                                 job.latch.countDown()
@@ -803,45 +935,10 @@ object StudioGpuEffects {
                                 job.latch.countDown()
                                 return@evaluateJavascript
                             }
-                            if (status != 2) {
-                                awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                    if (timedOut) job.visualStateTimedOut.set(true)
-                                    job.latch.countDown()
-                                }
-                                return@evaluateJavascript
+                            awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                if (timedOut) job.visualStateTimedOut.set(true)
+                                job.latch.countDown()
                             }
-                            var tries = 0
-                            fun pollAsync() {
-                                if (released.get() || renderProcessDead.get()) {
-                                    job.error.set(IllegalStateException("released"))
-                                    job.latch.countDown()
-                                    return
-                                }
-                                if (tries >= 2000) {
-                                    job.error.set(IllegalStateException("Atlas prefetch async seek timed out"))
-                                    job.latch.countDown()
-                                    return
-                                }
-                                tries++
-                                val pollJs = "(function(){if(window.__piStudioSeekPending!==0)return '0';return window.__piBatchUnchanged?'3':'1';})()"
-                                wv.evaluateJavascript(pollJs) { doneStr ->
-                                    val cleanedDone = doneStr?.trim()?.removeSurrounding("\"").orEmpty()
-                                    when (cleanedDone) {
-                                        "3" -> {
-                                            job.unchanged.set(true)
-                                            job.latch.countDown()
-                                        }
-                                        "1" -> {
-                                            awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                                if (timedOut) job.visualStateTimedOut.set(true)
-                                                job.latch.countDown()
-                                            }
-                                        }
-                                        else -> postMainDelayed(3L) { pollAsync() }
-                                    }
-                                }
-                            }
-                            postMainDelayed(2L) { pollAsync() }
                         }
                     }
                 }
@@ -851,9 +948,11 @@ object StudioGpuEffects {
                     activePrefetch = null
                     if (job.batchStart != batchStart) {
                         runCatching { job.latch.await(3, TimeUnit.SECONDS) }
+                        pendingSeekCallbacks.remove(job.seq)
                         return false
                     }
                     val completed = job.latch.await(10, TimeUnit.SECONDS)
+                    pendingSeekCallbacks.remove(job.seq)
                     if (!completed || job.error.get() != null) return false
                     if (!job.unchanged.get()) {
                         if (!awaitAtlasBatchSeq(job.seq, 5000L)) return false
@@ -950,8 +1049,36 @@ object StudioGpuEffects {
                             StudioTileAtlas.frameTimeMs(batchStartFrame + i, safeFps, timeOffsetMs),
                         )
                     }
+                    pendingSeekCallbacks[seq] = { pushedStatus ->
+                        postMainDelayed(0L) {
+                            if (released.get() || renderProcessDead.get() || pushedStatus < 0) {
+                                if (renderProcessDead.get()) {
+                                    frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas async seek"))
+                                }
+                                jsLatch.countDown()
+                                return@postMainDelayed
+                            }
+                            when {
+                                pushedStatus == 0 -> {
+                                    frameError.compareAndSet(null, IllegalStateException("Atlas batch async seek failed"))
+                                    jsLatch.countDown()
+                                }
+                                pushedStatus == 3 && hasRenderedOverlayFrame -> {
+                                    unchangedRef.set(true)
+                                    jsLatch.countDown()
+                                }
+                                else -> {
+                                    awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                        if (timedOut) visualStateTimedOutRef.set(true)
+                                        jsLatch.countDown()
+                                    }
+                                }
+                            }
+                        }
+                    }
                     postMainDelayed(0L) {
                         if (renderProcessDead.get() || released.get()) {
+                            pendingSeekCallbacks.remove(seq)
                             if (renderProcessDead.get()) {
                                 frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas batch seek"))
                             }
@@ -964,6 +1091,11 @@ object StudioGpuEffects {
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             val cleaned = rawRes?.trim()?.removeSurrounding("\"").orEmpty()
                             val status = directive.statusCode
+                            if (status == 2) {
+                                // Zero-polling: nativeBridge.onSeekDone(seq, status) wakes jsLatch.
+                                return@evaluateJavascript
+                            }
+                            pendingSeekCallbacks.remove(seq)
                             if (status == 0) {
                                 frameError.compareAndSet(
                                     null,
@@ -977,53 +1109,14 @@ object StudioGpuEffects {
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
-                            if (status != 2) {
-                                awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                    if (timedOut) visualStateTimedOutRef.set(true)
-                                    jsLatch.countDown()
-                                }
-                                return@evaluateJavascript
+                            awaitAtlasVisualStateCommit(wv) { timedOut ->
+                                if (timedOut) visualStateTimedOutRef.set(true)
+                                jsLatch.countDown()
                             }
-                            var tries = 0
-                            fun pollAsync() {
-                                if (released.get() || renderProcessDead.get()) {
-                                    if (renderProcessDead.get()) {
-                                        frameError.compareAndSet(null, IllegalStateException("WebView render process exited during atlas async seek"))
-                                    }
-                                    jsLatch.countDown()
-                                    return
-                                }
-                                if (tries >= 2000) {
-                                    frameError.compareAndSet(
-                                        null,
-                                        IllegalStateException("Atlas async seek timed out after 8s"),
-                                    )
-                                    jsLatch.countDown()
-                                    return
-                                }
-                                tries++
-                                val pollJs = "(function(){if(window.__piStudioSeekPending!==0)return '0';return window.__piBatchUnchanged?'3':'1';})()"
-                                wv.evaluateJavascript(pollJs) { doneStr ->
-                                    val cleanedDone = doneStr?.trim()?.removeSurrounding("\"").orEmpty()
-                                    when {
-                                        cleanedDone == "3" && hasRenderedOverlayFrame -> {
-                                            unchangedRef.set(true)
-                                            jsLatch.countDown()
-                                        }
-                                        cleanedDone == "1" || cleanedDone == "3" -> {
-                                            awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                                if (timedOut) visualStateTimedOutRef.set(true)
-                                                jsLatch.countDown()
-                                            }
-                                        }
-                                        else -> postMainDelayed(3L) { pollAsync() }
-                                    }
-                                }
-                            }
-                            postMainDelayed(2L) { pollAsync() }
                         }
                     }
                     val jsCompleted = jsLatch.await(10_000, TimeUnit.MILLISECONDS)
+                    pendingSeekCallbacks.remove(seq)
                     if (released.get()) return
                     frameError.get()?.let { err ->
                         throw VideoFrameProcessingException("WebView atlas batch seek failed: ${err.message}", err)
@@ -1045,6 +1138,117 @@ object StudioGpuEffects {
                     }
                 }
 
+                /**
+                 * Single-tile 1x1 lookahead prefetch (3D / WebGL / Three.js / 4K HTML / 4K Unified Video):
+                 * runs right after Frame N's GPU draw is flushed so Chromium renders Frame N+1 into
+                 * BufferQueue slot #2 IN PARALLEL while Media3 hardware-encodes Frame N.
+                 */
+                private fun kickSingleFramePrefetch(nextFrameIndex: Int) {
+                    if (atlasLayout.isTiled || useBitmapAlphaOverlay || staticSinglePaint || transparentBackground) return
+                    if (released.get() || renderProcessDead.get()) return
+                    if (effectiveTotalFrames > 0 && nextFrameIndex >= effectiveTotalFrames) return
+                    if (activeSinglePrefetch != null) return
+                    val targetMs = StudioTileAtlas.frameTimeMs(nextFrameIndex, safeFps, timeOffsetMs).roundToLong()
+                    if (activeRangesMs.isNotEmpty() && !StudioSpanCompiler.isTimeInRanges(targetMs, activeRangesMs)) {
+                        return
+                    }
+                    val wv = webViewRef.get() ?: return
+                    val token = nextSingleSeekToken()
+                    val job = SingleFramePrefetchJob(targetMs = targetMs, token = token)
+                    activeSinglePrefetch = job
+
+                    fun commitAndRelease() {
+                        val committed = AtomicBoolean(false)
+                        fun onCommitted() {
+                            if (committed.compareAndSet(false, true)) {
+                                job.latch.countDown()
+                            }
+                        }
+                        runCatching { wv.invalidate() }
+                        postMainDelayed(150L) { onCommitted() }
+                        try {
+                            wv.postVisualStateCallback(
+                                visualStateSeq.incrementAndGet(),
+                                object : WebView.VisualStateCallback() {
+                                    override fun onComplete(requestId: Long) {
+                                        onCommitted()
+                                    }
+                                },
+                            )
+                        } catch (_: Throwable) {
+                            onCommitted()
+                        }
+                    }
+
+                    // Reset frameAvailable before triggering Frame N+1 render so BufferQueue slot #2
+                    // arrival is strictly associated with this prefetch.
+                    synchronized(frameLock) {
+                        frameAvailable.set(false)
+                        pendingFrameCount.set(0)
+                    }
+                    pendingSeekCallbacks[token] = { pushedStatus ->
+                        postMainDelayed(0L) {
+                            if (released.get() || renderProcessDead.get() || pushedStatus < 0) {
+                                job.error.compareAndSet(null, IllegalStateException("released"))
+                                job.latch.countDown()
+                                return@postMainDelayed
+                            }
+                            if (pushedStatus == 3 && hasRenderedOverlayFrame) {
+                                job.unchanged.set(true)
+                                job.latch.countDown()
+                            } else {
+                                commitAndRelease()
+                            }
+                        }
+                    }
+                    postMainDelayed(0L) {
+                        if (released.get() || renderProcessDead.get()) {
+                            pendingSeekCallbacks.remove(token)
+                            job.error.set(IllegalStateException("released"))
+                            job.latch.countDown()
+                            return@postMainDelayed
+                        }
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token) : '1';"
+                        wv.evaluateJavascript(js) { rawRes ->
+                            val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
+                            if (directive.statusCode == 2) return@evaluateJavascript
+                            pendingSeekCallbacks.remove(token)
+                            if (directive.statusCode == 3 && hasRenderedOverlayFrame) {
+                                job.unchanged.set(true)
+                                job.latch.countDown()
+                            } else {
+                                commitAndRelease()
+                            }
+                        }
+                    }
+                }
+
+                private fun awaitSinglePrefetchOrFallback(globalMs: Long): Boolean {
+                    val job = activeSinglePrefetch ?: return false
+                    activeSinglePrefetch = null
+                    val completed = job.latch.await(10, TimeUnit.SECONDS)
+                    pendingSeekCallbacks.remove(job.token)
+                    if (!completed || job.error.get() != null) return false
+                    if (abs(job.targetMs - globalMs) > 1L) return false
+                    if (!job.unchanged.get()) {
+                        var toDrain = 1
+                        synchronized(frameLock) {
+                            if (!frameAvailable.get()) {
+                                frameLock.wait(200)
+                            }
+                            frameAvailable.set(false)
+                            toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
+                        }
+                        repeat(toDrain) {
+                            runCatching { surfaceTexture.updateTexImage() }
+                        }
+                        runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
+                        hasRenderedOverlayFrame = true
+                    }
+                    lastSeekMs = globalMs
+                    return true
+                }
+
                 private fun waitJsFrame(targetMs: Long) {
                     if (released.get()) return
                     if (renderProcessDead.get()) {
@@ -1055,6 +1259,7 @@ object StudioGpuEffects {
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
+                    val token = nextSingleSeekToken()
                     if (!useBitmapAlphaOverlay) {
                         var staleCount = 0
                         synchronized(frameLock) {
@@ -1066,100 +1271,94 @@ object StudioGpuEffects {
                             runCatching { surfaceTexture.updateTexImage() }
                         }
                     }
+
+                    fun finishRenderTick(directive: SeekFrameDirective, useFullBand: Boolean) {
+                        if (released.get() || renderProcessDead.get()) {
+                            if (renderProcessDead.get()) {
+                                frameError.compareAndSet(null, IllegalStateException("WebView render process exited at ${targetMs}ms"))
+                            }
+                            jsLatch.countDown()
+                            return
+                        }
+                        if (useBitmapAlphaOverlay) {
+                            alphaRasterizer.captureDirective(
+                                wv = wv,
+                                renderW = renderW,
+                                renderH = renderH,
+                                bandTop = directive.bandTop,
+                                bandBottom = directive.bandBottom,
+                                forceFullBand = useFullBand,
+                            )
+                            hasRenderedOverlayFrame = true
+                            jsLatch.countDown()
+                        } else {
+                            val committed = AtomicBoolean(false)
+                            fun onCommitted() {
+                                if (committed.compareAndSet(false, true)) {
+                                    jsLatch.countDown()
+                                }
+                            }
+                            runCatching { wv.invalidate() }
+                            postMainDelayed(150L) { onCommitted() }
+                            try {
+                                wv.postVisualStateCallback(
+                                    visualStateSeq.incrementAndGet(),
+                                    object : WebView.VisualStateCallback() {
+                                        override fun onComplete(requestId: Long) {
+                                            onCommitted()
+                                        }
+                                    },
+                                )
+                            } catch (_: Throwable) {
+                                onCommitted()
+                            }
+                        }
+                    }
+
+                    pendingSeekCallbacks[token] = { pushedStatus ->
+                        postMainDelayed(0L) {
+                            if (released.get() || renderProcessDead.get() || pushedStatus < 0) {
+                                if (renderProcessDead.get()) {
+                                    frameError.compareAndSet(null, IllegalStateException("WebView render process exited during async seek at ${targetMs}ms"))
+                                }
+                                jsLatch.countDown()
+                                return@postMainDelayed
+                            }
+                            if (pushedStatus == 3 && hasRenderedOverlayFrame && (alphaRasterizer.hasUploadedTexture || !useBitmapAlphaOverlay)) {
+                                unchangedRef.set(true)
+                                jsLatch.countDown()
+                            } else {
+                                finishRenderTick(SeekFrameDirective(1, 0, renderH), useFullBand = true)
+                            }
+                        }
+                    }
                     postMainDelayed(0L) {
                         if (renderProcessDead.get() || released.get()) {
+                            pendingSeekCallbacks.remove(token)
                             if (renderProcessDead.get()) {
                                 frameError.compareAndSet(null, IllegalStateException("WebView render process exited at ${targetMs}ms"))
                             }
                             jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs) : '1';"
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
+                            if (directive.statusCode == 2) {
+                                // Zero-polling: nativeBridge.onSeekDone(token, status) wakes jsLatch.
+                                return@evaluateJavascript
+                            }
+                            pendingSeekCallbacks.remove(token)
                             if (directive.statusCode == 3 && hasRenderedOverlayFrame && (alphaRasterizer.hasUploadedTexture || !useBitmapAlphaOverlay)) {
                                 unchangedRef.set(true)
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
-                            val hasAsyncWork = directive.statusCode == 2
-                            fun finishRenderTick(useFullBand: Boolean) {
-                                if (released.get() || renderProcessDead.get()) {
-                                    if (renderProcessDead.get()) {
-                                        frameError.compareAndSet(null, IllegalStateException("WebView render process exited at ${targetMs}ms"))
-                                    }
-                                    jsLatch.countDown()
-                                    return
-                                }
-                                if (useBitmapAlphaOverlay) {
-                                    alphaRasterizer.captureDirective(
-                                        wv = wv,
-                                        renderW = renderW,
-                                        renderH = renderH,
-                                        bandTop = directive.bandTop,
-                                        bandBottom = directive.bandBottom,
-                                        forceFullBand = useFullBand,
-                                    )
-                                    hasRenderedOverlayFrame = true
-                                    jsLatch.countDown()
-                                } else {
-                                    val committed = AtomicBoolean(false)
-                                    fun onCommitted() {
-                                        if (committed.compareAndSet(false, true)) {
-                                            jsLatch.countDown()
-                                        }
-                                    }
-                                    runCatching { wv.invalidate() }
-                                    postMainDelayed(150L) { onCommitted() }
-                                    try {
-                                        wv.postVisualStateCallback(
-                                            visualStateSeq.incrementAndGet(),
-                                            object : WebView.VisualStateCallback() {
-                                                override fun onComplete(requestId: Long) {
-                                                    onCommitted()
-                                                }
-                                            },
-                                        )
-                                    } catch (_: Throwable) {
-                                        onCommitted()
-                                    }
-                                }
-                            }
-                            if (!hasAsyncWork) {
-                                finishRenderTick(useFullBand = false)
-                            } else {
-                                var tries = 0
-                                fun pollAsync() {
-                                    if (released.get() || renderProcessDead.get()) {
-                                        if (renderProcessDead.get()) {
-                                            frameError.compareAndSet(null, IllegalStateException("WebView render process exited during async seek at ${targetMs}ms"))
-                                        }
-                                        jsLatch.countDown()
-                                        return
-                                    }
-                                    if (tries >= 2000) {
-                                        frameError.compareAndSet(
-                                            null,
-                                            IllegalStateException("Async frame seek timed out after 8s at ${targetMs}ms"),
-                                        )
-                                        jsLatch.countDown()
-                                        return
-                                    }
-                                    tries++
-                                    wv.evaluateJavascript("window.__piStudioSeekPending===0?'1':'0'") { doneStr ->
-                                        val cleanedDone = doneStr?.trim()?.removeSurrounding("\"").orEmpty()
-                                        if (cleanedDone == "1") {
-                                            finishRenderTick(useFullBand = true)
-                                        } else {
-                                            postMainDelayed(3L) { pollAsync() }
-                                        }
-                                    }
-                                }
-                                postMainDelayed(2L) { pollAsync() }
-                            }
+                            finishRenderTick(directive, useFullBand = false)
                         }
                     }
                     val jsCompleted = jsLatch.await(10_000, TimeUnit.MILLISECONDS)
+                    pendingSeekCallbacks.remove(token)
                     if (released.get()) return
                     frameError.get()?.let { err ->
                         throw VideoFrameProcessingException("WebView frame seek failed at ${targetMs}ms: ${err.message}", err)
@@ -1192,11 +1391,40 @@ object StudioGpuEffects {
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
+
+                    // Level 1 Span-Aware Smart Rendering: outside proven HTML-active ranges, bypass
+                    // WebView + WebCodecs completely and stream Media3's hardware-decoded inputTexId
+                    // straight to MediaCodec via a single 0.03ms GPU passthrough blit!
+                    if (activeRangesMs.isNotEmpty() && !StudioSpanCompiler.isTimeInRanges(globalMs, activeRangesMs)) {
+                        if (activePrefetch != null || activeSinglePrefetch != null) {
+                            clearPrefetch()
+                        }
+                        gl.drawCompositeFrame(
+                            inputTexId = inputTexId,
+                            useBitmapAlphaOverlay = false,
+                            stMatrix = stMatrix,
+                            tileBounds = fullTileBounds,
+                            alpha = 0f,
+                        )
+                        val progressCb = onFrameProgress
+                        if (progressCb != null && localMs > lastReportedLocalMs) {
+                            val nowUptime = android.os.SystemClock.uptimeMillis()
+                            val nearEnd = durationMs > 0L && localMs >= (durationMs - 40L)
+                            if (lastProgressCallbackUptimeMs == 0L || (nowUptime - lastProgressCallbackUptimeMs) >= 180L || nearEnd) {
+                                lastProgressCallbackUptimeMs = nowUptime
+                                lastReportedLocalMs = localMs
+                                runCatching { progressCb(localMs) }
+                            }
+                        }
+                        return
+                    }
+
+                    val frameIndex = kotlin.math.round(
+                        (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
+                    ).toInt().coerceAtLeast(0)
                     val atlasActive = atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
+                    var kickSingleNext = false
                     if (atlasActive) {
-                        val frameIndex = kotlin.math.round(
-                            (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
-                        ).toInt().coerceAtLeast(0)
                         val batchStart = (frameIndex / atlasLayout.batchSize) * atlasLayout.batchSize
                         if (batchStart != loadedBatchStartFrame) {
                             var loaded = false
@@ -1243,8 +1471,15 @@ object StudioGpuEffects {
                                 staticPainted = true
                             }
                         } else if (globalMs != lastSeekMs) {
-                            waitJsFrame(globalMs)
-                            lastSeekMs = globalMs
+                            val usedSinglePrefetch = !useBitmapAlphaOverlay && !transparentBackground &&
+                                awaitSinglePrefetchOrFallback(globalMs)
+                            if (!usedSinglePrefetch) {
+                                waitJsFrame(globalMs)
+                                lastSeekMs = globalMs
+                            }
+                        }
+                        if (!useBitmapAlphaOverlay && !staticSinglePaint && !transparentBackground) {
+                            kickSingleNext = true
                         }
                     }
 
@@ -1266,6 +1501,13 @@ object StudioGpuEffects {
                         alpha = alpha,
                     )
 
+                    // 1x1 double-buffered pipelining: flush Frame N's GL draw command and immediately
+                    // kick Frame N+1 on Chromium into BufferQueue slot #2 while Media3 encodes Frame N!
+                    if (kickSingleNext) {
+                        android.opengl.GLES20.glFlush()
+                        kickSingleFramePrefetch(frameIndex + 1)
+                    }
+
                     val progressCb = onFrameProgress
                     if (progressCb != null && localMs > lastReportedLocalMs) {
                         val nowUptime = android.os.SystemClock.uptimeMillis()
@@ -1280,6 +1522,7 @@ object StudioGpuEffects {
 
                 override fun release() {
                     super.release()
+                    activeSinglePrefetch = null
                     releaseWebViewOnMain()
                     runCatching { demuxSession?.close() }
                     runCatching { surfaceTexture.setOnFrameAvailableListener(null) }

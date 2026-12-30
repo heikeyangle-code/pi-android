@@ -139,12 +139,21 @@ class InPipelineFrameTapEffect(
                     GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
                 )
             }
+            private val tapProgram = GlProgram(StudioGlShaders.VERTEX_SHADER, StudioGlShaders.FLIP_Y_PASSTHROUGH_FRAG_SHADER).apply {
+                setBufferAttribute(
+                    "aFramePosition",
+                    GlUtil.getNormalizedCoordinateBounds(),
+                    GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                )
+            }
             private var w = 1
             private var h = 1
-            private var hdrScratchTexId = 0
-            private var hdrScratchFboId = 0
-            private var hdrScratchW = 0
-            private var hdrScratchH = 0
+            private var tapTexId = 0
+            private var tapFboId = 0
+            private var tapW = 0
+            private var tapH = 0
+            private val prevFbo = IntArray(1)
+            private val prevViewport = IntArray(4)
 
             override fun configure(inputWidth: Int, inputHeight: Int): Size {
                 w = inputWidth.coerceAtLeast(1)
@@ -152,11 +161,11 @@ class InPipelineFrameTapEffect(
                 return Size(w, h)
             }
 
-            private fun ensureHdrScratchFbo(width: Int, height: Int): Boolean {
-                if (hdrScratchFboId != 0 && hdrScratchTexId != 0 && hdrScratchW == width && hdrScratchH == height) {
+            private fun ensureTapFbo(width: Int, height: Int): Boolean {
+                if (tapFboId != 0 && tapTexId != 0 && tapW == width && tapH == height) {
                     return true
                 }
-                releaseHdrScratch()
+                releaseTapFbo()
                 val texIds = IntArray(1)
                 val fboIds = IntArray(1)
                 GLES20.glGenTextures(1, texIds, 0)
@@ -182,7 +191,6 @@ class InPipelineFrameTapEffect(
                     GLES20.GL_UNSIGNED_BYTE,
                     null,
                 )
-                val prevFbo = IntArray(1)
                 GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
                 GLES20.glFramebufferTexture2D(
@@ -200,24 +208,24 @@ class InPipelineFrameTapEffect(
                     GLES20.glDeleteFramebuffers(1, fboIds, 0)
                     return false
                 }
-                hdrScratchTexId = texIds[0]
-                hdrScratchFboId = fboIds[0]
-                hdrScratchW = width
-                hdrScratchH = height
+                tapTexId = texIds[0]
+                tapFboId = fboIds[0]
+                tapW = width
+                tapH = height
                 return true
             }
 
-            private fun releaseHdrScratch() {
-                if (hdrScratchFboId != 0) {
-                    runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(hdrScratchFboId), 0) }
-                    hdrScratchFboId = 0
+            private fun releaseTapFbo() {
+                if (tapFboId != 0) {
+                    runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(tapFboId), 0) }
+                    tapFboId = 0
                 }
-                if (hdrScratchTexId != 0) {
-                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(hdrScratchTexId), 0) }
-                    hdrScratchTexId = 0
+                if (tapTexId != 0) {
+                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(tapTexId), 0) }
+                    tapTexId = 0
                 }
-                hdrScratchW = 0
-                hdrScratchH = 0
+                tapW = 0
+                tapH = 0
             }
 
             override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -248,28 +256,36 @@ class InPipelineFrameTapEffect(
                 width: Int,
                 height: Int,
             ) {
-                val buf = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
+                // Downscale AND vertically flip directly on the GPU into a tiny persistent RGBA8 FBO
+                // (e.g. 480x270 = 0.5MB instead of 4K = 33MB — 64x smaller glReadPixels stall and
+                // zero CPU resize/flip Bitmap allocation; works identically for SDR and 10-bit HDR).
+                val targetW = if (preserveResolution) width else min(width, maxWidth).coerceAtLeast(64)
+                val targetH = if (preserveResolution) {
+                    height
+                } else {
+                    ((height.toDouble() * targetW) / width.toDouble()).roundToInt().coerceAtLeast(64)
+                }
+                val buf = ByteBuffer.allocateDirect(targetW * targetH * 4).order(ByteOrder.LITTLE_ENDIAN)
                 var readSucceeded = false
-                if (useHdr) {
-                    val prevFbo = IntArray(1)
-                    val prevViewport = IntArray(4)
-                    GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
-                    GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, prevViewport, 0)
-                    if (ensureHdrScratchFbo(width, height)) {
-                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, hdrScratchFboId)
-                        GLES20.glViewport(0, 0, width, height)
-                        program.use()
-                        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-                        program.bindAttributesAndUniforms()
+                GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+                GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, prevViewport, 0)
+                val prevBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+                try {
+                    if (ensureTapFbo(targetW, targetH)) {
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, tapFboId)
+                        GLES20.glDisable(GLES20.GL_BLEND)
+                        GLES20.glViewport(0, 0, targetW, targetH)
+                        tapProgram.use()
+                        tapProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                        tapProgram.bindAttributesAndUniforms()
                         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                        GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                        GLES20.glReadPixels(0, 0, targetW, targetH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
                         readSucceeded = GLES20.glGetError() == GLES20.GL_NO_ERROR
                     }
+                } finally {
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
                     GLES20.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
-                } else {
-                    GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
-                    readSucceeded = GLES20.glGetError() == GLES20.GL_NO_ERROR
+                    if (prevBlend) GLES20.glEnable(GLES20.GL_BLEND) else GLES20.glDisable(GLES20.GL_BLEND)
                 }
                 // Always drain any local readback error so the next frame's GlUtil.checkGlError() never aborts render.
                 while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
@@ -281,36 +297,20 @@ class InPipelineFrameTapEffect(
                     encodeExecutor.submit {
                         runCatching {
                             outputDir.mkdirs()
-                            val rawBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                            var scaled: Bitmap? = null
+                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                             try {
-                                rawBmp.copyPixelsFromBuffer(buf)
-                                val targetW = if (preserveResolution) width else min(width, maxWidth).coerceAtLeast(64)
-                                val targetH = if (preserveResolution) {
-                                    height
-                                } else {
-                                    ((height.toDouble() * targetW) / width.toDouble()).roundToInt().coerceAtLeast(64)
-                                }
-                                val matrix = android.graphics.Matrix().apply {
-                                    postScale(targetW.toFloat() / width.toFloat(), -targetH.toFloat() / height.toFloat())
-                                    postTranslate(0f, targetH.toFloat())
-                                }
-                                val dst = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                                scaled = dst
-                                Canvas(dst).drawBitmap(rawBmp, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
-
+                                bmp.copyPixelsFromBuffer(buf)
                                 val outFile = if (explicitOutputFile != null && sortedTargets.size == 1) {
                                     explicitOutputFile.also { it.parentFile?.mkdirs() }
                                 } else {
                                     File(outputDir, "verify_${targetIdx}_${actualMs}ms.jpg")
                                 }
                                 FileOutputStream(outFile).use { fos ->
-                                    dst.compress(compressFormat, compressQuality, fos)
+                                    bmp.compress(compressFormat, compressQuality, fos)
                                 }
                                 capturedFrames.add(CapturedFrame(reqMs, actualMs, outFile, targetW, targetH))
                             } finally {
-                                runCatching { if (!rawBmp.isRecycled) rawBmp.recycle() }
-                                runCatching { scaled?.let { if (!it.isRecycled) it.recycle() } }
+                                runCatching { if (!bmp.isRecycled) bmp.recycle() }
                             }
                         }
                     }
@@ -319,8 +319,9 @@ class InPipelineFrameTapEffect(
 
             override fun release() {
                 super.release()
-                releaseHdrScratch()
+                releaseTapFbo()
                 runCatching { program.delete() }
+                runCatching { tapProgram.delete() }
                 runCatching { encodeExecutor.shutdown() }
             }
         }
@@ -350,6 +351,9 @@ class StudioAudioGainFadeProcessor(
     private var channels = 2
     private var isFloat = false
     private var localFrames = 0L
+    private var timelineStartFrames = 0L
+    private var duckStartFrames = LongArray(0)
+    private var duckEndFrames = LongArray(0)
     private var duckCursor = 0
     private var currentDuckGain = 1f
 
@@ -382,6 +386,20 @@ class StudioAudioGainFadeProcessor(
             0L
         }
         localFrames = (localStartOffsetMs.coerceAtLeast(0L) * sampleRate) / 1000L + streamOffsetFrames
+        timelineStartFrames = (timelineStartMs.coerceAtLeast(0L) * sampleRate) / 1000L
+        if (mergedDuckWindows.isNotEmpty()) {
+            val starts = LongArray(mergedDuckWindows.size)
+            val ends = LongArray(mergedDuckWindows.size)
+            for (i in mergedDuckWindows.indices) {
+                starts[i] = (mergedDuckWindows[i].first * sampleRate) / 1000L
+                ends[i] = ((mergedDuckWindows[i].last + 1L) * sampleRate - 1L) / 1000L
+            }
+            duckStartFrames = starts
+            duckEndFrames = ends
+        } else {
+            duckStartFrames = LongArray(0)
+            duckEndFrames = LongArray(0)
+        }
         duckCursor = 0
         currentDuckGain = 1f
     }
@@ -403,25 +421,30 @@ class StudioAudioGainFadeProcessor(
         val fadeInFrames = (fadeInMs * sampleRate) / 1000L
         val fadeOutFrames = (fadeOutMs * sampleRate) / 1000L
         val totalFrames = (durationMs * sampleRate) / 1000L
-        val hasDuck = mergedDuckWindows.isNotEmpty()
+        val fadeOutStartFrame = if (fadeOutFrames > 0L && totalFrames > 0L) totalFrames - fadeOutFrames else Long.MAX_VALUE
+        val invFadeIn = if (fadeInFrames > 0L) 1f / fadeInFrames.toFloat() else 0f
+        val invFadeOut = if (fadeOutFrames > 0L) 1f / fadeOutFrames.toFloat() else 0f
+        val duckCount = duckStartFrames.size
+        val hasDuck = duckCount > 0
         val rampFrames = (sampleRate * 0.04f).coerceAtLeast(1f)
         val maxDuckStep = abs(1f - duckGainLinear) / rampFrames
+        val baseTimelineFrame = timelineStartFrames + localFrames
 
         for (f in 0 until frameCount) {
             val curLocalFrame = localFrames + f
             var gain = volume
             if (fadeInFrames > 0L && curLocalFrame < fadeInFrames) {
-                gain *= (curLocalFrame.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
+                gain *= (curLocalFrame.toFloat() * invFadeIn).coerceIn(0f, 1f)
             }
-            if (fadeOutFrames > 0L && totalFrames > 0L && curLocalFrame > (totalFrames - fadeOutFrames)) {
-                gain *= ((totalFrames - curLocalFrame).toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
+            if (curLocalFrame > fadeOutStartFrame) {
+                gain *= ((totalFrames - curLocalFrame).toFloat() * invFadeOut).coerceIn(0f, 1f)
             }
             if (hasDuck) {
-                val timelineMs = timelineStartMs + (curLocalFrame * 1000L) / sampleRate
-                while (duckCursor < mergedDuckWindows.size && timelineMs > mergedDuckWindows[duckCursor].last) {
+                val tlFrame = baseTimelineFrame + f
+                while (duckCursor < duckCount && tlFrame > duckEndFrames[duckCursor]) {
                     duckCursor++
                 }
-                val targetDuck = if (duckCursor < mergedDuckWindows.size && timelineMs >= mergedDuckWindows[duckCursor].first) {
+                val targetDuck = if (duckCursor < duckCount && tlFrame >= duckStartFrames[duckCursor]) {
                     duckGainLinear
                 } else {
                     1f

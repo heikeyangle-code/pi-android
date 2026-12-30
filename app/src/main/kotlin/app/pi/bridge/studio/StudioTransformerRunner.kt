@@ -200,7 +200,7 @@ internal object StudioTransformerRunner {
                         )
                     }
 
-                    val forceAudioReencode = ir.targetSizeMb != null
+                    val forceAudioReencode = ir.targetSizeMb != null && bitrateOverrideBps == null
                     if (!container.isAudioOnly && resolvedVideoMime != null && !isPassthrough) {
                         builder.setVideoMimeType(resolvedVideoMime)
                     }
@@ -266,8 +266,9 @@ internal object StudioTransformerRunner {
                         }
                     }
                     if (isPassthrough && plan.passthrough.canSmartTrim && container == PiMuxerFactory.OutputContainer.MP4) {
+                        // Re-encodes only the partial first GOP [inMs, nextKeyFrame) and stream-copies
+                        // the remaining bitstreams with zero elst edit-list rounding quirks.
                         builder.experimentalSetTrimOptimizationEnabled(true)
-                        builder.experimentalSetMp4EditListTrimEnabled(true)
                     }
 
                     val transformer = builder.build()
@@ -285,7 +286,7 @@ internal object StudioTransformerRunner {
 
                     if (!useExternalFrameProgress) {
                         val holder = ProgressHolder()
-                        val pureHtmlNoVideo = ir.videoClips.isEmpty() && !container.isAudioOnly
+                        val pureHtmlNoVideo = ir.videoClips.isEmpty() && !container.isAudioOnly && bitrateOverrideBps == null
                         val pureHtmlWithAudio = pureHtmlNoVideo && hasAudio
                         val seqCount = composition.sequences.size.coerceAtLeast(1)
                         var lastMappedPct = progressMin - 1

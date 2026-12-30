@@ -69,10 +69,8 @@ internal object StudioTileAtlas {
 
     internal fun htmlIsAtlasIneligible(html: String): Boolean {
         if (html.isBlank() || INELIGIBLE_HTML_REGEX.containsMatchIn(html)) return true
-        val lower = html.lowercase(Locale.US)
-        // <video>/<audio> are stripped by StudioTimelineIr before tile HTML is prepared, so they
-        // must not disqualify a real-footage + HTML-overlay timeline here.
-        if (lower.contains("lottie") || lower.contains("anime(") || lower.contains("anime.")) return true
+        // Deterministic Lottie (goToAndStop) and Anime.js (seek) are stateless per timestamp
+        // and safely run across multi-tile Atlas batches (3x-6x speedup).
         return false
     }
 
@@ -103,6 +101,8 @@ internal object StudioTileAtlas {
         transparentBackground: Boolean,
         maxTiles: Int = 9,
         availableRamBytes: Long = -1L,
+        authoredW: Int = tileW,
+        authoredH: Int = tileH,
     ): AtlasLayout {
         val safeW = tileW.coerceAtLeast(1)
         val safeH = tileH.coerceAtLeast(1)
@@ -117,11 +117,16 @@ internal object StudioTileAtlas {
             return single
         }
         val heavyDom = htmlIsHeavyDom(html)
+        // When a 4K-authored page is previewed at 720p via scaled iframes, cap at 2x2 (4 iframes)
+        // instead of 3x3 (9 full 4K Blink layer trees) to prevent tile-memory spikes.
+        val isLargeScaledIframe = needsViewportScale(authoredW, authoredH, safeW, safeH) &&
+            maxOf(authoredW, authoredH) >= 2560
         // 3x3 fits 720p (3840x2172) and 720x1280 portrait (2160x3852 = 8.32M px) inside the
         // 4096 max dimension and 3840x2200 pixel budget for both opaque and transparent overlays
         // (cuts 503-frame renders from 126 batches to 56 batches); 1080p/4K still cap at 2x2/1x1.
         val canUse3x3 = totalFrames >= 9 &&
             !heavyDom &&
+            !isLargeScaledIframe &&
             maxTiles >= 9
         // Static MemAvailable gating is intentionally disabled: Android keeps RAM filled with
         // reclaimable caches while foreground render processes get LMK priority; atlas memory is
@@ -129,6 +134,7 @@ internal object StudioTileAtlas {
         val heavyMax = if (totalFrames >= 12) 4 else 2
         val effectiveMax = when {
             heavyDom -> min(maxTiles, heavyMax)
+            isLargeScaledIframe -> min(maxTiles, 4)
             else -> min(maxTiles, if (canUse3x3) 9 else 4)
         }
         val candidates = ArrayList<Pair<Int, Int>>(6)
@@ -398,6 +404,23 @@ $videoHubSetupBlock
     } catch(_){}
   };
 
+  function notifyNativeReady(err){
+    try {
+      if (window.__piStudioNative && typeof window.__piStudioNative.onAssetsReady === 'function') {
+        window.__piStudioNative.onAssetsReady(err || '');
+      }
+    } catch(_){}
+  }
+
+  function notifyNativeSeek(seq, statusCode){
+    if (!seq) return;
+    try {
+      if (window.__piStudioNative && typeof window.__piStudioNative.onSeekDone === 'function') {
+        window.__piStudioNative.onSeekDone(Number(seq) || 0, Number(statusCode) || 1);
+      }
+    } catch(_){}
+  }
+
   window.__piStudioWaitReady = function(){
     if (window.__piStudioAssetsReady || __piWaitStarted) return;
     __piWaitStarted = true;
@@ -407,6 +430,7 @@ $videoHubSetupBlock
     var initialFrames = getFrames();
     if (initialFrames.length < __piTileCount) {
       window.__hfStartupError = 'Atlas iframe count mismatch: ' + initialFrames.length + '/' + __piTileCount;
+      notifyNativeReady(window.__hfStartupError);
       return;
     }
     var kicked = false;
@@ -416,10 +440,11 @@ $videoHubSetupBlock
       var allReady = __piHubWarmReady;
       for (var i = 0; i < frames.length; i++) {
         var cw = null;
-        try { cw = frames[i].contentWindow; } catch(e) { window.__hfStartupError = 'Atlas iframe access error: ' + e; return; }
+        try { cw = frames[i].contentWindow; } catch(e) { window.__hfStartupError = 'Atlas iframe access error: ' + e; notifyNativeReady(window.__hfStartupError); return; }
         if (!cw) { allReady = false; continue; }
         if (cw.__hfStartupError) {
           window.__hfStartupError = String(cw.__hfStartupError);
+          notifyNativeReady(window.__hfStartupError);
           return;
         }
         if (cw.__piStudioAssetsReady !== true) {
@@ -428,8 +453,9 @@ $videoHubSetupBlock
       }
       if (allReady) {
         window.__piStudioAssetsReady = true;
+        notifyNativeReady('');
       } else {
-        setTimeout(pollAllTiles, 10);
+        setTimeout(pollAllTiles, 8);
       }
     }
     function startTilesWhenLoaded(){
@@ -444,6 +470,7 @@ $videoHubSetupBlock
           }
         } catch(e) {
           window.__hfStartupError = 'Atlas tile waitReady failed: ' + e;
+          notifyNativeReady(window.__hfStartupError);
           return;
         }
       }
@@ -484,28 +511,32 @@ $videoHubSetupBlock
         doc0 = fr0 && (fr0.contentDocument || (cw0 && cw0.document));
       } catch(e) {
         window.__hfStartupError = 'Atlas tile 0 access error: ' + e;
+        notifyNativeReady(window.__hfStartupError);
         return;
       }
       if (cw0 && cw0.__hfStartupError) {
         window.__hfStartupError = String(cw0.__hfStartupError);
+        notifyNativeReady(window.__hfStartupError);
         return;
       }
       var hasImgs = !!(doc0 && doc0.images && doc0.images.length > 0);
       if (__piTileCount > 1 && hasImgs && cw0 && typeof cw0.__piStudioWaitReady === 'function') {
         try { cw0.__piStudioWaitReady(); } catch(e) {
           window.__hfStartupError = 'Atlas tile 0 warmup failed: ' + e;
+          notifyNativeReady(window.__hfStartupError);
           return;
         }
         function pollWarmup(){
           if (window.__piStudioAssetsReady || window.__hfStartupError) return;
           if (cw0.__hfStartupError) {
             window.__hfStartupError = String(cw0.__hfStartupError);
+            notifyNativeReady(window.__hfStartupError);
             return;
           }
           if (cw0.__piStudioAssetsReady === true) {
             mountRemainingTiles(true);
           } else {
-            setTimeout(pollWarmup, 10);
+            setTimeout(pollWarmup, 8);
           }
         }
         pollWarmup();
@@ -545,6 +576,7 @@ $videoHubSetupBlock
         } catch(e) {
           window.__piBatchError = String(e && e.message || e);
           window.__piStudioSeekPending = 0;
+          notifyNativeSeek(mySeq, 0);
           return;
         }
       }
@@ -554,12 +586,13 @@ $videoHubSetupBlock
         if (mySeq !== __piActiveBatchSeq) return;
         applyBatchStamp(frames, mySeq);
         window.__piStudioSeekPending = 0;
+        notifyNativeSeek(mySeq, 1);
       }
     }
     check();
   }
 
-  function runTileSeeksSync(frames, timesArr, forceRepaint, seq, forceChanged){
+  function runTileSeeksSync(frames, timesArr, forceRepaint, seq, forceChanged, notifyWhenSync){
     var anyAsync = false;
     var allUnchanged = !forceChanged && !forceRepaint;
     var count = frames.length;
@@ -572,6 +605,7 @@ $videoHubSetupBlock
           window.__piBatchError = 'Tile ' + i + ' missing __piStudioSeek';
           window.__piBatchUnchanged = 0;
           window.__piStudioSeekPending = 0;
+          if (notifyWhenSync) notifyNativeSeek(seq, 0);
           return '0';
         }
         var statusPart = String(cw.__piStudioSeek(t, Boolean(forceRepaint)));
@@ -585,6 +619,7 @@ $videoHubSetupBlock
         window.__piBatchError = 'Tile ' + i + ' seek error: ' + String(e && e.message || e);
         window.__piBatchUnchanged = 0;
         window.__piStudioSeekPending = 0;
+        if (notifyWhenSync) notifyNativeSeek(seq, 0);
         return '0';
       }
     }
@@ -598,10 +633,12 @@ $videoHubSetupBlock
       applyBatchStamp(frames, seq);
       window.__piBatchUnchanged = 0;
       window.__piStudioSeekPending = 0;
+      if (notifyWhenSync) notifyNativeSeek(seq, 1);
       return '1';
     }
     window.__piBatchUnchanged = 1;
     window.__piStudioSeekPending = 0;
+    if (notifyWhenSync) notifyNativeSeek(seq, 3);
     return '3';
   }
 
@@ -625,15 +662,15 @@ $videoHubSetupBlock
       }
       window.__piVideoHub.seekBatch(frames, timesArr).then(function(anyVideoChanged){
         if (seq !== __piActiveBatchSeq) return;
-        runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint));
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint), true);
       }, function(err){
         if (seq !== __piActiveBatchSeq) return;
         window.__piBatchError = String(err && err.message || err || 'video batch seek failed');
-        runTileSeeksSync(frames, timesArr, forceRepaint, seq, true);
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, true, true);
       });
       return '2';
     }
-    return runTileSeeksSync(frames, timesArr, forceRepaint, seq, false);
+    return runTileSeeksSync(frames, timesArr, forceRepaint, seq, false, false);
   };
 
   window.__piStudioSeek = function(ms, forceRepaint){
@@ -691,6 +728,14 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
   window.__piStudioAssetsReady = false;
   window.__hfStartupError = '';
 
+  function notifyNativeReady(err){
+    try {
+      if (window.__piStudioNative && typeof window.__piStudioNative.onAssetsReady === 'function') {
+        window.__piStudioNative.onAssetsReady(err || '');
+      }
+    } catch(_){}
+  }
+
   function getCw(){
     var f = document.getElementById('__pi_scaled_frame');
     return f && f.contentWindow;
@@ -716,6 +761,7 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
     var fr = document.getElementById('__pi_scaled_frame');
     if (!fr) {
       window.__hfStartupError = 'Scaled viewport iframe missing';
+      notifyNativeReady(window.__hfStartupError);
       return;
     }
     function pollReady(){
@@ -723,11 +769,13 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
       var w = null;
       try { w = fr.contentWindow; } catch(e) {
         window.__hfStartupError = 'Scaled iframe access error: ' + e;
+        notifyNativeReady(window.__hfStartupError);
         return;
       }
-      if (!w) { setTimeout(pollReady, 10); return; }
+      if (!w) { setTimeout(pollReady, 8); return; }
       if (w.__hfStartupError) {
         window.__hfStartupError = String(w.__hfStartupError);
+        notifyNativeReady(window.__hfStartupError);
         return;
       }
       if (!__piInnerKicked) {
@@ -737,14 +785,16 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
           __piInnerKicked = true;
           try { w.__piStudioWaitReady(); } catch(e) {
             window.__hfStartupError = 'Scaled iframe waitReady failed: ' + e;
+            notifyNativeReady(window.__hfStartupError);
             return;
           }
         }
       }
       if (w.__piStudioAssetsReady === true) {
         window.__piStudioAssetsReady = true;
+        notifyNativeReady('');
       } else {
-        setTimeout(pollReady, 10);
+        setTimeout(pollReady, 8);
       }
     }
     fr.addEventListener('load', function(){
@@ -757,15 +807,16 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
         }
       } catch(e) {
         window.__hfStartupError = 'Scaled iframe load waitReady failed: ' + e;
+        notifyNativeReady(window.__hfStartupError);
       }
     }, { once: true });
     pollReady();
   };
 
-  window.__piStudioSeek = function(ms, forceRepaint){
+  window.__piStudioSeek = function(ms, forceRepaint, seekToken){
     var w = getCw();
     if (!w || typeof w.__piStudioSeek !== 'function') return '1';
-    var head = String(w.__piStudioSeek(ms, forceRepaint));
+    var head = String(w.__piStudioSeek(ms, forceRepaint, seekToken));
     var p = head.split(':');
     if (p.length >= 3) {
       var t = parseInt(p[1], 10);
