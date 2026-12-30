@@ -171,6 +171,48 @@ internal object StudioUnifiedVideoHtml {
     ): Boolean = videoClips.isNotEmpty() && !canUsePureTopOverlayFastPath(html, videoClips, parsedDoc)
 
     /**
+     * Pure-JVM hardware-routing guard for proven pure-top-overlay compositions (`isPureTopOverlay == true`).
+     *
+     * Keeps `<video>` on Media3's zero-copy hardware MediaCodec -> GL pipeline (with WebView rendering
+     * only the transparent HTML overlay) instead of pushing `<video>` through WebCodecs `<canvas>` when:
+     *  1. Any video clip uses a codec unsupported by WebCodecs (avoids 1-2fps `/fallback-frame` JPEG stutter), or
+     *  2. Any video clip is 4K+ (`max(w, h) >= 2560`), high-throughput (`>= 1080p@50fps`), or 10-bit HDR
+     *     (PQ/HLG/`bitDepth >= 10`) AND the device's VirtualDisplay preserves hardware alpha.
+     *
+     * Always returns `false` if `isPureTopOverlay` is false, motion blur is enabled, or any clip loops.
+     */
+    internal fun shouldPreferMedia3HardwareVideoForPureTopOverlay(
+        isPureTopOverlay: Boolean,
+        motionBlurEnabled: Boolean,
+        clips: List<StudioTimelineIr.VideoClipIr>,
+        probes: List<StudioSmartPlanner.StreamProbe?>,
+        outputFps: Int,
+        virtualDisplayStripsAlpha: Boolean = false,
+    ): Boolean {
+        if (!isPureTopOverlay || motionBlurEnabled) return false
+        if (clips.isEmpty() || clips.any { it.isImage || it.loop }) return false
+        var hasUnsupportedWebCodecs = false
+        var isHeavyOrHdr = false
+        for (i in clips.indices) {
+            val probe = probes.getOrNull(i) ?: continue
+            if (!probe.valid || !probe.hasVideo) continue
+            val mime = probe.videoMime
+            if (!mime.isNullOrBlank() && StudioBinaryDemuxer.buildWebCodecsCodecString(mime, null) == null) {
+                hasUnsupportedWebCodecs = true
+            }
+            val maxDim = maxOf(probe.width, probe.height)
+            val effFps = maxOf(outputFps.coerceIn(1, 120), probe.frameRate.toInt().coerceAtLeast(0))
+            val pixelRate = probe.width.toLong() * probe.height.toLong() * effFps.toLong()
+            val isHdr = probe.colorTransfer == 6 || probe.colorTransfer == 7 || probe.bitDepth >= 10
+            if (maxDim >= 2560 || pixelRate >= 1920L * 1080L * 50L || isHdr) {
+                isHeavyOrHdr = true
+            }
+        }
+        if (hasUnsupportedWebCodecs) return true
+        return isHeavyOrHdr && !virtualDisplayStripsAlpha
+    }
+
+    /**
      * Rewrites standalone CSS type selector `video` to `:is(video,canvas:where([data-pi-video="1"]))`
      * with ZERO specificity drift (`(0,0,1)` == `(0,0,1)`), while strictly preserving comments,
      * quoted strings, attribute selectors `[...]`, `@keyframes`, and property declaration blocks.

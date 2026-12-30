@@ -1248,6 +1248,21 @@ object PiStudioEngine {
                 probes = plan.clipProbes,
             )
         }
+        val layoutKey = StudioSpanCache.computeSceneLayoutSignature(ir, scenes)
+        val cachedHits = sceneKeys.count { StudioSpanCache.lookupSpanFile(context, it, "mp4") != null }
+        val isIterative = StudioSpanCache.hasSeenSceneLayout(context, layoutKey)
+        if (!StudioSpanCache.shouldUsePerSceneCache(
+                cachedSceneHits = cachedHits,
+                totalScenes = scenes.size,
+                totalDurationMs = ir.durationMs,
+                isIterativeEdit = isIterative,
+            )
+        ) {
+            StudioSpanCache.markSceneLayoutSeen(context, layoutKey)
+            return null
+        }
+        StudioSpanCache.markSceneLayoutSeen(context, layoutKey)
+
         val sceneFiles = ArrayList<Pair<StudioSpanCache.CacheableScene, File>>(scenes.size)
         val totalScenes = scenes.size
 

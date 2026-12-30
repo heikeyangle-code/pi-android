@@ -33,6 +33,9 @@ import kotlin.math.roundToLong
 internal object StudioSpanCache {
 
     private const val SPAN_CACHE_SALT = "pi-studio-span-v4-bframe-splice-fix"
+    private const val MIN_COLD_SPLIT_TOTAL_MS = 10_000L
+    private const val MIN_COLD_SPLIT_AVG_SCENE_MS = 3_000L
+    private val seenSceneLayouts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private const val MIN_SCENES = 2
     private const val MAX_SCENES = 8
     private const val MIN_SCENE_DURATION_MS = 2_000L
@@ -381,6 +384,59 @@ internal object StudioSpanCache {
                 md.update("HA:$cleanRef:${f.length()}:${f.lastModified()}|".toByteArray(Charsets.UTF_8))
                 count++
             }
+        }
+    }
+
+    /**
+     * Pure-JVM cost-model gate preventing cold-cache first-time exports from paying N× WebView +
+     * MediaCodec cold-start overhead.
+     *  - Whenever at least 1 scene already hits cache (`cachedSceneHits > 0`), ALWAYS splice.
+     *  - On a first-ever cold export (`cachedSceneHits == 0 && !isIterativeEdit`), run single-pass
+     *    so one-shot renders have 0% overhead compared to non-cached rendering.
+     *  - Once the same scene layout is exported a second time (`isIterativeEdit == true`) and each
+     *    scene is long enough to amortize startup (>=10s total, >=3s/scene), seed per-scene cache.
+     */
+    internal fun shouldUsePerSceneCache(
+        cachedSceneHits: Int,
+        totalScenes: Int,
+        totalDurationMs: Long,
+        isIterativeEdit: Boolean,
+    ): Boolean {
+        if (totalScenes < MIN_SCENES) return false
+        if (cachedSceneHits > 0) return true
+        if (!isIterativeEdit) return false
+        return totalDurationMs >= MIN_COLD_SPLIT_TOTAL_MS &&
+            (totalDurationMs / totalScenes.toLong()) >= MIN_COLD_SPLIT_AVG_SCENE_MS
+    }
+
+    internal fun computeSceneLayoutSignature(
+        ir: StudioTimelineIr.TimelineIr,
+        scenes: List<CacheableScene>,
+    ): String {
+        val raw = buildString {
+            append(ir.compositionId).append('|')
+            append(ir.width).append('x').append(ir.height).append('@').append(ir.fps).append('|')
+            for (s in scenes) append(s.id).append(',')
+        }
+        return "span_seen_" + sha256Hex(raw, len = 16)
+    }
+
+    internal fun hasSeenSceneLayout(context: Context, layoutKey: String): Boolean {
+        if (seenSceneLayouts.contains(layoutKey)) return true
+        val marker = File(StudioSegmentCache.cacheDir(context), "$layoutKey.flag")
+        val exists = marker.isFile
+        if (exists) seenSceneLayouts.add(layoutKey)
+        return exists
+    }
+
+    internal fun markSceneLayoutSeen(context: Context, layoutKey: String) {
+        seenSceneLayouts.add(layoutKey)
+        runCatching {
+            val dir = StudioSegmentCache.cacheDir(context)
+            if (!dir.exists()) dir.mkdirs()
+            val marker = File(dir, "$layoutKey.flag")
+            if (!marker.exists()) marker.createNewFile()
+            marker.setLastModified(System.currentTimeMillis())
         }
     }
 

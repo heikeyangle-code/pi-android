@@ -578,12 +578,21 @@ internal object StudioMedia3Pipeline {
         // Z-order, real backdrop-filter, real mix-blend-mode, WebGL shader-transitions, 100% CSS,
         // opaque VirtualDisplay immune to OEM alpha-stripping, 2x2/3x3 shared-decoder Tile Atlas)
         // while Media3 handles decoupled hardware audio mixing and hardware video encoding!
+        val preferNativeVideoOverlay = StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(
+            isPureTopOverlay = isPureTopOverlay,
+            motionBlurEnabled = motionBlurEnabled,
+            clips = ir.videoClips,
+            probes = plan.clipProbes,
+            outputFps = ir.fps,
+            virtualDisplayStripsAlpha = StudioWebViewRuntime.shouldUseSoftwareAlphaSurface(transparentBackground = true),
+        )
         val useUnifiedChromiumVideo = !container.isAudioOnly &&
             !isPassthrough &&
             ir.hasHtmlGraphics &&
             ir.assembledHtml != null &&
             !isStaticTier1Html &&
             segPlan == null &&
+            !preferNativeVideoOverlay &&
             ir.videoClips.any { !it.isImage } &&
             (!ir.usesOverrideClips || (!hasMedia3OnlyClipFeatures && globalPreEffects.isEmpty()))
 

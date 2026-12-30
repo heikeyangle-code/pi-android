@@ -592,4 +592,45 @@ class StudioUnifiedWebCodecsTest {
         assertTrue(atlasHostCheck.contains("commitBatchStampAndNotify"))
         assertTrue(atlasHostCheck.contains("cw.__piStudioNudgeCompositor"))
     }
+
+    @Test
+    fun `StudioSpanCache avoids cold-cache multi-scene split overhead while keeping iterative hits fast`() {
+        // First-ever cold export -> single-pass (0% overhead vs main)
+        assertFalse(StudioSpanCache.shouldUsePerSceneCache(cachedSceneHits = 0, totalScenes = 4, totalDurationMs = 20_000L, isIterativeEdit = false))
+        // Iterative edit on short clips (<10s or <3s/scene) -> stay single-pass
+        assertFalse(StudioSpanCache.shouldUsePerSceneCache(cachedSceneHits = 0, totalScenes = 4, totalDurationMs = 8_000L, isIterativeEdit = true))
+        assertFalse(StudioSpanCache.shouldUsePerSceneCache(cachedSceneHits = 0, totalScenes = 5, totalDurationMs = 12_000L, isIterativeEdit = true))
+        // Iterative edit on real multi-scene timeline (>=10s, >=3s/scene) -> seed per-scene cache
+        assertTrue(StudioSpanCache.shouldUsePerSceneCache(cachedSceneHits = 0, totalScenes = 4, totalDurationMs = 16_000L, isIterativeEdit = true))
+        // Any existing cache hit -> always splice immediately
+        assertTrue(StudioSpanCache.shouldUsePerSceneCache(cachedSceneHits = 1, totalScenes = 3, totalDurationMs = 6_000L, isIterativeEdit = false))
+    }
+
+    @Test
+    fun `StudioUnifiedVideoHtml routes pure-top-overlay 4K HDR and non-WebCodecs clips to zero-copy Media3 hardware video`() {
+        val clip = StudioTimelineIr.VideoClipIr(id = "v0", src = "/w/a.mp4", durationMs = 10_000L)
+        val probe1080p30 = StudioSmartPlanner.StreamProbe(
+            valid = true, hasVideo = true, videoMime = "video/avc",
+            width = 1920, height = 1080, frameRate = 30f, bitDepth = 8, colorTransfer = 3,
+        )
+        val probe4k = probe1080p30.copy(width = 3840, height = 2160)
+        val probe1080p60 = probe1080p30.copy(frameRate = 60f)
+        val probeHdr = probe1080p30.copy(colorTransfer = 7, bitDepth = 10)
+        val probeMpeg2 = probe1080p30.copy(videoMime = "video/mpeg2")
+
+        // Standard 1080p30 H.264 stays on Unified Chromium + Atlas
+        assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probe1080p30), 30, false))
+        // 4K, 1080p60, 10-bit HDR on alpha-preserving devices -> zero-copy Media3 hardware video + transparent overlay
+        assertTrue(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probe4k), 30, false))
+        assertTrue(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probe1080p60), 60, false))
+        assertTrue(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probeHdr), 30, false))
+        // OEM that strips VirtualDisplay alpha -> keep 4K/HDR on opaque Unified Chromium (never force CPU alpha)
+        assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probe4k), 30, true))
+        // Codec unsupported by WebCodecs (MPEG-2) -> ALWAYS prefer Media3 hardware decode over 1-2fps JPEG fallback
+        assertTrue(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip), listOf(probeMpeg2), 30, true))
+        // Styled / non-pure-top-overlay, motion blur, or looping clip -> MUST stay on Unified Chromium for 100% fidelity
+        assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(false, false, listOf(clip), listOf(probe4k), 30, false))
+        assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, true, listOf(clip), listOf(probe4k), 30, false))
+        assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip.copy(loop = true)), listOf(probe4k), 30, false))
+    }
 }
