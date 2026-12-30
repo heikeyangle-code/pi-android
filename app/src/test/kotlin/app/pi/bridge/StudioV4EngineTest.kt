@@ -39,6 +39,7 @@ import app.pi.bridge.studio.StudioStaticOverlayEffects
 import app.pi.bridge.studio.StudioAudioTrackSequencer
 import app.pi.bridge.studio.StudioHyperFramesCompiler
 import app.pi.bridge.studio.StudioTimelineParsingHelpers
+import app.pi.bridge.studio.StudioWebAudioFxBaker
 
 /**
  * Pure-JVM unit tests for Pi Media Architecture (Streamlined 3-Tier Media3 + HyperFrames):

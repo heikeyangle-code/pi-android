@@ -16,6 +16,10 @@ internal object StudioClockCoreJs {
   var __piZeroAnimsMutRev = -1;
   var __piZeroAnimsStructRev = -1;
   var __piLastAnims = null;
+  var __piSmilSvgsCache = null;
+  var __piSmilSvgsMutRev = -1;
+  var __piTimelineCompCache = {};
+  var __piTimelineCompMutRev = -1;
   var __piAnimStyleRe = /animation|transition/i;
   var __piDomObserver = null;
   try {

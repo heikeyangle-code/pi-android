@@ -1,11 +1,11 @@
 ---
 name: hyperframes-registry
-description: 456 ready-made HyperFrames blocks, components, and examples bundled 100% offline as editable HTML/CSS/JS source — transitions, overlays, titles, kinetic type, captions, charts, 3D, camera moves, UI motion. Search with `pimedia catalog` and install offline with `pimedia add`.
+description: 461 ready-made HyperFrames blocks, components, and examples bundled 100% offline as editable HTML/CSS/JS source — transitions, overlays, titles, kinetic type, captions, charts, 3D, camera moves, UI motion. Search with `pimedia catalog` and install offline with `pimedia add`.
 ---
 
-# HyperFrames Registry (456 Bundled Offline Items)
+# HyperFrames Registry (461 Bundled Offline Items)
 
-All **456 official HyperFrames items** (238 components, 210 blocks, 8 complete examples) plus the full searchable catalog index (`title`, `description`, `tags`) are **bundled locally inside Pi Android** (`registry-bundle.json.br` + `catalog-index.json`). Searching and installing work **100% offline in ~25 ms** with zero network requests and zero telemetry.
+All **461 official HyperFrames items** (239 components, 213 blocks, 9 complete examples) plus the full searchable catalog index (`title`, `description`, `tags`) are **bundled locally inside Pi Android** (`registry-bundle.json.br` + `catalog-index.json`). Searching and installing work **100% offline in ~25 ms** with zero network requests and zero telemetry.
 
 ## Find & Install Offline
 

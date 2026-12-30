@@ -8,11 +8,11 @@ On Pi Android, all `<audio>` and `<video>` audio streams are decoded, mixed, aut
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `data-volume`                   | Track gain, 1 = 0 dB (valid range `0..3.98`, where `3.98 = +12 dB`)                                         |
 | `data-fade-in`, `data-fade-out` | Edge fades (e.g. `400ms`, `0.5s`)                                                                           |
-| `data-playback-rate`            | Constant speed on `<video>`, 0.25–8, pitch preserved (keep speech within 0.85–1.15)                         |
+| `data-playback-rate`            | Constant speed on `<video>` and `<audio>`, 0.25–8, pitch preserved (keep speech within 0.85–1.15)           |
 
 A crossfade is two clips on different tracks that overlap, each with a fade.
 
-## `data-automation`: native Media3 envelopes
+## `data-automation`: native Media3 envelopes & Web Audio FX
 
 ```html
 <audio
@@ -22,13 +22,13 @@ A crossfade is two clips on different tracks that overlap, each with a fade.
 ></audio>
 ```
 
-- Supported targets on Android Media3:
+- Supported targets on Pi Android:
   - `volume`: runs directly on official Media3 `GainProcessor` (`GainProvider`), valid range `0..1.0` (multiplies `data-volume`; keep any boost `> 1.0` in `data-volume` up to `3.98`). Works on `<audio>`, `<video>`, and Timeline JSON `automation` / `volumeAutomation`.
-  - `rate`: ratio-eased speed ramp on `<video>` (`0.25..8`, overrides `data-playback-rate`), compiled directly into official Media3 `SpeedProvider`.
+  - `rate`: ratio-eased speed ramp on `<video>` and `<audio>` (`0.25..8`, overrides `data-playback-rate`), compiled directly into official Media3 `SpeedProvider`.
+  - `fx.*` + `data-fx-chain` + `<hf-audio-group>`: official HyperFrames Web Audio DSP chains (EQ, compressor, reverb, delay, filters, gain, group buses, and root master bus `data-fx-chain`) are natively pre-baked offline via Chromium `OfflineAudioContext` + bundled `hf-audio-fx.js`, then fed into Media3's hardware mixer with zero overhead when unused. You can also combine them with native Media3 `audioEffects` (`gain_curve`, `pitch`, `skip_silence`, `channel_mix`, `channel_map`) in Timeline JSON.
 - `t` is seconds from the start of the clip (or `timeMs` in milliseconds).
 - A lane holds its first value back to the clip's start and its last value to its end, so a bed that starts before the voice needs an explicit full-level point at `t: 0`.
 - `curve` (`-1..1`) bends the segment leaving a point. 512 points per lane at most.
-- Desktop Web Audio `data-fx-chain` and `fx.*` targets (EQ/compressor/reverb/delay) are **not** executed by Android Media3 (lint emits `unsupported-web-audio-fx`). Use native Media3 `audioEffects` (`gain_curve`, `pitch`, `skip_silence`, `channel_mix`, `channel_map`) in Timeline JSON instead.
 
 ## Music under a voice (Auto-Ducking)
 

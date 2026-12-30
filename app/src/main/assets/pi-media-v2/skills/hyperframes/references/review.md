@@ -8,7 +8,7 @@ You wrote the timeline, so you know what happens; the viewer sees it once, at fu
 ## 1. Measure, then look
 
 1. `pimedia studio check --json`. Besides errors it warns on craft it can measure: a line on screen too briefly to read (`line_unread`), more than 3 s with nothing changing (`dead_stretch`), text under 2.6% of the frame's short side (`text_below_floor`), an empty first frame (`first_frame_empty`, the thumbnail on social players), a film over 15 s with no sound (`film_silent`), 0.5 s or more with nothing visible between two hard cuts (`blank_span`). A warning is a question, not a rule: fix it, or keep it on purpose and say why in the note (a deliberate hold carries `data-hold`).
-2. `pimedia snapshot --review` writes three sheets: each scene just after it starts and at its middle, plus each `data-beat`, a strip across every cut (−0.2 s to +0.2 s), and the beat frames at phone width (360 px). Open all three.
+2. `pimedia still --review` writes three sheets: each scene just after it starts and at its middle, plus each `data-beat`, a strip across every cut (−0.2 s to +0.2 s), and the beat frames at phone width (360 px). Open all three.
 3. Motion between the beats: `snapshot --range START,END --frames 8` around the hero move and the payoff; `keyframes --shot` for a path that must arc or land.
 
 Trust the numbers over your eye where they disagree: a clipped label or a 0.6 s line looks fine on a contact sheet.
@@ -58,7 +58,3 @@ If you stop at the Studio preview, skip this step. Once you render, run `pimedia
 
 Update `REVIEW.md` with whether the file has sound, when it hits and how loud it is. Say that you measured the audio without hearing it.
 
-## Desktop handoff
-
-- After the delivery render, pass on its Framey line in your own words: offer to run the `hyperframes open` it names or give its download link; else say nothing (autonomous: the delivery note).
-- When the person asks to continue, copy, fork or move this conversation to the desktop app, run `pimedia open [dir]` yourself, in this session. If it says its chat picks up this conversation, tell them it's there and stays open here too; else pass on what it printed.

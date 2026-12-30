@@ -22,9 +22,10 @@ import kotlin.math.roundToLong
  * Clear separation of responsibilities:
  * - **Media3 hardware pipeline**: lossless passthrough cutting/concat, `<video>` hardware decode
  *   (trim/speed/scale), multi-track `<audio>` mixing (gain/fade/loop/duck), zero-copy WebView OES
- *   overlay, and `MediaCodec` H.264/HEVC encoding.
- * - **HyperFrames (HTML/CSS/SVG/GSAP/Lottie/WebGL + 456 offline components)**: all visual
- *   typography, captions, color looks (CSS filters/blend modes), transitions, cards, and motion.
+ *   input, and `MediaCodec` H.264/HEVC encoding.
+ * - **HyperFrames v0.10.82 (HTML/CSS/SVG/GSAP/Lottie/WebGL + 461 offline components)**: unified
+ *   Chromium + WebCodecs compositing with full sub-compositions, variables, WebGL VFX/color grading,
+ *   Web Audio FX baking, sub-frame motion blur, typography, captions, transitions, and motion.
  */
 object StudioTimelineIr {
 

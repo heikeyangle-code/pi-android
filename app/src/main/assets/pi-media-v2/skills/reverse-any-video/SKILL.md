@@ -17,7 +17,7 @@ Rebuild a reference video into an editable HyperFrames HTML project (or Media3 T
 
 ## Step 2 — Rebuild Every Layer Cleanly
 
-- **Typography, captions, cards, UI, charts, transitions, motion graphics**: Rebuild as clean deterministic HTML/CSS/SVG/GSAP (search the 456 bundled offline items first via `pimedia catalog --query "..."`).
+- **Typography, captions, cards, UI, charts, transitions, motion graphics**: Rebuild as clean deterministic HTML/CSS/SVG/GSAP (search the 461 bundled offline items first via `pimedia catalog --query "..."`).
 - **Original sound**: Reference the original video/audio directly via `<audio src="<video>" data-start="0s">` (muting rebuilt video clips with `data-has-audio="false"`) so audio stays sample-accurate without double re-encoding.
 - **Visual matching rules**: Read `references/match.md` for sizing text from ink bounds, crisp caption switch timing, glass/gradient/outline recipes, and motion blur.
 - **People / animated footage**: See `references/people.md` and `references/animated.md` for shot-layering and animation recreation craft.

@@ -436,7 +436,7 @@ internal object StudioHyperFramesCompiler {
             audioTracks.addAll(StudioTimelineIr.parseAudioTracksJson(arr, issues))
         }
         StudioTimelineParsingHelpers.warnDeprecatedVisualFields(overrides, issues)
-        if (compRoot?.hasAttr("data-grade") == true) {
+        if (compRoot.hasAttr("data-grade")) {
             issues.add(
                 StudioTimelineIr.LintIssue(
                     severity = "warning",
@@ -463,10 +463,10 @@ internal object StudioHyperFramesCompiler {
         }
 
         // Determine if there are real HTML graphics beyond bare <video>/<audio> tags and empty wrapper divs
-        val clone = doc.body()?.clone()
-        clone?.select("video,audio,source,script,style,hf-audio-group")?.remove()
+        val clone = doc.body().clone()
+        clone.select("video,audio,source,script,style,hf-audio-group").remove()
         val hasStylesheet = doc.select("style:not([data-pi-vars=1]),link[rel=stylesheet]").isNotEmpty()
-        val hasVisualNonEmptyElements = clone != null && (
+        val hasVisualNonEmptyElements = (
             clone.text().isNotBlank() ||
                 clone.select("svg,canvas,img,hr,input,button,table").isNotEmpty() ||
                 clone.select("*").any { el ->
@@ -489,8 +489,8 @@ internal object StudioHyperFramesCompiler {
             (videoClips.any { it.videoEffects.isNotEmpty() || it.isImage } || overrides?.optJSONArray("effects")?.length()?.let { it > 0 } == true)
         if (needsHybridTransparentOverlay) {
             val combinedStyles = doc.select("style:not([data-pi-vars=1])").joinToString("\n") { it.data() }
-            val rootStyle = compRoot?.attr("style").orEmpty()
-            val bodyStyle = doc.body()?.attr("style").orEmpty()
+            val rootStyle = compRoot.attr("style")
+            val bodyStyle = doc.body().attr("style")
             val explicitOpaqueBg = (
                 Regex("""background(?:-color)?\s*:\s*(?!transparent\b|none\b|rgba\([^)]*,\s*0(?:\.0+)?\s*\))[^;}\n]+""", RegexOption.IGNORE_CASE)
                     .containsMatchIn(rootStyle) ||
@@ -578,7 +578,7 @@ internal object StudioHyperFramesCompiler {
             bitrate = StudioTimelineParsingHelpers.optPositiveInt(outObj, "bitrate") ?: StudioTimelineParsingHelpers.optPositiveInt(overrides, "bitrate") ?: 0,
             audioBitrate = StudioTimelineParsingHelpers.optPositiveInt(outObj, "audioBitrate") ?: StudioTimelineParsingHelpers.optPositiveInt(overrides, "audioBitrate") ?: 0,
             targetSizeMb = StudioTimelineParsingHelpers.optPositiveDouble(outObj, "targetSizeMb") ?: StudioTimelineParsingHelpers.optPositiveDouble(overrides, "targetSizeMb"),
-            backgroundColorArgb = StudioTimelineParsingHelpers.parseColorArgb(compRoot?.attr("data-bg"), 0xFF000000.toInt()),
+            backgroundColorArgb = StudioTimelineParsingHelpers.parseColorArgb(compRoot.attr("data-bg"), 0xFF000000.toInt()),
             hdrMode = hdrMode,
             iFrameIntervalSec = iFrameIntervalSec,
             maxBFrames = maxBFrames?.coerceIn(0, 8),
@@ -592,8 +592,8 @@ internal object StudioHyperFramesCompiler {
             assembledHtml = assembled,
             hasHtmlGraphics = hasHtmlGraphics,
             htmlIsStaticPromotable = staticPromotable,
-            staticHtmlFadeInMs = StudioTimelineParsingHelpers.parseDurationMs(compRoot?.attr("data-fade-in")) ?: 0L,
-            staticHtmlFadeOutMs = StudioTimelineParsingHelpers.parseDurationMs(compRoot?.attr("data-fade-out")) ?: 0L,
+            staticHtmlFadeInMs = StudioTimelineParsingHelpers.parseDurationMs(compRoot.attr("data-fade-in")) ?: 0L,
+            staticHtmlFadeOutMs = StudioTimelineParsingHelpers.parseDurationMs(compRoot.attr("data-fade-out")) ?: 0L,
             sceneSlots = sceneSlots,
             variables = vars,
             issues = issues,

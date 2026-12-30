@@ -60,5 +60,7 @@ Run directly from bash for scripting, project scaffolding, offline HyperFrames r
 ## Related Skills
 - `/hyperframes` — Authoring deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/WebGL videos, craft & review guides, frame presets, themes, runtimes.
 - `/hyperframes-registry` — Searching & wiring the 461 bundled offline HyperFrames blocks, components, and examples.
-- `/media-audio-sfx` — Bundled offline SFX, BGM/mixing/ducking, loudness/BPM analysis, and CSS/SVG visual look recipes.
+- `/media-audio-sfx` — Bundled offline SFX, BGM/mixing/ducking, Web Audio FX, loudness/BPM analysis, and CSS/SVG visual look recipes.
 - `/reverse-any-video` — Frame-by-frame analysis and recreation of reference videos using `media_library` + `studio`.
+- `/slideshow` — Authoring interactive presentation decks, fragment reveals, hotspots, and PDF/still exports.
+- `/remotion-to-hyperframes` — Porting Remotion, Motion Canvas, Lottie, Three.js, p5.js, and Canvas/HTML projects into deterministic HyperFrames.

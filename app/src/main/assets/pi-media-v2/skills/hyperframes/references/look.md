@@ -12,7 +12,7 @@ Read the first of `frame.md`, `design.md`, `DESIGN.md` at the project root that 
 
 ## From a brand
 
-- A website: `pimedia capture <url> --json` writes screenshots, the copy (`extracted/visible-text.txt`), images, logos, `extracted/tokens.json` (colours, fonts) and `extracted/design-styles.json` under its output folder. Look at the screenshots before choosing anything. A capture that exits non-zero, prints `ok: false` or writes `BLOCKED.md` failed: take no brand data from its partial files.
+- A website: local screenshots/assets (via workspace or `media_library`) writes screenshots, the copy (`extracted/visible-text.txt`), images, logos, `extracted/tokens.json` (colours, fonts) and `extracted/design-styles.json` under its output folder. Look at the screenshots before choosing anything. A capture that exits non-zero, prints `ok: false` or writes `BLOCKED.md` failed: take no brand data from its partial files.
 - Figma: `pimedia figma tokens <fileKey>` (`/figma`).
 - Images the person attached: take palette and type from what you see.
 

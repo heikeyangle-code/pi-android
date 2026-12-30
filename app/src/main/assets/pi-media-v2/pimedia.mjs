@@ -1,8 +1,8 @@
 /**
  * pimedia — Zero-dependency dual-system (PRoot Ubuntu + native Termux) CLI
  * for Pi Android native MediaStore, 3-Tier Media3 Hardware + HyperFrames Studio,
- * 100% offline 456-item HyperFrames registry (catalog-index.json + registry-bundle.json.br),
- * 3 official CSS themes, and 19 bundled offline SFX MP3s.
+ * 100% offline 461-item HyperFrames registry (catalog-index.json + registry-bundle.json.br),
+ * 3 official CSS themes, 19 bundled offline SFX MP3s, and bundled @hyperframes/lint.
  */
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
@@ -780,7 +780,8 @@ export async function main(rawArgs = process.argv.slice(2)) {
 				"  pimedia add <name> [destDir] [--vars '{...}'] [--remote] [--json]   (461 items 100% offline!)",
 				"  pimedia themes | pimedia theme <bold|editorial|neutral> [destDir]",
 				"  pimedia shaders [list | path]                                        (13 bundled WebGL GLSL transitions)",
-				"  pimedia sfx [list | path <name> | <query>]                           (21 bundled offline MP3s)",
+				"  pimedia sfx [list | path <name> | <query>]                           (19 bundled offline MP3s)",
+				"  pimedia lint <projectOrHtml>                                         (official @hyperframes/lint 100% offline)",
 				"  pimedia check|still|preview|render|pdf|cache-clear <projectOrHtmlOrJson> [flags...]",
 				"  pimedia media <browse|list|stats|albums|thumbnail|probe|analyze|frames|strip|contact-sheet|scene-cuts|scan|analyze-audio|exif|import|save> [args...]",
 				"  pimedia timeline|info <projectOrHtml>",

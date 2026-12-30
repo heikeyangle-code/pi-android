@@ -101,22 +101,35 @@ internal object StudioClockSeekJs {
       }
       syncDocAnimations();
       // Deterministic SVG SMIL seeking (`<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`)
+      // Mutation-cached: zero `querySelectorAll('svg')` overhead per frame when no SMIL SVGs exist.
       try {
-        var smilSvgs = document.querySelectorAll('svg');
-        var smilRoot = __piCompRootCache || document.querySelector('[data-composition-id]');
-        for (var si = 0; si < smilSvgs.length; si++) {
-          var svg = smilSvgs[si];
-          if (!svg || typeof svg.setCurrentTime !== 'function') continue;
-          if (!svg.querySelector('animate,animateTransform,animateMotion,set')) continue;
-          var smilLocalSec = sec;
-          if (svg.closest) {
-            var smilClip = svg.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-composition-id][data-start]');
-            if (smilClip && smilClip !== smilRoot) {
-              smilLocalSec = Math.max(0, sec - __piResolveElementStartSec(smilClip) + __piResolvePlaybackStartSec(smilClip));
+        if (__piSmilSvgsCache === null || !__piDomObserver || __piSmilSvgsMutRev !== __piAnyMutRev) {
+          var foundSmil = [];
+          var allSvgs = document.querySelectorAll('svg');
+          for (var si0 = 0; si0 < allSvgs.length; si0++) {
+            var s0 = allSvgs[si0];
+            if (s0 && typeof s0.setCurrentTime === 'function' && s0.querySelector('animate,animateTransform,animateMotion,set')) {
+              foundSmil.push(s0);
             }
           }
-          try { if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations(); } catch(_){}
-          try { svg.setCurrentTime(smilLocalSec); } catch(_){}
+          __piSmilSvgsCache = foundSmil;
+          __piSmilSvgsMutRev = __piAnyMutRev;
+        }
+        if (__piSmilSvgsCache.length > 0) {
+          var smilRoot = __piCompRootCache || document.querySelector('[data-composition-id]');
+          for (var si = 0; si < __piSmilSvgsCache.length; si++) {
+            var svg = __piSmilSvgsCache[si];
+            if (!svg) continue;
+            var smilLocalSec = sec;
+            if (svg.closest) {
+              var smilClip = svg.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-composition-id][data-start]');
+              if (smilClip && smilClip !== smilRoot) {
+                smilLocalSec = Math.max(0, sec - __piResolveElementStartSec(smilClip) + __piResolvePlaybackStartSec(smilClip));
+              }
+            }
+            try { if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations(); } catch(_){}
+            try { svg.setCurrentTime(smilLocalSec); } catch(_){}
+          }
         }
       } catch(e){}
       // Upstream 1:1 Lottie / dotLottie seeking (mirrors runtime/adapters/lottie.ts)
@@ -205,6 +218,10 @@ internal object StudioClockSeekJs {
       // Seek registered `window.__timelines[k]` with per-scene local time (offset by sub-comp start + playback-start)
       try {
         if (window.__timelines && typeof window.__timelines === 'object') {
+          if (!__piDomObserver || __piTimelineCompMutRev !== __piAnyMutRev) {
+            __piTimelineCompCache = {};
+            __piTimelineCompMutRev = __piAnyMutRev;
+          }
           var tlRoot = __piCompRootCache || document.querySelector('[data-composition-id]');
           var rootPb = tlRoot ? __piResolvePlaybackStartSec(tlRoot) : 0;
           var keys = Object.keys(window.__timelines);
@@ -214,8 +231,14 @@ internal object StudioClockSeekJs {
             if (!tl || typeof tl.pause !== 'function' || typeof tl.time !== 'function') continue;
             var tlLocalSec = Math.max(0, sec + rootPb);
             try {
-              var safeKey = String(key).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-              var compEl = document.querySelector('[data-composition-id="' + safeKey + '"]') || document.getElementById(key);
+              var compEl;
+              if (Object.prototype.hasOwnProperty.call(__piTimelineCompCache, key)) {
+                compEl = __piTimelineCompCache[key];
+              } else {
+                var safeKey = String(key).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                compEl = document.querySelector('[data-composition-id="' + safeKey + '"]') || document.getElementById(key) || null;
+                __piTimelineCompCache[key] = compEl;
+              }
               if (compEl && compEl !== tlRoot) {
                 var compStart = compEl.hasAttribute('data-composition-id')
                   ? __piResolveCompositionAbsStartSec(compEl)

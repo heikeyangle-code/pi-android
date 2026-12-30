@@ -117,18 +117,23 @@ export function localizeUpstreamMarkdown(text) {
 	return text
 		.replace(/\*\*Running the CLI:\*\*[^\n]*plugin-cli\.mjs[^\n]*\n+/g, "")
 		.replace(/\*\*Usage note:\*\*[^\n]*events --skill=[^\n]*\n+/g, "")
-		.replace(/\bnpx hyperframes audio\b/g, "pimedia media analyze-audio")
-		.replace(/\bnpx hyperframes check\b/g, "pimedia studio check")
-		.replace(/\bnpx hyperframes lint\b/g, "pimedia lint")
-		.replace(/\bnpx hyperframes render\b/g, "pimedia studio render")
-		.replace(/\bnpx hyperframes snapshot\b/g, "pimedia snapshot")
-		.replace(/\bnpx hyperframes inspect\b/g, "pimedia studio check")
-		.replace(/\bnpx hyperframes catalog\b/g, "pimedia catalog")
-		.replace(/\bnpx hyperframes add\b/g, "pimedia add")
-		.replace(/\bnpx hyperframes docs\b/g, "pimedia docs")
-		.replace(/\bnpx hyperframes timeline\b/g, "pimedia timeline")
-		.replace(/\bnpx hyperframes init\b/g, "pimedia init")
-		.replace(/\bnpx hyperframes info\b/g, "pimedia info")
+		.replace(/\n## Desktop handoff[\s\S]*$/g, "\n")
+		.replace(/\b(?:npx\s+)?hyperframes audio\b/g, "pimedia media analyze-audio")
+		.replace(/\b(?:npx\s+)?hyperframes check\b/g, "pimedia studio check")
+		.replace(/\b(?:npx\s+)?hyperframes lint\b/g, "pimedia lint")
+		.replace(/\b(?:npx\s+)?hyperframes render\b/g, "pimedia studio render")
+		.replace(/\b(?:npx\s+)?hyperframes preview\b/g, "pimedia preview")
+		.replace(/\b(?:npx\s+)?hyperframes snapshot\b/g, "pimedia still")
+		.replace(/\b(?:npx\s+)?hyperframes inspect\b/g, "pimedia studio check")
+		.replace(/\b(?:npx\s+)?hyperframes catalog\b/g, "pimedia catalog")
+		.replace(/\b(?:npx\s+)?hyperframes add\b/g, "pimedia add")
+		.replace(/\b(?:npx\s+)?hyperframes docs\b/g, "pimedia docs")
+		.replace(/\b(?:npx\s+)?hyperframes timeline\b/g, "pimedia timeline")
+		.replace(/\b(?:npx\s+)?hyperframes init\b/g, "pimedia init")
+		.replace(/\b(?:npx\s+)?hyperframes info\b/g, "pimedia info")
+		.replace(/`(?:npx\s+)?hyperframes present(?:\s+[^`]*)?`/g, "`pimedia pdf` / `pimedia still` (or standalone HTML deck)")
+		.replace(/`(?:npx\s+)?hyperframes capture(?:\s+[^`]*)?`/g, "local screenshots/assets (via workspace or `media_library`)")
+		.replace(/`(?:npx\s+)?hyperframes diff(?:\s+[^`]*)?`/g, "side-by-side `pimedia still --at ...` + `media_library` `frames` visual inspection")
 		.replace(/\bnpx hyperframes /g, "pimedia ")
 		.replace(/`\/media-use`/g, "`media-audio-sfx`")
 		.replace(/\(\/media-use\)/g, "(`media-audio-sfx`)");
@@ -534,6 +539,20 @@ async function syncPortableSkill(opts, ref, skillName) {
 			`skills/${skillName}/references`,
 			join(targetDir, "references"),
 		);
+		const srcScriptsDir = join(opts.local, "skills", skillName, "scripts");
+		if (existsSync(srcScriptsDir)) {
+			const entries = await readdir(srcScriptsDir, { withFileTypes: true });
+			const pyFiles = entries.filter((e) => e.isFile() && e.name.endsWith(".py"));
+			if (pyFiles.length > 0) {
+				const outScriptsDir = join(targetDir, "scripts");
+				await mkdir(outScriptsDir, { recursive: true });
+				for (const f of pyFiles) {
+					const raw = await readFile(join(srcScriptsDir, f.name), "utf8");
+					await writeFile(join(outScriptsDir, f.name), raw, "utf8");
+					count++;
+				}
+			}
+		}
 	}
 	return count;
 }

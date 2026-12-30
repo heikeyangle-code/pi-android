@@ -2,11 +2,11 @@
   "repo": "heygen-com/hyperframes",
   "releaseTag": "v0.10.82",
   "commit": "43b724697ae11ba6959942b23bfd9c26a68c6a22",
-  "syncedAt": "2026-12-30T16:00:09.416Z",
+  "syncedAt": "2026-12-30T16:29:38.056Z",
   "registry": {
     "total": 461,
-    "fetched": 461,
-    "bundleBytes": 1478561
+    "fetched": 0,
+    "bundleBytes": 1477453
   },
   "themes": [
     "bold.css",
@@ -20,7 +20,7 @@
     "hyperframesRegistry": 9,
     "hyperframesRegistryExamples": 2,
     "slideshow": 2,
-    "remotionToHyperframes": 12
+    "remotionToHyperframes": 13
   },
   "runtime": {
     "shaderTransitions": {
