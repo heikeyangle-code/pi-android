@@ -393,6 +393,23 @@ internal object WebViewLocalMediaResponder {
         }
     }
 
+    /**
+     * Serves an already-resolved local file (e.g. a Studio preview short-GOP proxy MP4) with
+     * full RFC 9110 HTTP `206 Partial Content` byte-range support and CORS headers.
+     */
+    internal fun serveFileWithRange(
+        file: File,
+        request: WebResourceRequest,
+    ): WebResourceResponse {
+        if (!file.isFile) return emptyStatusResponse(404, "Not Found")
+        val headers = request.requestHeaders
+        val rangeHeader = headers?.entries
+            ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+            ?.value
+        val isHead = request.method.equals("HEAD", ignoreCase = true)
+        return buildFileResponse(file, rangeHeader, isHead)
+    }
+
     private fun buildFileResponse(
         file: File,
         rangeHeader: String?,
