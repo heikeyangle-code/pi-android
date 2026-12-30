@@ -32,7 +32,7 @@ import kotlin.math.roundToLong
  */
 internal object StudioSpanCache {
 
-    private const val SPAN_CACHE_SALT = "pi-studio-span-v3-hf-v01082-full-parity"
+    private const val SPAN_CACHE_SALT = "pi-studio-span-v4-bframe-splice-fix"
     private const val MIN_SCENES = 2
     private const val MAX_SCENES = 8
     private const val MIN_SCENE_DURATION_MS = 2_000L
@@ -80,6 +80,57 @@ internal object StudioSpanCache {
         val reason: String = "ok",
     )
 
+    internal class SceneSplicePtsResult(
+        val ptsUs: LongArray,
+        val maxPtsUs: Long,
+        val hasOutOfOrderPts: Boolean,
+    )
+
+    /**
+     * Pure-JVM B-frame-safe PTS remapper for lossless scene splicing.
+     * Preserves exact decoding-order non-monotonic PTS (`ctts` composition offsets) when B-frames
+     * are present, shifts by true `minScenePtsUs` (not sample 0), and tracks true `maxPtsUs`
+     * across all frames so the next scene starts strictly after the highest displayed PTS.
+     */
+    internal fun computeSceneSplicedPtsUs(
+        rawSamplePtsUs: LongArray,
+        baseOffsetUs: Long,
+        prevMaxVideoPtsUs: Long,
+    ): SceneSplicePtsResult {
+        if (rawSamplePtsUs.isEmpty()) {
+            return SceneSplicePtsResult(LongArray(0), prevMaxVideoPtsUs, false)
+        }
+        var minScenePtsUs = Long.MAX_VALUE
+        var hasOutOfOrder = false
+        var prevRaw = Long.MIN_VALUE
+        for (t in rawSamplePtsUs) {
+            if (t < minScenePtsUs) minScenePtsUs = t
+            if (prevRaw != Long.MIN_VALUE && t < prevRaw) {
+                hasOutOfOrder = true
+            }
+            prevRaw = t
+        }
+        val effectiveBaseUs = max(
+            baseOffsetUs,
+            if (prevMaxVideoPtsUs >= 0L) prevMaxVideoPtsUs + 1L else 0L,
+        )
+        val out = LongArray(rawSamplePtsUs.size)
+        var maxOutPtsUs = prevMaxVideoPtsUs
+        var lastMonotonicPtsUs = prevMaxVideoPtsUs
+        for (i in rawSamplePtsUs.indices) {
+            var outPtsUs = effectiveBaseUs + (rawSamplePtsUs[i] - minScenePtsUs)
+            if (!hasOutOfOrder && outPtsUs <= lastMonotonicPtsUs) {
+                // Only deduplicate identical/regressed timestamps on B-frame-free (I/P-only) streams.
+                // On B-frame streams, non-monotonic sampleTime is intentional DTS vs PTS reordering!
+                outPtsUs = lastMonotonicPtsUs + 1L
+            }
+            out[i] = outPtsUs
+            lastMonotonicPtsUs = outPtsUs
+            if (outPtsUs > maxOutPtsUs) maxOutPtsUs = outPtsUs
+        }
+        return SceneSplicePtsResult(out, maxOutPtsUs, hasOutOfOrder)
+    }
+
     private fun parseFlexibleTimeMs(raw: String): Long? {
         val s = raw.trim().lowercase(Locale.US)
         if (s.isEmpty()) return null
@@ -110,6 +161,13 @@ internal object StudioSpanCache {
         if (ir.container != "mp4") return null
         if (ir.videoClips.any { it.flattenSlowMotion }) return null
         if (ir.videoEffects.any { it.type == "fps" }) return null
+        val lowerHtml = html.lowercase(Locale.US)
+        if (lowerHtml.contains("data-transition") ||
+            lowerHtml.contains("data-hf-transition") ||
+            lowerHtml.contains("shader-transitions")
+        ) {
+            return null
+        }
 
         val doc = runCatching { Jsoup.parse(html) }.getOrNull() ?: return null
         doc.outputSettings().prettyPrint(false)
@@ -512,10 +570,46 @@ internal object StudioSpanCache {
             m.start()
             muxerStarted = true
 
-            // 1. Stream-copy video bitstreams sequentially with exact scene-aligned monotonic PTS
-            var lastVideoPtsUs = -1L
+            // 1. Stream-copy video bitstreams sequentially while preserving exact B-frame PTS/ctts ordering
+            var maxVideoPtsUs = -1L
             for ((sceneIdx, pair) in sceneFiles.withIndex()) {
                 val (scene, file) = pair
+                // Fast metadata-only pre-scan (0 payload bytes copied) to discover true minScenePtsUs
+                // and B-frame reordering before writing samples.
+                val rawPtsList = ArrayList<Long>(256)
+                val scanExt = MediaExtractor()
+                try {
+                    scanExt.setDataSource(file.absolutePath)
+                    var scanTrack = -1
+                    for (i in 0 until scanExt.trackCount) {
+                        if (scanExt.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
+                            scanTrack = i
+                            break
+                        }
+                    }
+                    if (scanTrack < 0) return false
+                    scanExt.selectTrack(scanTrack)
+                    while (true) {
+                        val t = scanExt.sampleTime
+                        if (t < 0L) break
+                        rawPtsList.add(t)
+                        if (!scanExt.advance()) break
+                    }
+                } finally {
+                    runCatching { scanExt.release() }
+                }
+                if (rawPtsList.isEmpty()) return false
+                val baseOffsetUs = if (sceneIdx == 0) {
+                    0L
+                } else {
+                    max(scene.startMs * 1000L, maxVideoPtsUs + frameDurUs)
+                }
+                val splicedPts = computeSceneSplicedPtsUs(
+                    rawSamplePtsUs = rawPtsList.toLongArray(),
+                    baseOffsetUs = baseOffsetUs,
+                    prevMaxVideoPtsUs = maxVideoPtsUs,
+                )
+
                 val ext = MediaExtractor()
                 try {
                     ext.setDataSource(file.absolutePath)
@@ -528,23 +622,18 @@ internal object StudioSpanCache {
                     }
                     if (vTrack < 0) return false
                     ext.selectTrack(vTrack)
-                    val baseOffsetUs = if (sceneIdx == 0) {
-                        0L
-                    } else {
-                        max(scene.startMs * 1000L, lastVideoPtsUs + frameDurUs)
-                    }
-                    var firstScenePtsUs = -1L
+                    var sampleIdx = 0
                     while (true) {
                         val samplePtsUs = ext.sampleTime
                         if (samplePtsUs < 0L) break
-                        if (firstScenePtsUs < 0L) firstScenePtsUs = samplePtsUs
                         val read = readSampleIntoBuf(ext)
                         if (read < 0) break
-                        val relUs = (samplePtsUs - firstScenePtsUs).coerceAtLeast(0L)
-                        var outPtsUs = baseOffsetUs + relUs
-                        if (outPtsUs <= lastVideoPtsUs) {
-                            outPtsUs = lastVideoPtsUs + 1L
+                        val outPtsUs = if (sampleIdx < splicedPts.ptsUs.size) {
+                            splicedPts.ptsUs[sampleIdx]
+                        } else {
+                            maxVideoPtsUs + frameDurUs
                         }
+                        sampleIdx++
                         val rawFlags = ext.sampleFlags
                         var codecFlags = 0
                         if ((rawFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
@@ -557,7 +646,7 @@ internal object StudioSpanCache {
                         buf.position(0)
                         buf.limit(read)
                         m.writeSampleData(muxVideoTrack, buf, info)
-                        lastVideoPtsUs = outPtsUs
+                        if (outPtsUs > maxVideoPtsUs) maxVideoPtsUs = outPtsUs
                         if (!ext.advance()) break
                     }
                 } finally {

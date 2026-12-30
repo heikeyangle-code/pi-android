@@ -148,19 +148,46 @@ internal object StudioSpanCompiler {
         return (alignedUs / 1000L).coerceIn(0L, durationMs)
     }
 
-    private fun elementExplicitWindow(el: Element, durationMs: Long): LongRange? {
-        if (el.hasAttr("data-composition-id")) return null
+    private data class ExplicitWindowParse(
+        val present: Boolean,
+        val valid: Boolean,
+        val range: LongRange? = null,
+    )
+
+    private fun elementExplicitWindow(
+        el: Element,
+        durationMs: Long,
+        inheritedOffsetMs: Long = 0L,
+    ): ExplicitWindowParse {
+        if (el.hasAttr("data-composition-id")) return ExplicitWindowParse(present = false, valid = true)
         val startRaw = el.attr("data-start").trim()
         val durRaw = el.attr("data-duration").trim()
         val endRaw = el.attr("data-end").trim()
-        if (startRaw.isEmpty() && durRaw.isEmpty() && endRaw.isEmpty()) return null
-        val s = (parseFlexibleTimeMs(startRaw) ?: 0L).coerceIn(0L, durationMs)
+        if (startRaw.isEmpty() && durRaw.isEmpty() && endRaw.isEmpty()) {
+            return ExplicitWindowParse(present = false, valid = true)
+        }
+        // Fail closed on unparseable / relative expressions (e.g. "+=1s", "after:intro")
+        // instead of silently collapsing data-start to 0L.
+        val parsedStart = if (startRaw.isEmpty()) {
+            0L
+        } else {
+            parseFlexibleTimeMs(startRaw) ?: return ExplicitWindowParse(present = true, valid = false)
+        }
+        val s = (inheritedOffsetMs + parsedStart).coerceIn(0L, durationMs)
         val e = when {
-            endRaw.isNotEmpty() -> (parseFlexibleTimeMs(endRaw) ?: durationMs).coerceIn(s, durationMs)
-            durRaw.isNotEmpty() -> (s + (parseFlexibleTimeMs(durRaw) ?: 0L)).coerceIn(s, durationMs)
+            endRaw.isNotEmpty() -> {
+                val parsedEnd = parseFlexibleTimeMs(endRaw)
+                    ?: return ExplicitWindowParse(present = true, valid = false)
+                (inheritedOffsetMs + parsedEnd).coerceIn(s, durationMs)
+            }
+            durRaw.isNotEmpty() -> {
+                val parsedDur = parseFlexibleTimeMs(durRaw)
+                    ?: return ExplicitWindowParse(present = true, valid = false)
+                (s + parsedDur).coerceIn(s, durationMs)
+            }
             else -> durationMs
         }
-        return s..e
+        return ExplicitWindowParse(present = true, valid = true, range = s..e)
     }
 
     private fun hasOwnVisualContent(el: Element): Boolean {
@@ -205,17 +232,19 @@ internal object StudioSpanCompiler {
             return false
         }
 
-        fun walk(el: Element): Boolean {
+        fun walk(el: Element, inheritedOffsetMs: Long): Boolean {
             val tag = el.tagName().lowercase(Locale.US)
             if (tag in NON_VISUAL_TAGS) return true
             if (tag == "video") return true
 
-            val explicit = elementExplicitWindow(el, durationMs)
-            if (explicit != null) {
+            val explicit = elementExplicitWindow(el, durationMs, inheritedOffsetMs)
+            if (explicit.present) {
+                if (!explicit.valid) return false
+                val range = explicit.range ?: return false
                 // Bounded timed overlay subtree (unless it wraps a <video>, which we reject to stay safe).
                 if (el.selectFirst("video") != null) return false
-                if (explicit.last > explicit.first) {
-                    windows.add(explicit)
+                if (range.last > range.first) {
+                    windows.add(range)
                 }
                 return true
             }
@@ -235,13 +264,13 @@ internal object StudioSpanCompiler {
                 return true
             }
             for (child in children) {
-                if (!walk(child)) return false
+                if (!walk(child, inheritedOffsetMs)) return false
             }
             return true
         }
 
         for (child in root.children()) {
-            if (!walk(child)) return null
+            if (!walk(child, 0L)) return null
         }
         return windows
     }
@@ -276,9 +305,29 @@ internal object StudioSpanCompiler {
         if (!ir.hasHtmlGraphics || html.isNullOrBlank() || ir.videoClips.isEmpty() || durMs < MIN_RAW_SPAN_MS * 2L) {
             return singleChromiumPlan(durMs)
         }
+        if (ir.motionBlur?.enabled == true ||
+            ir.videoEffects.isNotEmpty() ||
+            ir.videoClips.any { it.flattenSlowMotion }
+        ) {
+            return singleChromiumPlan(durMs)
+        }
         val lower = html.lowercase(Locale.US)
-        // Scripts or <canvas> can paint outside declarative [data-start, data-duration] windows.
-        if (lower.contains("<script") || lower.contains("<canvas")) {
+        // Scripts, <canvas>, VFX, color grading, shader transitions, or motion blur apply across
+        // video frames inside Chromium and MUST NOT jump to ungraded raw Media3 footage.
+        if (lower.contains("<script") ||
+            lower.contains("<canvas") ||
+            lower.contains("data-vfx-chain") ||
+            lower.contains("data-color-grading") ||
+            lower.contains("data-color-group") ||
+            lower.contains("<hf-color-group") ||
+            lower.contains("data-transition") ||
+            lower.contains("data-hf-transition") ||
+            lower.contains("shader-transitions") ||
+            lower.contains("data-motion-blur="on"") ||
+            lower.contains("data-motion-blur='on'") ||
+            lower.contains("data-motion-blur="true"") ||
+            lower.contains("data-motion-blur='true'")
+        ) {
             return singleChromiumPlan(durMs)
         }
         val doc = parsedDoc ?: runCatching { Jsoup.parse(html) }.getOrNull() ?: return singleChromiumPlan(durMs)
@@ -381,6 +430,14 @@ internal object StudioSpanCompiler {
             val e = s + StudioMedia3Pipeline.effectiveClipDurationMs(clip, p).coerceAtLeast(1L)
             ClipSpanInfo(idx, s, e)
         }
+        // Raw passthrough feeds all clips into a single sequential Media3 EditedMediaItemSequence:
+        // ANY global overlap anywhere on the timeline would push subsequent clips out of A/V sync.
+        val sortedClipSpans = clipSpans.sortedBy { it.startMs }
+        for (i in 1 until sortedClipSpans.size) {
+            if (sortedClipSpans[i].startMs < sortedClipSpans[i - 1].endMs - 1L) {
+                return singleChromiumPlan(durMs)
+            }
+        }
 
         val approvedRawSpans = ArrayList<RenderSpan>()
         for (gap in cleanGaps) {
@@ -395,6 +452,9 @@ internal object StudioSpanCompiler {
             if (clip.rect != null && !clip.rect.isFullFrame()) continue
             if (abs(clip.speed - 1f) > 0.001f || clip.speedSegments.isNotEmpty()) continue
             if (probe == null || !probe.valid || !probe.hasVideo || probe.width <= 0 || probe.height <= 0) continue
+            // 10-bit HDR (PQ=6 / HLG=7 / >=10-bit) uses different tone-mapping curves in Chromium vs
+            // Media3 GL; keep the entire clip in Unified Chromium to prevent brightness jumps at span edges.
+            if (probe.colorTransfer == 6 || probe.colorTransfer == 7 || probe.bitDepth >= 10) continue
             approvedRawSpans.add(
                 RenderSpan(
                     startMs = gap.first,

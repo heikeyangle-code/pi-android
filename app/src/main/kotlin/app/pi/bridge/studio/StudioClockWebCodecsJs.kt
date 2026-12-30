@@ -137,6 +137,8 @@ internal object StudioClockWebCodecsJs {
       var origElQs = Element.prototype.querySelector;
       var origElQsa = Element.prototype.querySelectorAll;
       var origElTag = Element.prototype.getElementsByTagName;
+      var origElMatches = Element.prototype.matches;
+      var origElClosest = Element.prototype.closest;
 
       Document.prototype.querySelector = function(sel){
         return origDocQs.call(this, rewriteQueryVideoSelector(sel));
@@ -162,6 +164,16 @@ internal object StudioClockWebCodecsJs {
         }
         return origElTag.call(this, tag);
       };
+      if (typeof origElMatches === 'function') {
+        Element.prototype.matches = function(sel){
+          return origElMatches.call(this, rewriteQueryVideoSelector(sel));
+        };
+      }
+      if (typeof origElClosest === 'function') {
+        Element.prototype.closest = function(sel){
+          return origElClosest.call(this, rewriteQueryVideoSelector(sel));
+        };
+      }
     } catch(_){}
 
     if (document.readyState === 'loading') {

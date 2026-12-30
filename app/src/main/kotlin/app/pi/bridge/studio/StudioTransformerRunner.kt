@@ -84,6 +84,99 @@ internal object StudioTransformerRunner {
         return true
     }
 
+    /**
+     * Headless synchronous Media3 audio-only mixer used by [StudioWebAudioFxBaker] to sum
+     * multi-track timelines (preserving exact timing, gain, fades, speed/pitch, and automation)
+     * into a high-bitrate `.m4a` before applying the true composition-level master `data-fx-chain`.
+     */
+    internal fun runAudioMixToTempM4a(
+        context: Context,
+        composition: Composition,
+        outFile: File,
+    ): Boolean {
+        val txThread = HandlerThread("PiStudioMasterAudioMix", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        val txHandler = Handler(txThread.looper)
+        val doneLatch = CountDownLatch(1)
+        val okRef = AtomicBoolean(false)
+        val transformerRef = AtomicReference<Transformer?>(null)
+        return try {
+            txHandler.post {
+                try {
+                    val decoderFactory = DefaultDecoderFactory.Builder(context)
+                        .setEnableDecoderFallback(true)
+                        .build()
+                    val assetLoaderFactory = DefaultAssetLoaderFactory(
+                        context,
+                        decoderFactory,
+                        Clock.DEFAULT,
+                        /* logSessionId= */ null,
+                    )
+                    val encFactory = DefaultEncoderFactory.Builder(context)
+                        .setEnableFallback(true)
+                        .setEnableFormatFallback(true)
+                        .setRequestedAudioEncoderSettings(
+                            AudioEncoderSettings.Builder().setBitrate(256_000).build(),
+                        )
+                        .build()
+                    val transformer = Transformer.Builder(context)
+                        .setLooper(txThread.looper)
+                        .setUsePlatformDiagnostics(false)
+                        .setAssetLoaderFactory(assetLoaderFactory)
+                        .setMaxDelayBetweenMuxerSamplesMs(60_000L)
+                        .setMuxerFactory(
+                            PiMuxerFactory.createTransformerMuxerFactory(
+                                PiMuxerFactory.OutputContainer.M4A,
+                                isPassthrough = false,
+                            ),
+                        )
+                        .setAudioMimeType("audio/mp4a-latm")
+                        .setEncoderFactory(encFactory)
+                        .setAudioMixerFactory(
+                            DefaultAudioMixer.Factory(
+                                /* outputSilenceWithNoSources= */ false,
+                                /* clipFloatOutput= */ false,
+                                /* useConstantPowerMixingMatrices= */ true,
+                            ),
+                        )
+                        .addListener(
+                            object : Transformer.Listener {
+                                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                    okRef.set(true)
+                                    doneLatch.countDown()
+                                }
+
+                                override fun onError(
+                                    composition: Composition,
+                                    exportResult: ExportResult,
+                                    exportException: ExportException,
+                                ) {
+                                    okRef.set(false)
+                                    doneLatch.countDown()
+                                }
+                            },
+                        )
+                        .build()
+                    transformerRef.set(transformer)
+                    transformer.start(composition, outFile.absolutePath)
+                } catch (_: Throwable) {
+                    okRef.set(false)
+                    doneLatch.countDown()
+                }
+            }
+            val finished = doneLatch.await(90, TimeUnit.SECONDS)
+            if (!finished) {
+                txHandler.post { runCatching { transformerRef.get()?.cancel() } }
+                return false
+            }
+            okRef.get() && outFile.isFile && outFile.length() > 512L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { txHandler.removeCallbacksAndMessages(null) }
+            runCatching { txThread.quitSafely() }
+        }
+    }
+
     internal fun runTransformerSync(
         context: Context,
         composition: Composition,

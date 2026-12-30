@@ -7,6 +7,7 @@ import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
 import app.pi.bridge.studio.StudioTimelineParsingHelpers
 import app.pi.bridge.studio.StudioUnifiedVideoHtml
+import app.pi.bridge.studio.StudioClockWebCodecsJs
 import app.pi.bridge.studio.StudioWebAudioFxBaker
 import app.pi.bridge.studio.StudioWebViewClockShim
 import org.json.JSONObject
@@ -238,7 +239,7 @@ class StudioHyperFramesParityTest {
         assertEquals("v-visible", v.id)
         assertEquals(0.4f, v.volume, 1e-4f) // 0.8 * 0.5 group volume
         assertEquals(200L, v.fadeInMs)
-        assertTrue("Video clip must merge group + master fx chains", v.audioFxChainJson?.contains("highpass") == true && v.audioFxChainJson?.contains("limiter") == true)
+        assertTrue("Video clip must inherit group fx chain without duplicating master bus", v.audioFxChainJson?.contains("highpass") == true && v.audioFxChainJson?.contains("limiter") != true)
 
         // Hidden audio and hidden-group audio dropped completely
         assertEquals(1, ir.audioTracks.size)
@@ -247,8 +248,16 @@ class StudioHyperFramesParityTest {
         assertEquals(0.45f, a.volume, 1e-4f) // 0.9 * 0.5
         assertEquals(1.25f, a.speed, 1e-4f)
         assertTrue("Audio rate automation must populate speedSegments", a.speedSegments.size >= 2)
-        assertTrue("Audio track must merge group + master fx chains", a.audioFxChainJson?.contains("highpass") == true && a.audioFxChainJson?.contains("limiter") == true)
+        assertTrue("Audio track must inherit group fx chain without duplicating master bus", a.audioFxChainJson?.contains("highpass") == true && a.audioFxChainJson?.contains("limiter") != true)
+        assertTrue("Composition master bus fx chain must be preserved separately on IR", ir.masterAudioFxChainJson?.contains("limiter") == true)
         assertTrue(StudioWebAudioFxBaker.needsBaking(ir))
+
+        // Master-only FX chain (no per-track FX) must still trigger StudioWebAudioFxBaker
+        val masterOnlyIr = ir.copy(
+            videoClips = ir.videoClips.map { it.copy(audioFxChainJson = null, audioFxAutomationJson = null) },
+            audioTracks = ir.audioTracks.map { it.copy(audioFxChainJson = null, audioFxAutomationJson = null) },
+        )
+        assertTrue("Master-only fx chain must trigger Web Audio baking", StudioWebAudioFxBaker.needsBaking(masterOnlyIr))
     }
 
     @Test
@@ -321,5 +330,25 @@ class StudioHyperFramesParityTest {
         val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(richHtml, baseDir = null)
         assertFalse(StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(richHtml, ir.videoClips))
         assertTrue("data-color-grading must not emit legacy ignored warning", ir.issues.none { it.rule == "use-hyperframes-for-visual-effects" })
+
+        // Upstream hf-color-grading.js animated FX (filmGrain/tapeDamage/digitalGlitch) reads
+        // window.__hyperframes.player.getTime() and checks el.matches('video, img')
+        assertTrue(
+            "Clock shim must expose window.__hyperframes.player.getTime for animated color grading",
+            richShim.contains("hfApi.player") && richShim.contains("getTime"),
+        )
+        assertTrue(
+            "DOM compat shim must patch Element.prototype.matches and closest for upgraded video canvases",
+            StudioClockWebCodecsJs.DOM_COMPAT_SCRIPT.contains("Element.prototype.matches") &&
+                StudioClockWebCodecsJs.DOM_COMPAT_SCRIPT.contains("Element.prototype.closest"),
+        )
+
+        // Precise sub-ms motion blur sample timing must never collapse adjacent samples at 60fps/16x
+        val mb60 = StudioTimelineIr.MotionBlurConfig(enabled = true, shutterDeg = 180f, phaseDeg = -90f, samples = 16, blend = "linear")
+        val precise60 = StudioSubCompositionAssembler.computeMotionBlurSampleTimesMsPrecise(mb60, frameIndex = 60, fps = 60)
+        assertEquals(16, precise60.size)
+        for (i in 1 until precise60.size) {
+            assertTrue("Sub-ms motion blur sample $i must strictly advance", precise60[i] > precise60[i - 1] + 0.1)
+        }
     }
 }

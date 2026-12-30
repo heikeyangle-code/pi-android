@@ -165,7 +165,7 @@ object StudioGpuEffects {
                 private var useBitmapAlphaOverlay = false
                 private var initialized = false
                 private var staticPainted = false
-                private var lastSeekMs = Long.MIN_VALUE
+                private var lastSeekMs = Double.NaN
                 private var lastProgressCallbackUptimeMs = 0L
                 private var lastReportedLocalMs = -1L
                 private var renderW = authoredWidth.coerceIn(64, 4096)
@@ -766,8 +766,8 @@ object StudioGpuEffects {
                     }
                     if (!atlasLayout.isTiled) {
                         val initSeekMs = activeRangesMs.firstOrNull()?.first ?: timeOffsetMs
-                        waitJsFrame(initSeekMs)
-                        lastSeekMs = initSeekMs
+                        waitJsFrame(initSeekMs.toDouble())
+                        lastSeekMs = initSeekMs.toDouble()
                         if (staticSinglePaint) {
                             staticPainted = true
                         }
@@ -1216,7 +1216,7 @@ object StudioGpuEffects {
                             job.latch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token) : '1';"
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMsJs, false, $token) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 2) return@evaluateJavascript
@@ -1253,11 +1253,20 @@ object StudioGpuEffects {
                         runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
                         hasRenderedOverlayFrame = true
                     }
-                    lastSeekMs = globalMs
+                    lastSeekMs = globalMs.toDouble()
                     return true
                 }
 
                 private fun waitJsFrame(targetMs: Long) {
+                    waitJsFrame(targetMs.toDouble())
+                }
+
+                private fun waitJsFrame(targetMs: Double) {
+                    val targetMsJs = if (kotlin.math.abs(targetMs - kotlin.math.round(targetMs)) < 1e-4) {
+                        kotlin.math.round(targetMs).toLong().toString()
+                    } else {
+                        String.format(java.util.Locale.US, "%.4f", targetMs).trimEnd('0').trimEnd('.')
+                    }
                     if (released.get()) return
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited during frame seek at ${targetMs}ms")
@@ -1442,7 +1451,7 @@ object StudioGpuEffects {
                     var drewMotionBlur = false
                     if (useMotionBlur && mbCfg != null) {
                         currentTileBounds = fullTileBounds
-                        val sampleTimes = StudioSubCompositionAssembler.computeMotionBlurSampleTimesMs(
+                        val sampleTimes = StudioSubCompositionAssembler.computeMotionBlurSampleTimesMsPrecise(
                             config = mbCfg,
                             frameIndex = frameIndex,
                             fps = safeFps,
@@ -1452,7 +1461,7 @@ object StudioGpuEffects {
                         var allAccumOk = true
                         for (k in sampleTimes.indices) {
                             val sMs = sampleTimes[k]
-                            if (sMs != lastSeekMs || !hasRenderedOverlayFrame) {
+                            if (!hasRenderedOverlayFrame || lastSeekMs.isNaN() || kotlin.math.abs(sMs - lastSeekMs) > 1e-4) {
                                 waitJsFrame(sMs)
                                 lastSeekMs = sMs
                             }
@@ -1535,12 +1544,12 @@ object StudioGpuEffects {
                                 waitJsFrame(globalMs)
                                 staticPainted = true
                             }
-                        } else if (globalMs != lastSeekMs) {
+                        } else if (lastSeekMs.isNaN() || kotlin.math.abs(globalMs.toDouble() - lastSeekMs) > 1e-4) {
                             val usedSinglePrefetch = !useBitmapAlphaOverlay && !transparentBackground &&
                                 awaitSinglePrefetchOrFallback(globalMs)
                             if (!usedSinglePrefetch) {
-                                waitJsFrame(globalMs)
-                                lastSeekMs = globalMs
+                                waitJsFrame(globalMs.toDouble())
+                                lastSeekMs = globalMs.toDouble()
                             }
                         }
                         if (!useBitmapAlphaOverlay && !staticSinglePaint && !transparentBackground) {

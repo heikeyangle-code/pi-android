@@ -390,7 +390,45 @@ internal object StudioMedia3Pipeline {
             plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH &&
             frameTap == null
         val bakedIr = if (!stripAllAudio && !isPassthrough) {
-            StudioWebAudioFxBaker.bakeIfNeeded(context, ir, baseDir, plan.clipProbes, tempFiles)
+            StudioWebAudioFxBaker.bakeIfNeeded(
+                context = context,
+                ir = ir,
+                baseDir = baseDir,
+                clipProbes = plan.clipProbes,
+                tempFiles = tempFiles,
+                mixAudioToM4a = { subIr ->
+                    val tmpMix = File(context.cacheDir, "studio_master_mix_${System.nanoTime()}.m4a")
+                    synchronized(tempFiles) { tempFiles.add(tmpMix) }
+                    val audioOnlyComp = buildMedia3CompositionCore(
+                        context = context,
+                        ir = subIr,
+                        plan = plan.copy(
+                            tier = StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
+                            passthrough = plan.passthrough.copy(
+                                canTransmuxVideo = false,
+                                canTransmuxAudio = false,
+                                canSmartTrim = false,
+                            ),
+                        ),
+                        baseDir = baseDir,
+                        container = PiMuxerFactory.OutputContainer.M4A,
+                        tempFiles = tempFiles,
+                        frameTap = null,
+                        segmentOffsetMs = segmentOffsetMs,
+                        segmentDurationMs = segmentDurationMs,
+                        isPassthrough = false,
+                        stripAllAudio = false,
+                        onWebViewFrameProgress = null,
+                        onWebViewEffectAttached = null,
+                    )
+                    if (StudioTransformerRunner.runAudioMixToTempM4a(context, audioOnlyComp, tmpMix)) {
+                        tmpMix
+                    } else {
+                        runCatching { tmpMix.delete() }
+                        null
+                    }
+                },
+            )
         } else {
             ir
         }
@@ -583,11 +621,12 @@ internal object StudioMedia3Pipeline {
                 val videoSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
                 var cursorMs = 0L
                 for ((clip, probe) in sortedClipPairs) {
-                    val gapMs = clip.timelineStartMs - cursorMs
-                    if (gapMs > 16L) {
+                    val clipStartMs = clip.timelineStartMs.coerceAtLeast(0L)
+                    val gapMs = clipStartMs - cursorMs
+                    if (gapMs > 1L) {
                         val gapItem = MediaItem.Builder()
                             .setUri(Uri.fromFile(blankPng))
-                            .setImageDurationMs(gapMs.coerceAtLeast(1L))
+                            .setImageDurationMs(gapMs)
                             .build()
                         videoSeq.addItem(
                             EditedMediaItem.Builder(gapItem)
@@ -598,7 +637,7 @@ internal object StudioMedia3Pipeline {
                         cursorMs += gapMs
                     }
                     videoSeq.addItem(buildEditedVideoClip(clip = clip, probe = probe, forceRemoveAudio = true))
-                    cursorMs += effectiveClipDurationMs(clip, probe)
+                    cursorMs = max(cursorMs, clipStartMs) + effectiveClipDurationMs(clip, probe)
                 }
                 val trailingMs = ir.durationMs - cursorMs
                 if (trailingMs > 50L) {

@@ -17,18 +17,21 @@ import android.webkit.WebViewClient
 import androidx.annotation.Keep
 import app.pi.bridge.MediaPathResolver
 import app.pi.bridge.WebViewLocalMediaResponder
-import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -58,9 +61,15 @@ internal object StudioWebAudioFxBaker {
             it.hasAudio && !it.isImage && (!it.audioFxChainJson.isNullOrBlank() || !it.audioFxAutomationJson.isNullOrBlank())
         }
         if (clipNeeds) return true
-        return ir.audioTracks.any {
+        val trackNeeds = ir.audioTracks.any {
             !it.audioFxChainJson.isNullOrBlank() || !it.audioFxAutomationJson.isNullOrBlank()
         }
+        if (trackNeeds) return true
+        if (!ir.masterAudioFxChainJson.isNullOrBlank()) {
+            val hasAnyAudible = ir.videoClips.any { it.hasAudio && !it.isImage } || ir.audioTracks.isNotEmpty()
+            if (hasAnyAudible) return true
+        }
+        return false
     }
 
     private data class BakeRequest(
@@ -128,120 +137,249 @@ internal object StudioWebAudioFxBaker {
         baseDir: File?,
         clipProbes: List<StudioSmartPlanner.StreamProbe>,
         tempFiles: MutableList<File>,
+        mixAudioToM4a: ((StudioTimelineIr.TimelineIr) -> File?)? = null,
     ): StudioTimelineIr.TimelineIr {
         if (!needsBaking(ir)) return ir
 
-        val requests = ArrayList<BakeRequest>()
-        val clipKeyByIdx = HashMap<Int, String>()
-        val trackKeyByIdx = HashMap<Int, String>()
-
+        val masterFx = ir.masterAudioFxChainJson?.trim()?.takeIf { it.isNotEmpty() }
+        val audibleClipIndices = ArrayList<Int>()
         for ((idx, clip) in ir.videoClips.withIndex()) {
             if (!clip.hasAudio || clip.isImage) continue
-            if (clip.audioFxChainJson.isNullOrBlank() && clip.audioFxAutomationJson.isNullOrBlank()) continue
             val probe = clipProbes.getOrNull(idx)
             if (probe != null && probe.valid && !probe.hasAudio) continue
-            val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src) }.getOrNull() ?: continue
-            val id = "clip_${idx}_${UUID.randomUUID().toString().take(8)}"
-            clipKeyByIdx[idx] = id
-            requests.add(
-                BakeRequest(
-                    id = id,
-                    sourceUri = uri,
-                    isVideoContainer = true,
-                    inMs = clip.inMs,
-                    outMs = clip.outMs,
-                    durationMs = clip.durationMs,
-                    playbackRate = clip.speed,
-                    fxChainJson = clip.audioFxChainJson,
-                    fxAutomationJson = clip.audioFxAutomationJson,
-                ),
-            )
+            audibleClipIndices.add(idx)
         }
-        for ((idx, track) in ir.audioTracks.withIndex()) {
-            if (track.audioFxChainJson.isNullOrBlank() && track.audioFxAutomationJson.isNullOrBlank()) continue
-            val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, track.src) }.getOrNull() ?: continue
-            val id = "track_${idx}_${UUID.randomUUID().toString().take(8)}"
-            trackKeyByIdx[idx] = id
-            requests.add(
-                BakeRequest(
-                    id = id,
-                    sourceUri = uri,
-                    isVideoContainer = false,
-                    inMs = track.inMs,
-                    outMs = track.outMs,
-                    durationMs = track.durationMs,
-                    playbackRate = track.speed,
-                    fxChainJson = track.audioFxChainJson,
-                    fxAutomationJson = track.audioFxAutomationJson,
-                ),
-            )
+        val totalAudibleSources = audibleClipIndices.size + ir.audioTracks.size
+
+        // Zero-overhead single-track master bus fast path: when there is only ONE unity-gain,
+        // non-looping, 1x-speed source with no fades/volume automation, folding master FX onto
+        // the end of that track's chain is mathematically identical and skips Media3 pre-mixing!
+        var foldMasterIntoSingleClipIdx = -1
+        var foldMasterIntoSingleTrackIdx = -1
+        if (masterFx != null && totalAudibleSources == 1) {
+            if (audibleClipIndices.size == 1) {
+                val c = ir.videoClips[audibleClipIndices[0]]
+                if (abs(c.volume - 1f) <= 0.001f &&
+                    c.fadeInMs == 0L &&
+                    c.fadeOutMs == 0L &&
+                    c.volumeAutomation.isEmpty() &&
+                    c.audioEffects.isEmpty() &&
+                    !c.loop &&
+                    abs(c.speed - 1f) <= 0.001f &&
+                    c.speedSegments.isEmpty()
+                ) {
+                    foldMasterIntoSingleClipIdx = audibleClipIndices[0]
+                }
+            } else if (ir.audioTracks.size == 1) {
+                val t = ir.audioTracks[0]
+                if (abs(t.volume - 1f) <= 0.001f &&
+                    t.fadeInMs == 0L &&
+                    t.fadeOutMs == 0L &&
+                    t.volumeAutomation.isEmpty() &&
+                    t.audioEffects.isEmpty() &&
+                    !t.loop &&
+                    abs(t.speed - 1f) <= 0.001f &&
+                    t.speedSegments.isEmpty()
+                ) {
+                    foldMasterIntoSingleTrackIdx = 0
+                }
+            }
         }
-        if (requests.isEmpty()) return ir
+        val masterFoldedIntoSinglePass = foldMasterIntoSingleClipIdx >= 0 || foldMasterIntoSingleTrackIdx >= 0
 
-        // Execute all bake jobs sequentially inside ONE shared offscreen WebView (minimum overhead)
-        val bakedFilesById = runBatchBakeInWebView(context, baseDir, requests, tempFiles)
-        if (bakedFilesById.isEmpty()) return ir
+        fun bakePerTrackPass(
+            sourceIr: StudioTimelineIr.TimelineIr,
+            extraFxOnAllAudible: String? = null,
+        ): StudioTimelineIr.TimelineIr {
+            val requests = ArrayList<BakeRequest>()
+            val clipKeyByIdx = HashMap<Int, String>()
+            val trackKeyByIdx = HashMap<Int, String>()
 
-        val updatedClips = ArrayList<StudioTimelineIr.VideoClipIr>(ir.videoClips.size)
-        val updatedTracks = ArrayList<StudioTimelineIr.AudioTrackIr>(ir.audioTracks.size + clipKeyByIdx.size)
-
-        for ((idx, clip) in ir.videoClips.withIndex()) {
-            val reqId = clipKeyByIdx[idx]
-            val bakedWav = reqId?.let { bakedFilesById[it] }
-            if (bakedWav != null && bakedWav.isFile && bakedWav.length() > 44L) {
-                // Decouple baked audio into a companion AudioTrackIr while keeping video untouched
-                updatedClips.add(
-                    clip.copy(
-                        hasAudio = false,
-                        audioFxChainJson = null,
-                        audioFxAutomationJson = null,
+            for ((idx, clip) in sourceIr.videoClips.withIndex()) {
+                if (!clip.hasAudio || clip.isImage) continue
+                val probe = clipProbes.getOrNull(idx)
+                if (probe != null && probe.valid && !probe.hasAudio) continue
+                val appendedMaster = when {
+                    extraFxOnAllAudible != null -> extraFxOnAllAudible
+                    idx == foldMasterIntoSingleClipIdx -> masterFx
+                    else -> null
+                }
+                val mergedChain = StudioSubCompositionAssembler.mergeFxChainJsons(
+                    listOfNotNull(
+                        clip.audioFxChainJson?.takeIf { it.isNotBlank() },
+                        appendedMaster?.takeIf { it.isNotBlank() },
                     ),
                 )
-                updatedTracks.add(
-                    StudioTimelineIr.AudioTrackIr(
-                        id = "${clip.id}_fx_baked",
-                        src = bakedWav.absolutePath,
-                        timelineStartMs = clip.timelineStartMs,
-                        inMs = 0L,
-                        outMs = null,
+                if (mergedChain.isNullOrBlank() && clip.audioFxAutomationJson.isNullOrBlank()) continue
+                val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src) }.getOrNull() ?: continue
+                val id = "clip_${idx}_${UUID.randomUUID().toString().take(8)}"
+                clipKeyByIdx[idx] = id
+                requests.add(
+                    BakeRequest(
+                        id = id,
+                        sourceUri = uri,
+                        isVideoContainer = true,
+                        inMs = clip.inMs,
+                        outMs = clip.outMs,
                         durationMs = clip.durationMs,
-                        speed = clip.speed,
-                        speedSegments = clip.speedSegments,
-                        maintainPitch = clip.maintainPitch,
-                        volume = clip.volume,
-                        fadeInMs = clip.fadeInMs,
-                        fadeOutMs = clip.fadeOutMs,
-                        loop = clip.loop,
-                        audioEffects = clip.audioEffects,
-                        volumeAutomation = clip.volumeAutomation,
+                        playbackRate = clip.speed,
+                        fxChainJson = mergedChain,
+                        fxAutomationJson = clip.audioFxAutomationJson,
                     ),
                 )
-            } else {
-                updatedClips.add(clip)
             }
+            for ((idx, track) in sourceIr.audioTracks.withIndex()) {
+                val appendedMaster = when {
+                    extraFxOnAllAudible != null -> extraFxOnAllAudible
+                    idx == foldMasterIntoSingleTrackIdx -> masterFx
+                    else -> null
+                }
+                val mergedChain = StudioSubCompositionAssembler.mergeFxChainJsons(
+                    listOfNotNull(
+                        track.audioFxChainJson?.takeIf { it.isNotBlank() },
+                        appendedMaster?.takeIf { it.isNotBlank() },
+                    ),
+                )
+                if (mergedChain.isNullOrBlank() && track.audioFxAutomationJson.isNullOrBlank()) continue
+                val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, track.src) }.getOrNull() ?: continue
+                val id = "track_${idx}_${UUID.randomUUID().toString().take(8)}"
+                trackKeyByIdx[idx] = id
+                requests.add(
+                    BakeRequest(
+                        id = id,
+                        sourceUri = uri,
+                        isVideoContainer = false,
+                        inMs = track.inMs,
+                        outMs = track.outMs,
+                        durationMs = track.durationMs,
+                        playbackRate = track.speed,
+                        fxChainJson = mergedChain,
+                        fxAutomationJson = track.audioFxAutomationJson,
+                    ),
+                )
+            }
+            if (requests.isEmpty()) return sourceIr
+
+            val bakedFilesById = runBatchBakeInWebView(context, baseDir, requests, tempFiles)
+            if (bakedFilesById.isEmpty()) return sourceIr
+
+            val updatedClips = ArrayList<StudioTimelineIr.VideoClipIr>(sourceIr.videoClips.size)
+            val updatedTracks = ArrayList<StudioTimelineIr.AudioTrackIr>(sourceIr.audioTracks.size + clipKeyByIdx.size)
+
+            for ((idx, clip) in sourceIr.videoClips.withIndex()) {
+                val reqId = clipKeyByIdx[idx]
+                val bakedWav = reqId?.let { bakedFilesById[it] }
+                if (bakedWav != null && bakedWav.isFile && bakedWav.length() > 44L) {
+                    updatedClips.add(
+                        clip.copy(
+                            hasAudio = false,
+                            audioFxChainJson = null,
+                            audioFxAutomationJson = null,
+                        ),
+                    )
+                    updatedTracks.add(
+                        StudioTimelineIr.AudioTrackIr(
+                            id = "${clip.id}_fx_baked",
+                            src = bakedWav.absolutePath,
+                            timelineStartMs = clip.timelineStartMs,
+                            inMs = 0L,
+                            outMs = null,
+                            durationMs = clip.durationMs,
+                            speed = clip.speed,
+                            speedSegments = clip.speedSegments,
+                            maintainPitch = clip.maintainPitch,
+                            volume = clip.volume,
+                            fadeInMs = clip.fadeInMs,
+                            fadeOutMs = clip.fadeOutMs,
+                            loop = clip.loop,
+                            audioEffects = clip.audioEffects,
+                            volumeAutomation = clip.volumeAutomation,
+                        ),
+                    )
+                } else {
+                    updatedClips.add(clip)
+                }
+            }
+            for ((idx, track) in sourceIr.audioTracks.withIndex()) {
+                val reqId = trackKeyByIdx[idx]
+                val bakedWav = reqId?.let { bakedFilesById[it] }
+                if (bakedWav != null && bakedWav.isFile && bakedWav.length() > 44L) {
+                    updatedTracks.add(
+                        track.copy(
+                            src = bakedWav.absolutePath,
+                            inMs = 0L,
+                            outMs = null,
+                            audioFxChainJson = null,
+                            audioFxAutomationJson = null,
+                        ),
+                    )
+                } else {
+                    updatedTracks.add(track)
+                }
+            }
+            return sourceIr.copy(
+                videoClips = updatedClips,
+                audioTracks = updatedTracks,
+            )
         }
-        for ((idx, track) in ir.audioTracks.withIndex()) {
-            val reqId = trackKeyByIdx[idx]
-            val bakedWav = reqId?.let { bakedFilesById[it] }
-            if (bakedWav != null && bakedWav.isFile && bakedWav.length() > 44L) {
-                updatedTracks.add(
-                    track.copy(
-                        src = bakedWav.absolutePath,
+
+        // Step 1: Bake per-track / per-group FX chains (plus single-track master fast path if eligible)
+        val afterPerTrack = bakePerTrackPass(ir)
+        if (masterFx == null || masterFoldedIntoSinglePass || totalAudibleSources == 0) {
+            return afterPerTrack.copy(masterAudioFxChainJson = null)
+        }
+
+        // Step 2: True summed Master Bus FX (matches upstream HyperFrames master bus semantics).
+        // Mix all post-fader audible tracks via Media3 hardware AudioMixer, then apply masterFx ONCE
+        // so non-linear dynamics (limiter/compressor/saturation) react to the true combined mix.
+        val summedM4a = runCatching {
+            mixAudioToM4a?.invoke(afterPerTrack.copy(masterAudioFxChainJson = null))
+        }.getOrNull()
+        if (summedM4a != null && summedM4a.isFile && summedM4a.length() > 512L) {
+            val masterReqId = "master_${UUID.randomUUID().toString().take(8)}"
+            val masterBaked = runBatchBakeInWebView(
+                context = context,
+                baseDir = baseDir,
+                requests = listOf(
+                    BakeRequest(
+                        id = masterReqId,
+                        sourceUri = Uri.fromFile(summedM4a),
+                        isVideoContainer = false,
                         inMs = 0L,
                         outMs = null,
-                        audioFxChainJson = null,
-                        audioFxAutomationJson = null,
+                        durationMs = afterPerTrack.durationMs,
+                        playbackRate = 1f,
+                        fxChainJson = masterFx,
+                        fxAutomationJson = null,
                     ),
+                ),
+                tempFiles = tempFiles,
+            )[masterReqId]
+            if (masterBaked != null && masterBaked.isFile && masterBaked.length() > 44L) {
+                return afterPerTrack.copy(
+                    videoClips = afterPerTrack.videoClips.map {
+                        it.copy(hasAudio = false, audioFxChainJson = null, audioFxAutomationJson = null)
+                    },
+                    audioTracks = listOf(
+                        StudioTimelineIr.AudioTrackIr(
+                            id = "master_bus_fx_baked",
+                            src = masterBaked.absolutePath,
+                            timelineStartMs = 0L,
+                            inMs = 0L,
+                            outMs = null,
+                            durationMs = null,
+                            speed = 1f,
+                            volume = 1f,
+                        ),
+                    ),
+                    masterAudioFxChainJson = null,
                 )
-            } else {
-                updatedTracks.add(track)
             }
         }
 
-        return ir.copy(
-            videoClips = updatedClips,
-            audioTracks = updatedTracks,
-        )
+        // Graceful fallback if audio pre-mix is unavailable: fold master FX onto each audible track
+        return bakePerTrackPass(afterPerTrack, extraFxOnAllAudible = masterFx)
+            .copy(masterAudioFxChainJson = null)
     }
 
     private fun runBatchBakeInWebView(
@@ -283,8 +421,6 @@ internal object StudioWebAudioFxBaker {
         val results = LinkedHashMap<String, File>()
 
         try {
-            // Lazy bootstrap only when Web Audio FX baking is actually invoked (AGENTS.md Section 3)
-            PiWebViewBootstrap.ensureWholeDocumentDraw()
             val createLatch = CountDownLatch(1)
             mainHandler.post {
                 try {
@@ -440,9 +576,14 @@ internal object StudioWebAudioFxBaker {
                 }
             }
             if (audioTrackIdx < 0 || audioFormat == null) return null
-            val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
+            val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty().lowercase(Locale.US)
             if (mime != "audio/mp4a-latm" && mime != "audio/aac" && mime != "audio/mpeg") {
-                return null
+                // Non-MP4-muxable audio codec inside a video container (Opus, Vorbis, FLAC, PCM, etc.):
+                // decode ONLY the audio track via MediaCodec to a compact temp WAV so Chromium never
+                // fetches a multi-hundred-MB video container into arrayBuffer().
+                runCatching { extractor.release() }
+                runCatching { outFile.delete() }
+                return extractAudioOnlyWavViaMediaCodec(context, sourceUri, tempFiles)
             }
             extractor.selectTrack(audioTrackIdx)
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -476,6 +617,173 @@ internal object StudioWebAudioFxBaker {
         }
     }
 
+    /**
+     * Audio-only `MediaExtractor` + `MediaCodec` decoder fallback for video containers carrying
+     * non-AAC/MP3 audio (Opus, Vorbis, FLAC, PCM). Streams 16-bit PCM directly to a temp `.wav`
+     * file so WebView never downloads a giant 4K video container into JS memory.
+     */
+    private fun extractAudioOnlyWavViaMediaCodec(
+        context: Context,
+        sourceUri: Uri,
+        tempFiles: MutableList<File>,
+    ): File? {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        val outFile = File(context.cacheDir, "studio_audio_decode_${System.nanoTime()}.wav")
+        var fos: FileOutputStream? = null
+        return try {
+            if (sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) {
+                extractor.setDataSource(sourceUri.path!!)
+            } else {
+                extractor.setDataSource(context, sourceUri, null)
+            }
+            var audioTrackIdx = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrackIdx = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIdx < 0 || audioFormat == null) return null
+            val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+            var sampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
+            } else {
+                48_000
+            }
+            var channels = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+            } else {
+                2
+            }
+            extractor.selectTrack(audioTrackIdx)
+
+            fos = FileOutputStream(outFile)
+            fos.write(ByteArray(44)) // Placeholder RIFF/WAVE header patched once PCM length is known
+            var totalPcmBytes = 0L
+
+            if (mime.equals("audio/raw", ignoreCase = true)) {
+                val buf = ByteBuffer.allocate(64 * 1024)
+                val arr = ByteArray(64 * 1024)
+                while (true) {
+                    buf.clear()
+                    val size = extractor.readSampleData(buf, 0)
+                    if (size < 0) break
+                    if (size > 0) {
+                        buf.position(0)
+                        buf.get(arr, 0, size)
+                        fos.write(arr, 0, size)
+                        totalPcmBytes += size.toLong()
+                    }
+                    if (!extractor.advance()) break
+                }
+            } else {
+                val codec = MediaCodec.createDecoderByType(mime)
+                decoder = codec
+                codec.configure(audioFormat, null, null, 0)
+                codec.start()
+                val info = MediaCodec.BufferInfo()
+                var inputDone = false
+                var outputDone = false
+                var scratch = ByteArray(64 * 1024)
+                var emptyLoops = 0
+                while (!outputDone && emptyLoops < 500) {
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(10_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            if (inBuf != null) {
+                                val size = extractor.readSampleData(inBuf, 0)
+                                if (size < 0) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
+                                } else {
+                                    val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
+                                    codec.queueInputBuffer(inIdx, 0, size, ptsUs, 0)
+                                    extractor.advance()
+                                }
+                            }
+                        }
+                    }
+                    val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
+                    when {
+                        outIdx >= 0 -> {
+                            emptyLoops = 0
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0) {
+                                if (scratch.size < info.size) scratch = ByteArray(info.size)
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                outBuf.get(scratch, 0, info.size)
+                                fos.write(scratch, 0, info.size)
+                                totalPcmBytes += info.size.toLong()
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                outputDone = true
+                            }
+                        }
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val outFmt = codec.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                            }
+                        }
+                        else -> {
+                            if (inputDone) emptyLoops++
+                        }
+                    }
+                }
+            }
+            fos.flush()
+            fos.close()
+            fos = null
+
+            if (totalPcmBytes <= 0L || totalPcmBytes > Int.MAX_VALUE.toLong() - 64L) {
+                runCatching { outFile.delete() }
+                return null
+            }
+            val dataLen = totalPcmBytes.toInt()
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII))
+                putInt(36 + dataLen)
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16)
+                putShort(1.toShort()) // PCM
+                putShort(channels.toShort())
+                putInt(sampleRate)
+                putInt(sampleRate * channels * 2)
+                putShort((channels * 2).toShort())
+                putShort(16.toShort())
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(dataLen)
+            }.array()
+            RandomAccessFile(outFile, "rw").use { raf ->
+                raf.seek(0L)
+                raf.write(header)
+            }
+            synchronized(tempFiles) { tempFiles.add(outFile) }
+            outFile
+        } catch (_: Throwable) {
+            runCatching { fos?.close() }
+            runCatching { outFile.delete() }
+            null
+        } finally {
+            runCatching { fos?.close() }
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
     private const val BAKER_HTML: String = """<!doctype html>
 <html>
 <head>
@@ -486,46 +794,61 @@ internal object StudioWebAudioFxBaker {
   function writeStr(view, offset, str){
     for (var i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
   }
-  function encodeWav16(audioBuffer){
+  function bytesToBase64(bytes){
+    var parts = [];
+    var SLICE = 8192;
+    for (var p = 0; p < bytes.length; p += SLICE) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(p, Math.min(bytes.length, p + SLICE))));
+    }
+    return btoa(parts.join(''));
+  }
+  function streamWav16ToNative(jobId, audioBuffer){
     var numCh = Math.max(1, Math.min(2, audioBuffer.numberOfChannels || 1));
     var sampleRate = audioBuffer.sampleRate || 48000;
     var numFrames = audioBuffer.length || 0;
     var dataBytes = numFrames * numCh * 2;
-    var buf = new ArrayBuffer(44 + dataBytes);
-    var view = new DataView(buf);
-    writeStr(view, 0, 'RIFF');
-    view.setUint32(4, 36 + dataBytes, true);
-    writeStr(view, 8, 'WAVE');
-    writeStr(view, 12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, numCh, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * numCh * 2, true);
-    view.setUint16(32, numCh * 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(view, 36, 'data');
-    view.setUint32(40, dataBytes, true);
+    var hdrBuf = new ArrayBuffer(44);
+    var hdrView = new DataView(hdrBuf);
+    writeStr(hdrView, 0, 'RIFF');
+    hdrView.setUint32(4, 36 + dataBytes, true);
+    writeStr(hdrView, 8, 'WAVE');
+    writeStr(hdrView, 12, 'fmt ');
+    hdrView.setUint32(16, 16, true);
+    hdrView.setUint16(20, 1, true);
+    hdrView.setUint16(22, numCh, true);
+    hdrView.setUint32(24, sampleRate, true);
+    hdrView.setUint32(28, sampleRate * numCh * 2, true);
+    hdrView.setUint16(32, numCh * 2, true);
+    hdrView.setUint16(34, 16, true);
+    writeStr(hdrView, 36, 'data');
+    hdrView.setUint32(40, dataBytes, true);
+    window.__piAudioFxBridge.onChunk(jobId, bytesToBase64(new Uint8Array(hdrBuf)));
     var channels = [];
     for (var c = 0; c < numCh; c++) channels.push(audioBuffer.getChannelData(c));
-    var off = 44;
-    for (var i = 0; i < numFrames; i++) {
-      for (var ch = 0; ch < numCh; ch++) {
-        var s = channels[ch][i];
-        if (s > 1) s = 1; else if (s < -1) s = -1;
-        view.setInt16(off, s < 0 ? (s * 0x8000) | 0 : (s * 0x7FFF) | 0, true);
-        off += 2;
+    // Stream 1-second reusable PCM slices (exact multiple of 3 bytes for clean base64) to avoid
+    // allocating a giant full-length WAV ArrayBuffer or O(N^2) string concatenation in WebView.
+    var sliceFrames = Math.min(Math.max(1, numFrames), Math.max(4096, Math.floor(sampleRate)));
+    var sliceBuf = new ArrayBuffer(sliceFrames * numCh * 2);
+    var sliceView = new DataView(sliceBuf);
+    var sliceBytes = new Uint8Array(sliceBuf);
+    var CHUNK_BYTES = 24576; // 24KB = exact multiple of 3
+    for (var f0 = 0; f0 < numFrames; f0 += sliceFrames) {
+      var count = Math.min(sliceFrames, numFrames - f0);
+      var off = 0;
+      for (var i = 0; i < count; i++) {
+        var idx = f0 + i;
+        for (var ch = 0; ch < numCh; ch++) {
+          var s = channels[ch][idx];
+          if (s > 1) s = 1; else if (s < -1) s = -1;
+          sliceView.setInt16(off, s < 0 ? (s * 0x8000) | 0 : (s * 0x7FFF) | 0, true);
+          off += 2;
+        }
       }
-    }
-    return new Uint8Array(buf);
-  }
-  function streamBytesToNative(jobId, bytes){
-    var CHUNK = 192 * 1024;
-    for (var off = 0; off < bytes.length; off += CHUNK) {
-      var end = Math.min(bytes.length, off + CHUNK);
-      var bin = '';
-      for (var i = off; i < end; i++) bin += String.fromCharCode(bytes[i]);
-      window.__piAudioFxBridge.onChunk(jobId, btoa(bin));
+      var validBytes = sliceBytes.subarray(0, off);
+      for (var bOff = 0; bOff < validBytes.length; bOff += CHUNK_BYTES) {
+        var bEnd = Math.min(validBytes.length, bOff + CHUNK_BYTES);
+        window.__piAudioFxBridge.onChunk(jobId, bytesToBase64(validBytes.subarray(bOff, bEnd)));
+      }
     }
   }
   window.__piBakeAudioFx = async function(job){
@@ -577,8 +900,7 @@ internal object StudioWebAudioFxBaker {
       }
       src.start(0, inSec, clipSec);
       var rendered = await offline.startRendering();
-      var wavBytes = encodeWav16(rendered);
-      streamBytesToNative(jobId, wavBytes);
+      streamWav16ToNative(jobId, rendered);
       window.__piAudioFxBridge.onDone(jobId);
     } catch (err) {
       window.__piAudioFxBridge.onError(jobId, String(err && err.message ? err.message : err));

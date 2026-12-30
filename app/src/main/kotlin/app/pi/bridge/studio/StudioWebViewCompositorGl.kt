@@ -271,6 +271,8 @@ internal class StudioWebViewCompositorGl(
     private var mbResolveProgram: GlProgram? = null
     private val mbPrevFbo = IntArray(1)
     private val mbPrevViewport = IntArray(4)
+    private val mbPrevBlendFunc = IntArray(4)
+    private val mbPrevBlendColor = FloatArray(4)
 
     private fun ensureMotionBlurFbo(width: Int, height: Int): Boolean {
         val w = width.coerceAtLeast(1)
@@ -295,16 +297,22 @@ internal class StudioWebViewCompositorGl(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        // Prefer RGBA16F when the GL context supports half-float render targets (zero 8-bit
-        // quantization drift even at 64 samples); fall back transparently to universal RGBA8.
+        // Prefer RGBA16F ONLY when the GPU explicitly advertises BOTH half-float color-buffer
+        // renderability AND GL_EXT_float_blend (required by GLES 3.0 spec for blending into FP16
+        // targets; without GL_EXT_float_blend some GPUs silently drop blended draws to black).
         var fboComplete = false
-        val halfFloatType = 0x140B // GL_HALF_FLOAT (GLES 3.0)
-        val rgba16fInternal = 0x881A // GL_RGBA16F (GLES 3.0)
+        val glExts = runCatching { GLES20.glGetString(GLES20.GL_EXTENSIONS).orEmpty() }.getOrDefault("")
+        val supportsFloatBlend = glExts.contains("GL_EXT_float_blend") &&
+            (glExts.contains("GL_EXT_color_buffer_half_float") || glExts.contains("GL_EXT_color_buffer_float"))
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, rgba16fInternal, w, h, 0, GLES20.GL_RGBA, halfFloatType, null)
-        if (GLES20.glGetError() == GLES20.GL_NO_ERROR) {
-            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texIds[0], 0)
-            fboComplete = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+        if (supportsFloatBlend) {
+            val halfFloatType = 0x140B // GL_HALF_FLOAT (GLES 3.0)
+            val rgba16fInternal = 0x881A // GL_RGBA16F (GLES 3.0)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, rgba16fInternal, w, h, 0, GLES20.GL_RGBA, halfFloatType, null)
+            if (GLES20.glGetError() == GLES20.GL_NO_ERROR) {
+                GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texIds[0], 0)
+                fboComplete = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            }
         }
         if (!fboComplete) {
             while (GLES20.glGetError() != GLES20.GL_NO_ERROR) { /* drain error before fallback */ }
@@ -389,6 +397,11 @@ internal class StudioWebViewCompositorGl(
         val prevBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
         GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, mbPrevFbo, 0)
         GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, mbPrevViewport, 0)
+        GLES20.glGetIntegerv(GLES20.GL_BLEND_SRC_RGB, mbPrevBlendFunc, 0)
+        GLES20.glGetIntegerv(GLES20.GL_BLEND_DST_RGB, mbPrevBlendFunc, 1)
+        GLES20.glGetIntegerv(GLES20.GL_BLEND_SRC_ALPHA, mbPrevBlendFunc, 2)
+        GLES20.glGetIntegerv(GLES20.GL_BLEND_DST_ALPHA, mbPrevBlendFunc, 3)
+        GLES20.glGetFloatv(GLES20.GL_BLEND_COLOR, mbPrevBlendColor, 0)
         return try {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mbFboId)
             GLES20.glViewport(0, 0, mbW, mbH)
@@ -413,6 +426,8 @@ internal class StudioWebViewCompositorGl(
         } finally {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mbPrevFbo[0])
             GLES20.glViewport(mbPrevViewport[0], mbPrevViewport[1], mbPrevViewport[2], mbPrevViewport[3])
+            GLES20.glBlendColor(mbPrevBlendColor[0], mbPrevBlendColor[1], mbPrevBlendColor[2], mbPrevBlendColor[3])
+            GLES20.glBlendFuncSeparate(mbPrevBlendFunc[0], mbPrevBlendFunc[1], mbPrevBlendFunc[2], mbPrevBlendFunc[3])
             if (prevBlend) GLES20.glEnable(GLES20.GL_BLEND) else GLES20.glDisable(GLES20.GL_BLEND)
         }
     }

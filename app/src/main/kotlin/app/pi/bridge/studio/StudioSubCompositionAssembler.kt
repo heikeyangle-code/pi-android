@@ -154,23 +154,39 @@ internal object StudioSubCompositionAssembler {
      *   `windowStartFrames = phaseDeg / 360`
      *   `sample k = max(0, (frameIndex + windowStartFrames + ((k + 0.5) / K) * shutterFrames) / fps)`
      */
+    /**
+     * Exact sub-millisecond floating-point shutter-window sample timestamps (in ms),
+     * matching upstream `packages/engine/src/services/motionBlur.ts#motionBlurSampleTimes`
+     * without integer-ms quantization collapsing adjacent samples at 60fps / 16-64 samples.
+     */
+    internal fun computeMotionBlurSampleTimesMsPrecise(
+        config: StudioTimelineIr.MotionBlurConfig,
+        frameIndex: Int,
+        fps: Int,
+        timeOffsetMs: Long = 0L,
+    ): DoubleArray {
+        val safeFps = fps.coerceIn(1, 120).toDouble()
+        val count = config.samples.coerceIn(1, 64)
+        val shutterFrames = config.shutterDeg.toDouble() / 360.0
+        val windowStartFrames = config.phaseDeg.toDouble() / 360.0
+        val out = DoubleArray(count)
+        val offsetDouble = timeOffsetMs.toDouble()
+        for (k in 0 until count) {
+            val offsetFrames = windowStartFrames + ((k + 0.5) / count.toDouble()) * shutterFrames
+            val localSec = max(0.0, (frameIndex.toDouble() + offsetFrames) / safeFps)
+            out[k] = offsetDouble + localSec * 1000.0
+        }
+        return out
+    }
+
     internal fun computeMotionBlurSampleTimesMs(
         config: StudioTimelineIr.MotionBlurConfig,
         frameIndex: Int,
         fps: Int,
         timeOffsetMs: Long = 0L,
     ): LongArray {
-        val safeFps = fps.coerceIn(1, 120).toDouble()
-        val count = config.samples.coerceIn(1, 64)
-        val shutterFrames = config.shutterDeg.toDouble() / 360.0
-        val windowStartFrames = config.phaseDeg.toDouble() / 360.0
-        val out = LongArray(count)
-        for (k in 0 until count) {
-            val offsetFrames = windowStartFrames + ((k + 0.5) / count.toDouble()) * shutterFrames
-            val localSec = max(0.0, (frameIndex.toDouble() + offsetFrames) / safeFps)
-            out[k] = timeOffsetMs + (localSec * 1000.0).roundToLong()
-        }
-        return out
+        val precise = computeMotionBlurSampleTimesMsPrecise(config, frameIndex, fps, timeOffsetMs)
+        return LongArray(precise.size) { i -> precise[i].roundToLong() }
     }
 
     // ----------------------------------------- Audio Groups & Master Bus ----
@@ -221,7 +237,7 @@ internal object StudioSubCompositionAssembler {
     internal fun resolveMemberAudioBus(
         el: Element,
         groupsById: Map<String, AudioGroupSpec>,
-        masterFxChainJson: String?,
+        @Suppress("UNUSED_PARAMETER") masterFxChainJson: String? = null,
     ): ResolvedMemberAudioBus {
         var hidden = isElementOrAncestorHidden(el)
         var volMul = 1f
@@ -266,8 +282,9 @@ internal object StudioSubCompositionAssembler {
             }
         }
 
-        // 3. Optional master bus `data-fx-chain` appended last in signal order
-        masterFxChainJson?.takeIf { it.isNotBlank() }?.let { fxChains.add(it) }
+        // NOTE: Master bus `data-fx-chain` lives on `TimelineIr.masterAudioFxChainJson` and is
+        // baked AFTER summing all audible tracks in `StudioWebAudioFxBaker` (matching upstream
+        // HyperFrames master bus semantics so limiters/compressors react to the summed mix).
 
         return ResolvedMemberAudioBus(
             hidden = hidden,
@@ -293,7 +310,7 @@ internal object StudioSubCompositionAssembler {
         }.getOrDefault(false)
     }
 
-    private fun mergeFxChainJsons(chains: List<String>): String? {
+    internal fun mergeFxChainJsons(chains: List<String>): String? {
         if (chains.isEmpty()) return null
         if (chains.size == 1) return chains[0]
         val mergedNodes = JSONArray()

@@ -75,6 +75,13 @@ internal object StudioClockCoreJs {
     }
     var hfApi = window.__hyperframes || {};
     var __piFrameSources = [];
+    if (!hfApi.player) {
+      hfApi.player = {
+        getTime: function(){ return (Number(window.__piStudioTimeMs) || 0) / 1000.0; },
+        getFps: function(){ return Number(window.__HF_FPS) || 30; },
+        isPlaying: function(){ return false; }
+      };
+    }
     if (typeof hfApi.assetUrl !== 'function') {
       hfApi.assetUrl = function(path){
         try { return new URL(String(path || ''), document.baseURI).href; } catch(_) { return String(path || ''); }

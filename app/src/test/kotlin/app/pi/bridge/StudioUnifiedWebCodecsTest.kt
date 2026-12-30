@@ -378,6 +378,29 @@ class StudioUnifiedWebCodecsTest {
         val scripted = localizedHtml.replace("</body>", "<script>window.__hf={seek:function(){}};</script></body>")
         val irScript = StudioHyperFramesCompiler.compileHyperFramesHtml(scripted)
         assertFalse(StudioSpanCompiler.compileSpans(irScript, listOf(probe60s)).hasRawVideoSpans)
+
+        // Color grading / VFX on composition or <video> -> MUST NOT split into ungraded raw video
+        val graded = localizedHtml.replace("<video ", """<video data-color-grading='{"version":1,"adjust":{"exposure":0.3}}' """)
+        val irGraded = StudioHyperFramesCompiler.compileHyperFramesHtml(graded)
+        assertFalse(StudioSpanCompiler.compileSpans(irGraded, listOf(probe60s)).hasRawVideoSpans)
+
+        // Unparseable relative data-start on overlay -> fail closed, MUST NOT silently collapse to 0s
+        val relStart = localizedHtml.replace("""data-start="55s"""", """data-start="+=1s"""")
+        val irRel = StudioHyperFramesCompiler.compileHyperFramesHtml(relStart)
+        assertFalse(StudioSpanCompiler.compileSpans(irRel, listOf(probe60s)).hasRawVideoSpans)
+
+        // 10-bit HDR video clip -> keep in Unified Chromium to prevent tone-mapping jumps at span edges
+        val hdrProbe = probe60s.copy(colorTransfer = 7, bitDepth = 10)
+        assertFalse(StudioSpanCompiler.compileSpans(ir, listOf(hdrProbe)).hasRawVideoSpans)
+
+        // Globally overlapping video clips -> MUST NOT feed into sequential Media3 raw sequence
+        val overlapClipsIr = ir.copy(
+            videoClips = listOf(
+                ir.videoClips[0].copy(id = "c1", timelineStartMs = 0L, durationMs = 10_000L),
+                ir.videoClips[0].copy(id = "c2", timelineStartMs = 5_000L, durationMs = 55_000L),
+            ),
+        )
+        assertFalse(StudioSpanCompiler.compileSpans(overlapClipsIr, listOf(probe60s, probe60s)).hasRawVideoSpans)
     }
 
     @Test
@@ -444,6 +467,34 @@ class StudioUnifiedWebCodecsTest {
         assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(profile = 2))).compatible)
         assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(firstSampleIsKey = false))).compatible)
         assertFalse(StudioSpanCache.validateSpliceCompatibility(listOf(baseSig, baseSig.copy(sampleCount = 0))).compatible)
+
+        // Cross-scene WebGL transitions cannot be cached independently per scene
+        val transHtml = multiSceneHtml.replace("""data-scene-id="s2"""", """data-scene-id="s2" data-transition="crossfade"""")
+        assertNull(StudioSpanCache.planCacheableScenes(StudioHyperFramesCompiler.compileHyperFramesHtml(transHtml)))
+
+        // B-frame PTS splice math: preserve out-of-order PTS (I, P, B, B) without clamping past P-frame,
+        // normalize from true minScenePtsUs, and advance next scene strictly past true maxPtsUs.
+        val scene0BFrames = longArrayOf(33_333L, 133_333L, 66_666L, 100_000L)
+        val res0 = StudioSpanCache.computeSceneSplicedPtsUs(
+            rawSamplePtsUs = scene0BFrames,
+            baseOffsetUs = 0L,
+            prevMaxVideoPtsUs = -1L,
+        )
+        assertTrue(res0.hasOutOfOrderPts)
+        assertArrayEquals(longArrayOf(0L, 100_000L, 33_333L, 66_667L), res0.ptsUs)
+        assertEquals(100_000L, res0.maxPtsUs)
+
+        // Scene 1 starts strictly after scene 0's true maxPtsUs (100_000 + 33_333 = 133_333)
+        // even when scene 1's first sample is NOT its minimum PTS (e.g. negative edit-list shift)
+        val scene1BFrames = longArrayOf(66_666L, 133_333L, 33_333L, 100_000L)
+        val res1 = StudioSpanCache.computeSceneSplicedPtsUs(
+            rawSamplePtsUs = scene1BFrames,
+            baseOffsetUs = res0.maxPtsUs + 33_333L,
+            prevMaxVideoPtsUs = res0.maxPtsUs,
+        )
+        assertTrue(res1.hasOutOfOrderPts)
+        assertArrayEquals(longArrayOf(166_666L, 233_333L, 133_333L, 200_000L), res1.ptsUs)
+        assertEquals(233_333L, res1.maxPtsUs)
     }
 
     @Test
