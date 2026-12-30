@@ -236,4 +236,75 @@ class StudioEditorCoreTest {
         )
         assertTrue(reserialized.contains("Intro"))
     }
+
+    @Test
+    fun registryUnpackerRemapsTargetsAndPreservesSubdirectories() {
+        assertEquals(
+            "scenes/hero/decision_tree.html",
+            StudioRegistryUnpacker.remapTarget(
+                rawType = "hyperframes:block",
+                originalTarget = "compositions/hero/decision_tree.html",
+                blocksDir = "scenes",
+                componentsDir = "scenes/components",
+            ),
+        )
+        assertEquals(
+            "custom/comp/agent-cursor/agent-cursor.html",
+            StudioRegistryUnpacker.remapTarget(
+                rawType = "hyperframes:component",
+                originalTarget = "compositions/components/agent-cursor/agent-cursor.html",
+                blocksDir = "compositions",
+                componentsDir = "custom/comp",
+            ),
+        )
+        val tpl = """
+            <html data-composition-duration="6.5s"><template>
+              <div data-composition-id="agent-cursor" data-duration="6.5s"></div>
+            </template></html>
+        """.trimIndent()
+        val (cid, dur) = StudioRegistryUnpacker.inspectInstalledHtml(tpl)
+        assertEquals("agent-cursor", cid)
+        assertEquals(6.5, dur!!, 0.01)
+    }
+
+    @Test
+    fun timelineParserReadsUpstreamGradingVfxAudioFxAndInlineStyleSnapshot() {
+        val html = """
+            <!doctype html><html><body>
+              <div id="root" data-composition-id="main" data-duration="5s" data-fps="30"
+                   data-color-grading='{"enabled":true,"preset":"warm-daylight","adjust":{"exposure":0.2}}'>
+                <video id="v1" class="clip" src="assets/videos/a.mp4" data-start="0" data-duration="5s"
+                       data-volume="1.5" data-fade-in="500ms" data-fade-out="1s" data-auto-duck="true"
+                       data-vfx-chain='{"version":1,"nodes":[{"id":"v1","type":"wave-warp","enabled":true,"params":{"height":12}}]}'
+                       data-fx-chain='{"version":1,"nodes":[{"id":"f1","type":"highpass","enabled":true,"params":{"frequency":100}}]}'
+                       style="color:#38bdf8;font-size:72px;font-weight:800;opacity:0.85;border-radius:16px;mix-blend-mode:screen;clip-path:inset(5% 10% 15% 20%);transform:perspective(800px) rotateX(12deg) rotateY(-18deg)"></video>
+              </div>
+            </body></html>
+        """.trimIndent()
+
+        val comp = StudioTimelineParser.parseCompositionHtml(html, "index.html")
+        assertTrue(comp.rootColorGradingJson.contains("warm-daylight"))
+        val v1 = comp.clips.first { it.domId == "v1" }
+        assertEquals(1.5, v1.volume, 0.01)
+        assertEquals(0.5, v1.fadeInSec, 0.01)
+        assertEquals(1.0, v1.fadeOutSec, 0.01)
+        assertTrue(v1.autoDuck)
+        assertTrue(v1.vfxChainJson.contains("wave-warp"))
+        assertTrue(v1.audioFxChainJson.contains("highpass"))
+
+        val st = StudioTimelineParser.parseInlineStyleSnapshot(v1.inlineStyle)
+        assertEquals("#38bdf8", st.colorHex)
+        assertEquals(72f, st.fontSizePx, 0.01f)
+        assertEquals(800, st.fontWeight)
+        assertEquals(0.85f, st.opacity, 0.01f)
+        assertEquals(16f, st.borderRadiusPx, 0.01f)
+        assertEquals("screen", st.mixBlendMode)
+        assertEquals(5f, st.insetTopPct, 0.01f)
+        assertEquals(10f, st.insetRightPct, 0.01f)
+        assertEquals(15f, st.insetBottomPct, 0.01f)
+        assertEquals(20f, st.insetLeftPct, 0.01f)
+        assertEquals(800f, st.perspectivePx, 0.01f)
+        assertEquals(12f, st.rotateXDeg, 0.01f)
+        assertEquals(-18f, st.rotateYDeg, 0.01f)
+    }
 }

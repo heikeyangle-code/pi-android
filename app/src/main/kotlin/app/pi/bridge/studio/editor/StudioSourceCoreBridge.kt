@@ -274,6 +274,27 @@ class StudioSourceCoreBridge(
         return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
     }
 
+    suspend fun updateGsapAnimation(
+        script: String,
+        animationId: String,
+        durationSec: Double? = null,
+        positionSec: Double? = null,
+        ease: String? = null,
+        properties: JSONObject? = null,
+    ): String {
+        val updates = JSONObject().apply {
+            if (durationSec != null && durationSec.isFinite() && durationSec > 0.0) put("duration", durationSec)
+            if (positionSec != null && positionSec.isFinite() && positionSec >= 0.0) put("position", positionSec)
+            if (!ease.isNullOrBlank()) put("ease", ease)
+            if (properties != null) put("properties", properties)
+        }
+        if (updates.length() == 0) return script
+        val expr = "JSON.stringify(__piHfStudioCore.updateAnimationInScript(" +
+            "${JSONObject.quote(script)}, ${JSONObject.quote(animationId)}, $updates))"
+        val raw = evalJson(expr) ?: return script
+        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
+    }
+
     suspend fun addGsapKeyframe(
         script: String,
         animationId: String,
@@ -284,6 +305,17 @@ class StudioSourceCoreBridge(
         val easeArg = if (ease != null) JSONObject.quote(ease) else "undefined"
         val expr = "JSON.stringify(__piHfStudioCore.addKeyframeToScript(" +
             "${JSONObject.quote(script)}, ${JSONObject.quote(animationId)}, $percentage, $properties, $easeArg))"
+        val raw = evalJson(expr) ?: return script
+        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
+    }
+
+    suspend fun removeGsapKeyframe(
+        script: String,
+        animationId: String,
+        percentage: Double,
+    ): String {
+        val expr = "JSON.stringify(__piHfStudioCore.removeKeyframeFromScript(" +
+            "${JSONObject.quote(script)}, ${JSONObject.quote(animationId)}, $percentage))"
         val raw = evalJson(expr) ?: return script
         return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
     }

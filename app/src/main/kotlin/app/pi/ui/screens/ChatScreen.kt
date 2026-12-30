@@ -1902,6 +1902,7 @@ internal fun ChatBody(
                     engineLabel = session.engineLabel(state),
                     sessionTitle = state.meta.sessionName?.takeIf { it.isNotBlank() },
                     workspaceName = state.workspace.displayName.takeIf { it.isNotBlank() },
+                    workspaceHostPath = state.workspace.hostPath,
                     extensionTitle = state.ext.title,
                     searchOpen = searchOpen,
                     scrolled = topBarScrolled,

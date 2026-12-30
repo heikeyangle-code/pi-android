@@ -104,8 +104,19 @@ object StudioTimelineParser {
             val rate = el.attr("data-playback-rate").trim().toDoubleOrNull()?.coerceIn(0.1, 8.0) ?: 1.0
             val inlineStyle = el.attr("style").trim()
             val zIndex = Z_INDEX_RE.find(inlineStyle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            val hasFx = el.hasAttr("data-fx-chain")
+            val fxChainRaw = el.attr("data-fx-chain").trim()
+            val hasFx = fxChainRaw.isNotEmpty()
             if (hasFx) hasAnyAudioFx = true
+            val colorGradingRaw = el.attr("data-color-grading").trim()
+            val vfxChainRaw = el.attr("data-vfx-chain").trim()
+            val volVal = (el.attr("data-volume").trim().toDoubleOrNull()
+                ?: el.attr("volume").trim().toDoubleOrNull()
+                ?: 1.0).coerceIn(0.0, 3.98)
+            val fadeInSec = (StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-in")) ?: 0L) / 1000.0
+            val fadeOutSec = (StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-fade-out")) ?: 0L) / 1000.0
+            val autoDuck = el.attr("data-auto-duck").trim().let {
+                it.equals("true", ignoreCase = true) || it == "1" || it.equals("on", ignoreCase = true)
+            }
 
             val text = el.ownText().trim().ifBlank { el.text().trim() }.take(120)
             val label = buildClipLabel(domId, kind, src, subSrc, groupId, text, tag)
@@ -131,8 +142,15 @@ object StudioTimelineParser {
                 muted = el.hasAttr("muted") || el.attr("data-muted").equals("true", ignoreCase = true),
                 hasAudio = !el.attr("data-has-audio").equals("false", ignoreCase = true),
                 hasFxChain = hasFx,
-                hasColorGrading = el.hasAttr("data-color-grading"),
-                hasVfxChain = el.hasAttr("data-vfx-chain"),
+                hasColorGrading = colorGradingRaw.isNotEmpty(),
+                hasVfxChain = vfxChainRaw.isNotEmpty(),
+                volume = volVal,
+                fadeInSec = fadeInSec,
+                fadeOutSec = fadeOutSec,
+                autoDuck = autoDuck,
+                colorGradingJson = colorGradingRaw,
+                vfxChainJson = vfxChainRaw,
+                audioFxChainJson = fxChainRaw,
                 motionBlurAttr = el.attr("data-motion-blur").trim().lowercase(Locale.US),
                 zIndex = zIndex,
                 inlineStyle = inlineStyle,
@@ -156,6 +174,8 @@ object StudioTimelineParser {
             clips = clips,
             variables = variables,
             hasAnyAudioFx = hasAnyAudioFx,
+            rootColorGradingJson = compRoot.attr("data-color-grading").trim(),
+            rootVfxChainJson = compRoot.attr("data-vfx-chain").trim(),
             rootMotionBlur = rootMotionBlur,
             rootMotionBlurShutter = rootShutter,
             rootMotionBlurSamples = rootSamples,
@@ -163,6 +183,70 @@ object StudioTimelineParser {
             rawHtml = rawHtml,
             scriptBody = scriptBody,
             slideshowJson = slideshowJson,
+        )
+    }
+
+    /** Instant baseline inline CSS readback before live WebView computed style resolves. */
+    fun parseInlineStyleSnapshot(inlineStyle: String): StudioComputedStyleSnapshot {
+        val map = LinkedHashMap<String, String>()
+        for (decl in inlineStyle.split(';')) {
+            val idx = decl.indexOf(':')
+            if (idx <= 0) continue
+            val k = decl.substring(0, idx).trim().lowercase(Locale.US)
+            val v = decl.substring(idx + 1).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
+        }
+        fun numPx(raw: String?, fallback: Float): Float {
+            if (raw.isNullOrBlank()) return fallback
+            return Regex("""-?[\d.]+""").find(raw)?.value?.toFloatOrNull() ?: fallback
+        }
+        val clipPath = map["clip-path"].orEmpty()
+        var topPct = 0f; var rightPct = 0f; var bottomPct = 0f; var leftPct = 0f
+        Regex("""inset\(\s*([\d.]+)%\s*(?:([\d.]+)%)?\s*(?:([\d.]+)%)?\s*(?:([\d.]+)%)?""", RegexOption.IGNORE_CASE)
+            .find(clipPath)?.let { m ->
+                val v1 = m.groupValues[1].toFloatOrNull() ?: 0f
+                val v2 = m.groupValues[2].toFloatOrNull() ?: v1
+                val v3 = m.groupValues[3].toFloatOrNull() ?: v1
+                val v4 = m.groupValues[4].toFloatOrNull() ?: v2
+                topPct = v1; rightPct = v2; bottomPct = v3; leftPct = v4
+            }
+        val tf = map["transform"].orEmpty()
+        val rotX = Regex("""rotateX\(\s*(-?[\d.]+)deg""", RegexOption.IGNORE_CASE).find(tf)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
+        val rotY = Regex("""rotateY\(\s*(-?[\d.]+)deg""", RegexOption.IGNORE_CASE).find(tf)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
+        val persp = Regex("""perspective\(\s*([\d.]+)px""", RegexOption.IGNORE_CASE).find(tf)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
+        val rotDeg = map["rotate"]?.let { numPx(it, 0f) }
+            ?: Regex("""rotate\(\s*(-?[\d.]+)deg""", RegexOption.IGNORE_CASE).find(tf)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            ?: 0f
+        val weightRaw = map["font-weight"].orEmpty()
+        val weightInt = when (weightRaw.lowercase(Locale.US)) {
+            "normal" -> 400
+            "medium" -> 500
+            "semibold" -> 600
+            "bold" -> 700
+            "extrabold" -> 800
+            "black" -> 900
+            else -> weightRaw.toIntOrNull()?.coerceIn(100, 900) ?: 600
+        }
+        return StudioComputedStyleSnapshot(
+            colorHex = map["color"].orEmpty().ifBlank { "#ffffff" },
+            backgroundHex = map["background-color"] ?: map["background"].orEmpty(),
+            fontFamily = map["font-family"].orEmpty().trim('"', '\''),
+            fontSizePx = numPx(map["font-size"], 64f).coerceIn(10f, 320f),
+            fontWeight = weightInt,
+            letterSpacingPx = numPx(map["letter-spacing"], 0f).coerceIn(-10f, 40f),
+            textAlign = map["text-align"].orEmpty().ifBlank { "left" },
+            opacity = map["opacity"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f,
+            borderRadiusPx = numPx(map["border-radius"], 0f).coerceIn(0f, 240f),
+            mixBlendMode = map["mix-blend-mode"].orEmpty().ifBlank { "normal" },
+            boxShadow = map["box-shadow"].orEmpty(),
+            insetTopPct = topPct.coerceIn(0f, 45f),
+            insetRightPct = rightPct.coerceIn(0f, 45f),
+            insetBottomPct = bottomPct.coerceIn(0f, 45f),
+            insetLeftPct = leftPct.coerceIn(0f, 45f),
+            rotateDeg = rotDeg,
+            perspectivePx = persp,
+            rotateXDeg = rotX,
+            rotateYDeg = rotY,
         )
     }
 

@@ -75,6 +75,7 @@ internal fun StudioPreviewStage(
     useWebAudioFx: Boolean,
     reloadVersion: Int,
     showSafeArea: Boolean,
+    showGrid: Boolean = false,
     proxyTranscoder: StudioPreviewProxyTranscoder?,
     conflict: StudioExternalChangeConflict?,
     onKeepLocalEdits: () -> Unit,
@@ -243,26 +244,44 @@ internal fun StudioPreviewStage(
                 },
             )
 
-            // Safe area guide overlay (90% action safe / 80% title safe)
-            if (showSafeArea) {
+            // Safe area guide overlay (90% action safe / 80% title safe) & optional Rule-of-Thirds grid
+            if (showSafeArea || showGrid) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                    val ax = size.width * 0.05f
-                    val ay = size.height * 0.05f
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.28f),
-                        topLeft = Offset(ax, ay),
-                        size = Size(size.width * 0.90f, size.height * 0.90f),
-                        style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
-                    )
-                    val tx = size.width * 0.10f
-                    val ty = size.height * 0.10f
-                    drawRect(
-                        color = Color(0xFF38BDF8).copy(alpha = 0.32f),
-                        topLeft = Offset(tx, ty),
-                        size = Size(size.width * 0.80f, size.height * 0.80f),
-                        style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
-                    )
+                    if (showGrid) {
+                        val gridColor = Color.White.copy(alpha = 0.22f)
+                        val stroke = 0.8.dp.toPx()
+                        // Rule of thirds vertical & horizontal lines
+                        drawLine(gridColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), stroke)
+                        drawLine(gridColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), stroke)
+                        drawLine(gridColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), stroke)
+                        drawLine(gridColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), stroke)
+                        // Subtle center crosshair
+                        val cx = size.width * 0.5f
+                        val cy = size.height * 0.5f
+                        val arm = 10.dp.toPx()
+                        val centerColor = Color(0xFF38BDF8).copy(alpha = 0.45f)
+                        drawLine(centerColor, Offset(cx - arm, cy), Offset(cx + arm, cy), 1.dp.toPx())
+                        drawLine(centerColor, Offset(cx, cy - arm), Offset(cx, cy + arm), 1.dp.toPx())
+                    }
+                    if (showSafeArea) {
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        val ax = size.width * 0.05f
+                        val ay = size.height * 0.05f
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.28f),
+                            topLeft = Offset(ax, ay),
+                            size = Size(size.width * 0.90f, size.height * 0.90f),
+                            style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
+                        )
+                        val tx = size.width * 0.10f
+                        val ty = size.height * 0.10f
+                        drawRect(
+                            color = Color(0xFF38BDF8).copy(alpha = 0.32f),
+                            topLeft = Offset(tx, ty),
+                            size = Size(size.width * 0.80f, size.height * 0.80f),
+                            style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
+                        )
+                    }
                 }
             }
 
@@ -334,10 +353,22 @@ private fun buildInjectedPreviewHtml(
     muteMedia: Boolean,
     useWebAudioFx: Boolean,
 ): String {
-    val fxScript = if (useWebAudioFx) {
-        "<script src=\"https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}hf-audio-fx.js\"></script>\n"
-    } else {
-        ""
+    val lower = rawHtml.lowercase()
+    val rtPrefix = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}"
+    val runtimeScripts = buildString {
+        if (lower.contains("pretext") || lower.contains("fittextfontsize")) {
+            append("<script data-pi-runtime=\"pretext\" src=\"${rtPrefix}hf-pretext.js\"></script>\n")
+        }
+        if (lower.contains("data-color-grading") || lower.contains("hf-color-group")) {
+            append("<script data-pi-runtime=\"color-grading\" src=\"${rtPrefix}hf-color-grading.js\"></script>\n")
+            append("<script data-pi-runtime=\"color-grading-init\">try{if(window.__piHfColorGrading&&window.__piHfColorGrading.installAuthoredOpacityCapture){window.__piHfColorGrading.installAuthoredOpacityCapture();}}catch(_){}</script>\n")
+        }
+        if (lower.contains("data-vfx-chain")) {
+            append("<script data-pi-runtime=\"vfx\" src=\"${rtPrefix}hf-vfx.js\"></script>\n")
+        }
+        if (useWebAudioFx || lower.contains("data-fx-chain")) {
+            append("<script data-pi-runtime=\"audio-fx\" src=\"${rtPrefix}hf-audio-fx.js\"></script>\n")
+        }
     }
     val bridgeScript = StudioOverlayGeometryJs.buildInjectionScript(
         logicalWidth = width,
@@ -347,7 +378,7 @@ private fun buildInjectedPreviewHtml(
         muteMediaElements = muteMedia,
         enableWebAudioFx = useWebAudioFx,
     )
-    val injection = "$fxScript$bridgeScript\n"
+    val injection = "$runtimeScripts$bridgeScript\n"
     // If this is a `<template>` sub-composition file, unwrap its inner HTML into a preview document
     if (!rawHtml.contains("<html", ignoreCase = true) && rawHtml.contains("<template", ignoreCase = true)) {
         val inner = rawHtml

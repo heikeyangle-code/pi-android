@@ -1194,6 +1194,19 @@ fun PiRoot() {
                     }
                 },
             )
+            app.pi.ui.studio.PiStudioHost(
+                isChatForeground = current == PiRoute.Chat && overlayState == null,
+                onSendToAi = { prompt ->
+                    closeOverlay()
+                    backStack.popToRoot(PiRoute.Chat)
+                    val existing = session.composerDraft.text.value.trim()
+                    session.composerDraft.text.value = when {
+                        existing.isEmpty() -> prompt
+                        existing.contains(prompt) -> existing
+                        else -> "$prompt\n$existing"
+                    }
+                },
+            )
             ExtensionUiHost(
                 session = session,
                 snackbarBottomPadding = maxOf(

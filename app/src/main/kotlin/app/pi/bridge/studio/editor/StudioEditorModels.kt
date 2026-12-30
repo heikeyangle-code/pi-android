@@ -49,6 +49,13 @@ data class StudioTimelineClip(
     val hasFxChain: Boolean = false,
     val hasColorGrading: Boolean = false,
     val hasVfxChain: Boolean = false,
+    val volume: Double = 1.0,
+    val fadeInSec: Double = 0.0,
+    val fadeOutSec: Double = 0.0,
+    val autoDuck: Boolean = false,
+    val colorGradingJson: String = "",
+    val vfxChainJson: String = "",
+    val audioFxChainJson: String = "",
     val motionBlurAttr: String = "",
     val zIndex: Int = 0,
     val inlineStyle: String = "",
@@ -56,6 +63,39 @@ data class StudioTimelineClip(
 ) {
     val endMs: Long get() = startMs + durationMs
 }
+
+@Immutable
+data class StudioComputedStyleSnapshot(
+    val colorHex: String = "#ffffff",
+    val backgroundHex: String = "",
+    val fontFamily: String = "",
+    val fontSizePx: Float = 64f,
+    val fontWeight: Int = 600,
+    val letterSpacingPx: Float = 0f,
+    val textAlign: String = "left",
+    val opacity: Float = 1f,
+    val borderRadiusPx: Float = 0f,
+    val mixBlendMode: String = "normal",
+    val boxShadow: String = "",
+    val insetTopPct: Float = 0f,
+    val insetRightPct: Float = 0f,
+    val insetBottomPct: Float = 0f,
+    val insetLeftPct: Float = 0f,
+    val rotateDeg: Float = 0f,
+    val perspectivePx: Float = 0f,
+    val rotateXDeg: Float = 0f,
+    val rotateYDeg: Float = 0f,
+)
+
+@Immutable
+data class StudioScopeHistogram(
+    val red: List<Float> = emptyList(),
+    val green: List<Float> = emptyList(),
+    val blue: List<Float> = emptyList(),
+    val luma: List<Float> = emptyList(),
+    val avgLuma: Float = 0.5f,
+    val peakPct: Float = 0f,
+)
 
 @Immutable
 data class StudioVariableDecl(
@@ -78,6 +118,8 @@ data class StudioParsedComposition(
     val clips: List<StudioTimelineClip>,
     val variables: List<StudioVariableDecl>,
     val hasAnyAudioFx: Boolean,
+    val rootColorGradingJson: String = "",
+    val rootVfxChainJson: String = "",
     val rootMotionBlur: String,
     val rootMotionBlurShutter: Double,
     val rootMotionBlurSamples: Int,
@@ -185,6 +227,7 @@ data class StudioCatalogItem(
     val category: String,
     val description: String,
     val tags: List<String> = emptyList(),
+    val previewUrl: String = "",
 )
 
 @Immutable

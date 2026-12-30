@@ -4,15 +4,20 @@ import android.content.Context
 import org.brotli.dec.BrotliInputStream
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.io.File
-import java.util.Locale
 
 /**
- * 100% offline unpacker for the 461 official upstream HyperFrames registry items
+ * 100% offline unpacker for all 461 official upstream HyperFrames v0.10.82 registry items
  * (`catalog-index.json` + Brotli-compressed `registry-bundle.json.br`) and 19 bundled SFX.
  *
- * Installs real template/component files honoring `hyperframes.json#paths` and atomically
- * records installed provenance into `hyperframes.json#registryItems[]` (1:1 upstream `add`).
+ * Strictly follows upstream `packages/cli/src/commands/add.ts`:
+ *  - Reads each item's `registry-item.json` `files[]` manifest and honors exact `target` paths.
+ *  - Remaps `compositions/` -> `hyperframes.json#paths.blocks` and `compositions/components/`
+ *    -> `hyperframes.json#paths.components`, preserving nested subdirectories (never flattening).
+ *  - Resolves `primaryInstalledTarget` (`hyperframes:snippet` -> `hyperframes:composition` -> first)
+ *    and inspects `<template>` `[data-composition-id]` / `data-duration` for clean mounting.
+ *  - Records provenance into `hyperframes.json#registryItems[]`.
  */
 object StudioRegistryUnpacker {
 
@@ -51,6 +56,7 @@ object StudioRegistryUnpacker {
                             category = tags.firstOrNull() ?: type,
                             description = o.optString("description", ""),
                             tags = tags,
+                            previewUrl = o.optString("preview", "").trim(),
                         ),
                     )
                 }
@@ -89,14 +95,46 @@ object StudioRegistryUnpacker {
         val ok: Boolean,
         val name: String,
         val entryRelativePath: String? = null,
+        val compositionId: String? = null,
+        val durationSec: Double? = null,
+        val isMountableSubComposition: Boolean = false,
         val filesWritten: List<String> = emptyList(),
         val error: String? = null,
     )
 
+    /** Upstream `packages/cli/src/commands/add.ts#remapTarget` 1:1 port. */
+    internal fun remapTarget(
+        rawType: String,
+        originalTarget: String,
+        blocksDir: String,
+        componentsDir: String,
+    ): String {
+        val cleanTarget = originalTarget.trim().replace('\\', '/').trimStart('/')
+        val cleanBlocks = blocksDir.trimEnd('/')
+        val cleanComponents = componentsDir.trimEnd('/')
+        return when (rawType) {
+            "hyperframes:block" -> {
+                if (cleanTarget.startsWith("compositions/")) {
+                    "$cleanBlocks/${cleanTarget.removePrefix("compositions/")}"
+                } else {
+                    cleanTarget
+                }
+            }
+            "hyperframes:component" -> {
+                if (cleanTarget.startsWith("compositions/components/")) {
+                    "$cleanComponents/${cleanTarget.removePrefix("compositions/components/")}"
+                } else {
+                    cleanTarget
+                }
+            }
+            else -> cleanTarget
+        }
+    }
+
     /**
      * Decompresses `registry-bundle.json.br` offline, extracts every file belonging to [itemName]
-     * into `<projectDir>/<paths.components|paths.blocks>/<itemName>/`, and records provenance in
-     * `hyperframes.json#registryItems[]`.
+     * with full upstream target remapping & nested subdirectory preservation, and records
+     * provenance in `hyperframes.json#registryItems[]`.
      */
     fun installRegistryItem(
         context: Context,
@@ -110,35 +148,88 @@ object StudioRegistryUnpacker {
         val filesObj = entry.optJSONObject("files")
             ?: return InstallResult(false, itemName, error = "No files in registry entry: $itemName")
         val rawType = entry.optString("type", "hyperframes:component")
-        val isComponent = rawType.endsWith("component", ignoreCase = true)
-
         val (blocksDir, componentsDir, _) = StudioProjectScanner.readHyperframesPaths(projectDir)
-        val destBaseRel = if (isComponent) "$componentsDir/$itemName" else "$blocksDir/$itemName"
-        val destBase = File(projectDir, destBaseRel).apply { mkdirs() }
+
+        // Parse upstream `registry-item.json` manifest when present to get exact `target` paths and primary entry
+        val manifestObj = filesObj.optString("registry-item.json", "").takeIf { it.isNotBlank() }?.let {
+            runCatching { JSONObject(it) }.getOrNull()
+        }
+        val manifestFiles = manifestObj?.optJSONArray("files")
+        val targetBySourcePath = LinkedHashMap<String, Pair<String, String>>() // sourcePath -> (remappedTarget, fileType)
+        if (manifestFiles != null) {
+            for (i in 0 until manifestFiles.length()) {
+                val f = manifestFiles.optJSONObject(i) ?: continue
+                val srcPath = f.optString("path", "").trim().replace('\\', '/').trimStart('/')
+                val rawTarget = f.optString("target", "").trim().replace('\\', '/').trimStart('/')
+                val fType = f.optString("type", "")
+                if (srcPath.isNotEmpty() && rawTarget.isNotEmpty() && !rawTarget.contains("..")) {
+                    val remapped = remapTarget(rawType, rawTarget, blocksDir, componentsDir)
+                    targetBySourcePath[srcPath] = remapped to fType
+                }
+            }
+        }
 
         val written = ArrayList<String>()
-        var entryHtmlRel: String? = null
+        var snippetTarget: String? = null
+        var compTarget: String? = null
+        var fallbackHtmlTarget: String? = null
+        var primaryHtmlContent: String? = null
+
+        val canonicalRoot = projectDir.canonicalFile
         val keys = filesObj.keys()
         while (keys.hasNext()) {
             val rawRel = keys.next().trim().replace('\\', '/').trimStart('/')
-            if (rawRel.isEmpty() || rawRel.contains("..")) continue
+            if (rawRel.isEmpty() || rawRel.contains("..") || rawRel == "registry-item.json" || rawRel == "TEMPLATE.md") continue
             val content = filesObj.optString(rawRel, "")
-            val leafName = rawRel.substringAfterLast('/')
-            val outFile = File(destBase, leafName)
+            val mapped = targetBySourcePath[rawRel]
+            val targetRel = when {
+                mapped != null -> mapped.first
+                rawType == "hyperframes:example" -> "$blocksDir/$itemName/$rawRel"
+                rawType == "hyperframes:component" -> "$componentsDir/$itemName/$rawRel"
+                else -> "$blocksDir/$itemName/$rawRel"
+            }
+            if (targetRel.contains("..")) continue
+            val outFile = File(projectDir, targetRel)
+            // Enforce directory containment
+            if (!outFile.canonicalFile.path.startsWith(canonicalRoot.path)) continue
+            outFile.parentFile?.mkdirs()
             StudioAtomicFileStore.writeTextAtomic(outFile, content)
-            val projectRel = "$destBaseRel/$leafName"
-            written.add(projectRel)
-            if (entryHtmlRel == null && (leafName.equals("index.html", ignoreCase = true) || leafName.endsWith(".html", ignoreCase = true))) {
-                entryHtmlRel = projectRel
+            written.add(targetRel)
+
+            val fType = mapped?.second.orEmpty()
+            if (fType == "hyperframes:snippet" && snippetTarget == null) {
+                snippetTarget = targetRel
+                primaryHtmlContent = content
+            } else if (fType == "hyperframes:composition" && compTarget == null) {
+                compTarget = targetRel
+                if (primaryHtmlContent == null) primaryHtmlContent = content
+            } else if (fallbackHtmlTarget == null && targetRel.endsWith(".html", ignoreCase = true) && !targetRel.endsWith("/demo.html", ignoreCase = true)) {
+                fallbackHtmlTarget = targetRel
+                if (primaryHtmlContent == null) primaryHtmlContent = content
             }
         }
-        if (entryHtmlRel != null) {
-            StudioProjectScanner.recordRegistryItemInConfig(projectDir, itemName, rawType, entryHtmlRel)
+
+        val primaryTarget = snippetTarget ?: compTarget ?: fallbackHtmlTarget ?: written.firstOrNull()
+        var compId: String? = null
+        var durSec: Double? = null
+        var mountable = false
+        if (primaryHtmlContent != null) {
+            val inspected = inspectInstalledHtml(primaryHtmlContent)
+            compId = inspected.first
+            durSec = inspected.second
+            mountable = compId != null
+        }
+
+        if (primaryTarget != null) {
+            StudioProjectScanner.recordRegistryItemInConfig(projectDir, itemName, rawType, primaryTarget)
         }
         return InstallResult(
             ok = written.isNotEmpty(),
             name = itemName,
-            entryRelativePath = entryHtmlRel,
+            entryRelativePath = primaryTarget,
+            compositionId = compId,
+            durationSec = durSec,
+            isMountableSubComposition = mountable,
             filesWritten = written,
             error = if (written.isEmpty()) "No files extracted" else null,
         )
@@ -163,6 +254,19 @@ object StudioRegistryUnpacker {
     fun clearMemoryCaches() {
         cachedBundleJson = null
     }
+
+    /** Mirrors upstream `componentMount` / `compositionRootId` from `packages/cli/src/commands/add.ts`. */
+    internal fun inspectInstalledHtml(html: String): Pair<String?, Double?> = runCatching {
+        val doc = Jsoup.parse(html)
+        val tpl = doc.selectFirst("template")
+        val searchRoot = tpl?.let { Jsoup.parseBodyFragment(it.html()).body() } ?: doc
+        val compEl = searchRoot.selectFirst("[data-composition-id]")
+        val id = compEl?.attr("data-composition-id")?.trim()?.takeIf { it.isNotEmpty() }
+        val durRaw = doc.selectFirst("html")?.attr("data-composition-duration")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: compEl?.attr("data-duration")?.trim()?.takeIf { it.isNotEmpty() }
+        val durMs = durRaw?.let { app.pi.bridge.studio.StudioTimelineParsingHelpers.parseDurationMs(it) }
+        id to durMs?.let { it / 1000.0 }
+    }.getOrDefault(null to null)
 
     private fun loadBundle(context: Context): JSONObject? {
         cachedBundleJson?.let { return it }

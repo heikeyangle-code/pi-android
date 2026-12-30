@@ -38,6 +38,7 @@ internal object PiMemoryTrimmer {
         RowHeightCache.shared.clear()
         PiRichBlockHeightCache.clear()
         MediaExecutionScheduler.clearCaches(aggressive = false)
+        runCatching { app.pi.ui.studio.PiStudioController.trimMemory(aggressive = false) }
     }
 
     /**
@@ -56,6 +57,7 @@ internal object PiMemoryTrimmer {
             MediaExecutionScheduler.clearCaches(aggressive = false)
             runCatching { HeadlessBrowserEngine.trimMemory(aggressive = false) }
             runCatching { PiStudioEngine.trimMemory(PiApplication.context, aggressive = false) }
+            runCatching { app.pi.ui.studio.PiStudioController.trimMemory(aggressive = false) }
         }
         if (
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
@@ -75,6 +77,7 @@ internal object PiMemoryTrimmer {
             app.pi.update.AppUpdater.clearCache()
             runCatching { HeadlessBrowserEngine.trimMemory(aggressive = true) }
             runCatching { PiStudioEngine.trimMemory(PiApplication.context, aggressive = true) }
+            runCatching { app.pi.ui.studio.PiStudioController.trimMemory(aggressive = true) }
             runCatching { DeviceShizuku.unbindIfBound(PiApplication.context) }
         }
     }

@@ -430,6 +430,33 @@ internal fun WorkspaceViewer(
             ),
             color = MaterialTheme.colorScheme.surface,
         ) {
+            val studioCapStore = remember(context) { app.pi.bridge.DeviceCapabilityStore.get(context) }
+            val studioCapEnabled = remember(studioCapStore) {
+                studioCapStore.isExtensionEnabled() && studioCapStore.isEnabled(app.pi.bridge.DeviceCapability.VideoEngine)
+            }
+            val studioOpenTarget by produceState<Pair<File, String>?>(
+                initialValue = null,
+                key1 = target.file.absolutePath,
+                key2 = studioCapEnabled,
+            ) {
+                value = if (!studioCapEnabled || !isHtml) {
+                    null
+                } else {
+                    withContext(Dispatchers.IO) {
+                        val isComp = app.pi.bridge.studio.editor.StudioProjectScanner.htmlContainsCompositionMarker(target.file)
+                        if (!isComp) null
+                        else {
+                            val root = app.pi.bridge.studio.editor.StudioProjectScanner.findNearestProjectRoot(target.file)
+                                ?: target.file.parentFile
+                            if (root != null) {
+                                val rel = runCatching { target.file.relativeTo(root).path.replace(File.separatorChar, '/') }
+                                    .getOrDefault(target.file.name)
+                                root to rel
+                            } else null
+                        }
+                    }
+                }
+            }
             Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
                 ViewerTopBar(
                     name = target.file.name,
@@ -443,6 +470,11 @@ internal fun WorkspaceViewer(
                     hasPreviewToggle = hasRichPreviewToggle && (!isMarkdown || opened is WorkspaceOpen.Text),
                     richPreview = richPreview,
                     onToggleRichPreview = { richPreview = !richPreview },
+                    onOpenInStudio = studioOpenTarget?.let { (projRoot, relHtml) ->
+                        {
+                            app.pi.ui.studio.PiStudioController.openProject(context, projRoot, relHtml)
+                        }
+                    },
                     onBack = { leave() },
                     onEdit = { beginEdit() },
                     onSave = { save() },
@@ -610,6 +642,7 @@ private fun ViewerTopBar(
     hasPreviewToggle: Boolean,
     richPreview: Boolean,
     onToggleRichPreview: () -> Unit,
+    onOpenInStudio: (() -> Unit)? = null,
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onSave: () -> Unit,
@@ -722,6 +755,30 @@ private fun ViewerTopBar(
                 else -> {
                     val isDark = PiTheme.isDark
                     val pillBorderColor = palette.borderMuted.copy(alpha = if (isDark) 0.55f else 0.72f)
+                    if (onOpenInStudio != null) {
+                        Box(
+                            modifier = Modifier
+                                .piInteractiveSurface(
+                                    depth = PiDepth.Flat,
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = palette.accent.copy(alpha = 0.14f),
+                                    borderColor = palette.accent.copy(alpha = 0.45f),
+                                    borderWidth = PiSpacing.hairlineThin,
+                                    pressedScale = PiMotion.pressScale,
+                                    haptic = PiHaptic.Tick,
+                                    onClick = onOpenInStudio,
+                                ),
+                            propagateMinConstraints = true,
+                        ) {
+                            Text(
+                                tr("Studio 打开", "Open Studio"),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = PiTheme.text.meta.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (hasPreviewToggle) {
                         Box(
                             modifier = Modifier

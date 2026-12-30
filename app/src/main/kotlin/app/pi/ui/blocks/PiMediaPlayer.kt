@@ -620,6 +620,23 @@ internal fun PiMediaPlayerDialog(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            val capStore = remember(context) { app.pi.bridge.DeviceCapabilityStore.get(context) }
+                            val videoEngineEnabled = remember(capStore) {
+                                capStore.isExtensionEnabled() && capStore.isEnabled(app.pi.bridge.DeviceCapability.VideoEngine)
+                            }
+                            val studioProjectRoot by androidx.compose.runtime.produceState<File?>(
+                                initialValue = null,
+                                key1 = file.absolutePath,
+                                key2 = videoEngineEnabled,
+                            ) {
+                                value = if (!videoEngineEnabled || isAudio) {
+                                    null
+                                } else {
+                                    withContext(Dispatchers.IO) {
+                                        app.pi.bridge.studio.editor.StudioProjectScanner.findNearestProjectRoot(file)
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .height(38.dp)
@@ -629,6 +646,25 @@ internal fun PiMediaPlayerDialog(
                                     .padding(horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val projectRoot = studioProjectRoot
+                                if (projectRoot != null) {
+                                    MediaChromeIconButton(
+                                        icon = PiIcons.Clapperboard,
+                                        contentDescription = tr("在 Studio 编辑", "Edit in Studio"),
+                                        tint = fg,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onDismiss()
+                                            app.pi.ui.studio.PiStudioController.openProject(context, projectRoot)
+                                        },
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(0.75.dp)
+                                            .height(16.dp)
+                                            .background(glassBorder),
+                                    )
+                                }
                                 MediaChromeIconButton(
                                     icon = PiIcons.Download,
                                     contentDescription = tr("保存到相册", "Save to Gallery"),

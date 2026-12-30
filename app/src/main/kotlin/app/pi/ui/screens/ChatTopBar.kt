@@ -100,6 +100,7 @@ internal fun ChatTopBar(
     engineLabel: String,
     sessionTitle: String?,
     workspaceName: String? = null,
+    workspaceHostPath: String? = null,
     extensionTitle: String? = null,
     searchOpen: Boolean,
     scrolled: Boolean,
@@ -299,6 +300,7 @@ internal fun ChatTopBar(
             engineLabel = engineLabel,
             sessionTitle = sessionTitle,
             workspaceName = workspaceName,
+            workspaceHostPath = workspaceHostPath,
             searchOpen = searchOpen,
             toolsExpanded = toolsExpanded,
             toolDisplayMode = toolDisplayMode,
@@ -512,6 +514,7 @@ private fun ChatCommandCenterSheet(
     engineLabel: String,
     sessionTitle: String?,
     workspaceName: String?,
+    workspaceHostPath: String?,
     searchOpen: Boolean,
     toolsExpanded: Boolean,
     toolDisplayMode: String,
@@ -694,6 +697,46 @@ private fun ChatCommandCenterSheet(
                         onClick = {
                             onDismiss()
                             HeadlessBrowserEngine.openOverlay()
+                        },
+                    )
+                }
+            }
+
+            // 视频工作室（Studio）入口（仅当用户在「设置 → 设备能力」启用硬件视频引擎时出现，零耦合）
+            val videoEngineEnabled = remember(capStore, capVersion) {
+                capStore.isExtensionEnabled() && capStore.isEnabled(DeviceCapability.VideoEngine)
+            }
+            if (videoEngineEnabled) {
+                val studioState by app.pi.ui.studio.PiStudioController.state.collectAsStateWithLifecycle()
+                val activeProject = studioState.project
+                ActionGroupCard(title = tr("视频工作室 (Studio)", "Video Studio")) {
+                    SheetActionRow(
+                        icon = PiIcons.Clapperboard,
+                        label = if (activeProject != null && studioState.mode != app.pi.ui.studio.StudioMode.Closed) {
+                            tr("返回视频工作室 · ${activeProject.name}", "Return to Studio · ${activeProject.name}")
+                        } else {
+                            tr("打开视频工作室", "Open Video Studio")
+                        },
+                        subtitle = tr(
+                            "导入素材粗剪、可视化精修，并与 AI 实时双向协作",
+                            "Import clips, visually edit timelines, and collaborate live with AI",
+                        ),
+                        trailingBadge = if (studioState.exportJob.isRunning) {
+                            "${studioState.exportJob.progress}%"
+                        } else {
+                            null
+                        },
+                        showChevron = !studioState.exportJob.isRunning,
+                        onClick = {
+                            onDismiss()
+                            val targetWorkspace = workspaceHostPath
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { java.io.File(it) }
+                                ?: app.pi.runtime.PiPaths(
+                                    context.filesDir,
+                                    java.io.File(context.applicationInfo.nativeLibraryDir),
+                                ).projectsRoot
+                            app.pi.ui.studio.PiStudioController.openWorkspace(context, targetWorkspace)
                         },
                     )
                 }

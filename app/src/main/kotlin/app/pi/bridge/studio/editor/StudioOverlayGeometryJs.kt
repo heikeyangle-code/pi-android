@@ -132,18 +132,60 @@ internal object StudioOverlayGeometryJs {
       if (!audioCtx) audioCtx = new AC();
       if (audioCtx.state === "suspended") audioCtx.resume();
       var src = audioCtx.createMediaElementSource(el);
-      if (window.__piHfAudioFx && typeof window.__piHfAudioFx.parseAudioFxChain === "function" && typeof window.__piHfAudioFx.buildFxChain === "function") {
-        var parsed = window.__piHfAudioFx.parseAudioFxChain(fxRaw);
-        if (parsed && parsed.length > 0) {
-          var chain = window.__piHfAudioFx.buildFxChain(audioCtx, parsed);
-          src.connect(chain.input);
-          chain.output.connect(audioCtx.destination);
-          wiredMedia.set(el, chain);
+      wiredMedia.set(el, "pending");
+      var fxApi = window.__piHfAudioFx;
+      if (fxApi && typeof fxApi.parseAudioFxChain === "function" && typeof fxApi.buildFxChain === "function") {
+        var parsed = fxApi.parseAudioFxChain(fxRaw);
+        if (parsed && Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
+          var wire = function() {
+            try {
+              var chain = fxApi.buildFxChain(audioCtx, parsed, state.playheadMs / 1000);
+              src.connect(chain.input);
+              chain.output.connect(audioCtx.destination);
+              wiredMedia.set(el, chain);
+            } catch (_) {
+              try { src.connect(audioCtx.destination); } catch (__) {}
+              wiredMedia.set(el, true);
+            }
+          };
+          if (typeof fxApi.chainNeedsWorklets === "function" && fxApi.chainNeedsWorklets(parsed) && typeof fxApi.ensureAudioFxWorklets === "function") {
+            Promise.resolve(fxApi.ensureAudioFxWorklets(audioCtx, parsed)).then(wire, wire);
+            return;
+          }
+          wire();
           return;
         }
       }
       src.connect(audioCtx.destination);
       wiredMedia.set(el, true);
+    } catch (_) {}
+  }
+
+  // Live upstream WebGL2 Color Grading & VFX runtime holders (0ms overhead when unused)
+  var colorGradingRuntime = null;
+  var vfxInited = false;
+  function paintLiveColorAndVfx(sec) {
+    try {
+      if (window.__piHfColorGrading && typeof window.__piHfColorGrading.createColorGradingRuntime === "function") {
+        if (!colorGradingRuntime) {
+          colorGradingRuntime = window.__piHfColorGrading.createColorGradingRuntime();
+        }
+        if (colorGradingRuntime) {
+          if (typeof colorGradingRuntime.redraw === "function") colorGradingRuntime.redraw();
+          if (typeof colorGradingRuntime.flushDeferredVideos === "function") colorGradingRuntime.flushDeferredVideos();
+        }
+      }
+    } catch (_) {}
+    try {
+      if (window.__piHfVfx && typeof window.__piHfVfx.initVfx === "function") {
+        if (!vfxInited) {
+          vfxInited = true;
+          window.__piHfVfx.initVfx(document.body || document.documentElement, window.__HF_FPS || 30);
+        }
+        if (typeof window.__piHfVfx.paintVfx === "function") {
+          window.__piHfVfx.paintVfx(sec, { engineMode: false });
+        }
+      }
     } catch (_) {}
   }
 
@@ -255,6 +297,9 @@ internal object StudioOverlayGeometryJs {
     // 4. Optional custom frame seek hooks
     try { if (typeof window.__hfSeek === "function") window.__hfSeek(sec); } catch (_) {}
     try { if (typeof window.__hyperframesSeek === "function") window.__hyperframesSeek(sec); } catch (_) {}
+
+    // 5. Paint live upstream WebGL2 Color Grading & VFX overlays
+    paintLiveColorAndVfx(sec);
   }
 
   function rafLoop(ts) {
@@ -446,6 +491,131 @@ internal object StudioOverlayGeometryJs {
       (Math.abs(dRotateDeg) > 0.01 ? (" rotate(" + dRotateDeg.toFixed(2) + "deg)") : "") +
       ((Math.abs(scaleX - 1) > 0.001 || Math.abs(scaleY - 1) > 0.001) ? (" scale(" + scaleX.toFixed(3) + ", " + scaleY.toFixed(3) + ")") : "");
     el.style.transform = base ? (extra + " " + base) : extra;
+  };
+
+  function rgbToHex(cssColor) {
+    if (!cssColor || cssColor === "transparent" || cssColor === "rgba(0, 0, 0, 0)") return "";
+    if (cssColor.charAt(0) === "#") return cssColor;
+    var m = String(cssColor).match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return "";
+    if (m[4] !== undefined && parseFloat(m[4]) <= 0.01) return "";
+    var h = function(n) { var s = Math.max(0, Math.min(255, parseInt(n, 10) || 0)).toString(16); return s.length < 2 ? "0" + s : s; };
+    return "#" + h(m[1]) + h(m[2]) + h(m[3]);
+  }
+
+  window.__piEditorReadComputedStyle = function(hfId, domId) {
+    var el = findById(hfId, domId);
+    if (!el) return "null";
+    var cs = window.getComputedStyle(el);
+    var clip = cs.clipPath || el.style.clipPath || "";
+    var topPct = 0, rightPct = 0, bottomPct = 0, leftPct = 0;
+    var im = clip.match(/inset\(\s*([\d.]+)%(?:\s+([\d.]+)%)?(?:\s+([\d.]+)%)?(?:\s+([\d.]+)%)?/i);
+    if (im) {
+      topPct = parseFloat(im[1]) || 0;
+      rightPct = im[2] !== undefined ? (parseFloat(im[2]) || 0) : topPct;
+      bottomPct = im[3] !== undefined ? (parseFloat(im[3]) || 0) : topPct;
+      leftPct = im[4] !== undefined ? (parseFloat(im[4]) || 0) : rightPct;
+    }
+    var inlineTf = el.style.transform || "";
+    var rxM = inlineTf.match(/rotateX\(\s*(-?[\d.]+)deg/i);
+    var ryM = inlineTf.match(/rotateY\(\s*(-?[\d.]+)deg/i);
+    var pM = inlineTf.match(/perspective\(\s*([\d.]+)px/i);
+    var rotDeg = parseAngleDeg(cs.rotate) + rotationDegFromMatrix(cs.transform);
+    return JSON.stringify({
+      colorHex: rgbToHex(cs.color) || "#ffffff",
+      backgroundHex: rgbToHex(cs.backgroundColor) || "",
+      fontFamily: (cs.fontFamily || "").split(",")[0].replace(/['"]/g, "").trim(),
+      fontSizePx: parseFloat(cs.fontSize) || 64,
+      fontWeight: parseInt(cs.fontWeight, 10) || 600,
+      letterSpacingPx: isFinite(parseFloat(cs.letterSpacing)) ? parseFloat(cs.letterSpacing) : 0,
+      textAlign: cs.textAlign || "left",
+      opacity: isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : 1,
+      borderRadiusPx: parseFloat(cs.borderRadius) || 0,
+      mixBlendMode: cs.mixBlendMode || "normal",
+      boxShadow: cs.boxShadow && cs.boxShadow !== "none" ? cs.boxShadow : "",
+      insetTopPct: topPct,
+      insetRightPct: rightPct,
+      insetBottomPct: bottomPct,
+      insetLeftPct: leftPct,
+      rotateDeg: rotDeg,
+      perspectivePx: pM ? (parseFloat(pM[1]) || 0) : 0,
+      rotateXDeg: rxM ? (parseFloat(rxM[1]) || 0) : 0,
+      rotateYDeg: ryM ? (parseFloat(ryM[1]) || 0) : 0
+    });
+  };
+
+  // Real 32-bin RGB + Rec.709 Luma pixel histogram sampled from the active preview frame
+  var scopeCanvas = null;
+  window.__piEditorSampleScope = function() {
+    try {
+      var W = 64, H = 36;
+      if (!scopeCanvas) {
+        scopeCanvas = document.createElement("canvas");
+        scopeCanvas.width = W;
+        scopeCanvas.height = H;
+      }
+      var ctx = scopeCanvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return "null";
+      var root = document.querySelector("[data-composition-id]") || document.body;
+      var bg = window.getComputedStyle(root).backgroundColor || "#000000";
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+      // Prefer grading canvas > active video > active img
+      var mediaList = document.querySelectorAll("canvas[id^='__hf_color_grading_'], canvas[data-vfx-canvas], video, img");
+      for (var i = 0; i < mediaList.length; i++) {
+        var m = mediaList[i];
+        if (m === scopeCanvas) continue;
+        var cs = window.getComputedStyle(m);
+        if (cs.visibility === "hidden" || cs.display === "none" || parseFloat(cs.opacity || "1") < 0.02) continue;
+        var tag = m.tagName.toLowerCase();
+        if (tag === "video" && m.readyState < 2) continue;
+        if (tag === "img" && (!m.complete || m.naturalWidth === 0)) continue;
+        if (tag === "canvas" && (m.width === 0 || m.height === 0)) continue;
+        try { ctx.drawImage(m, 0, 0, W, H); } catch (_) {}
+      }
+      var img = ctx.getImageData(0, 0, W, H).data;
+      var BINS = 32;
+      var rH = new Array(BINS).fill(0);
+      var gH = new Array(BINS).fill(0);
+      var bH = new Array(BINS).fill(0);
+      var lH = new Array(BINS).fill(0);
+      var total = W * H;
+      var lumaSum = 0;
+      var peak = 0;
+      for (var p = 0; p < img.length; p += 4) {
+        var r = img[p], g = img[p + 1], b = img[p + 2];
+        var y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        lumaSum += y / 255;
+        if (y > peak) peak = y;
+        rH[Math.min(BINS - 1, r >> 3)]++;
+        gH[Math.min(BINS - 1, g >> 3)]++;
+        bH[Math.min(BINS - 1, b >> 3)]++;
+        lH[Math.min(BINS - 1, (y | 0) >> 3)]++;
+      }
+      var maxBin = 1;
+      for (var k = 0; k < BINS; k++) {
+        if (rH[k] > maxBin) maxBin = rH[k];
+        if (gH[k] > maxBin) maxBin = gH[k];
+        if (bH[k] > maxBin) maxBin = bH[k];
+        if (lH[k] > maxBin) maxBin = lH[k];
+      }
+      for (var k2 = 0; k2 < BINS; k2++) {
+        rH[k2] = +(rH[k2] / maxBin).toFixed(3);
+        gH[k2] = +(gH[k2] / maxBin).toFixed(3);
+        bH[k2] = +(bH[k2] / maxBin).toFixed(3);
+        lH[k2] = +(lH[k2] / maxBin).toFixed(3);
+      }
+      return JSON.stringify({
+        red: rH,
+        green: gH,
+        blue: bH,
+        luma: lH,
+        avgLuma: +(lumaSum / total).toFixed(3),
+        peakPct: +(peak / 255).toFixed(3)
+      });
+    } catch (_) {
+      return "null";
+    }
   };
 
   window.addEventListener("resize", applyStageScale);
