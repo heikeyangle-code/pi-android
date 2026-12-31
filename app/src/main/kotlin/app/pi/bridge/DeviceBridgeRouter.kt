@@ -955,6 +955,7 @@ class DeviceBridgeRouter(
         put("mediaReadGranted", store.hasMediaReadPermission())
         put("mediaFullGranted", store.hasFullMediaReadPermission())
         put("shizuku", DeviceShizuku.status(context))
+        put("studioOpen", app.pi.bridge.studio.editor.StudioBridgeHandlers.liveWebMcpExecutor != null)
         put("workspace", liveWorkspace)
         put("capabilities", capabilityArray())
         DeviceBridgeController.lastUnpairedReport()?.let { put("lastUnpaired", it) }

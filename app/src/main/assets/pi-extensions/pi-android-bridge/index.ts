@@ -493,22 +493,10 @@ const StudioAudioTrackSpec = Type.Object(
 );
 
 const StudioParams = Type.Object({
-	action: StringEnum(["check", "still", "preview", "render", "pdf", "cache_clear", "editor"] as const, {
+	action: StringEnum(["check", "still", "preview", "render", "pdf", "cache_clear"] as const, {
 		description:
-			"check=plan/lint, still=frame(s), preview=720p MP4, render=HW encode, pdf=PDF, cache_clear=clear LRU, editor=live Studio WebMCP tool (list/call)",
+			"check=plan/lint, still=frame(s), preview=720p MP4, render=HW encode, pdf=PDF, cache_clear=clear LRU",
 	}),
-	editorAction: Type.Optional(
-		StringEnum(["list", "call"] as const, { description: "editor: list registered live WebMCP tools or call one (def call)" }),
-	),
-	editorTool: Type.Optional(
-		Type.String({
-			description:
-				"editor(call): official Studio WebMCP tool name (studio_look, studio_select, studio_seek, studio_frame, studio_inspect, studio_set_text, studio_set_style, studio_transform, studio_add_animation, studio_update_animation, studio_add_keyframe, studio_delete_animation)",
-		}),
-	),
-	editorArgs: Type.Optional(
-		Type.Record(Type.String(), Type.Any(), { description: "editor(call): JSON arguments for the Studio WebMCP tool" }),
-	),
 	html: Type.Optional(Type.String({ description: "Inline HyperFrames HTML document" })),
 	htmlPath: Type.Optional(Type.String({ description: "Path to HyperFrames index.html or project directory" })),
 	projectDir: Type.Optional(Type.String({ description: "HyperFrames project directory containing index.html" })),
@@ -998,16 +986,363 @@ const DIRECT_TOOLS: ManagedTool[] = [
 
 const DIRECT_NAMES = new Set(DIRECT_TOOLS.map((t) => t.name));
 
-async function usableCapabilitySet(): Promise<Set<string> | null> {
+// -------------------------------------------- Official Upstream Studio WebMCP Tools (1:1) ----
+// Verbatim tool names, titles, descriptions, and JSON schemas from upstream
+// `@hyperframes/studio` (`packages/studio/src/webmcp/tools/*.ts` + `useStudioAgentTools.ts`).
+// All 12 tools start with `defaultActive: false` (0 cold-start / idle token overhead) and are
+// dynamically activated via `pi.setActiveTools()` ONLY while Video Studio is open or minimized.
+
+const UPSTREAM_WRITE_RECEIPT_DESCRIPTION =
+	"Read `stage` as the proof level: refused, dispatched, saved, verified, or failed. " +
+	"`changed` is separate, and evidence explains what was actually proven.";
+
+const UPSTREAM_SETTLEMENT_NOTE =
+	"Success means persistence and live-preview synchronization have finished. Inspect afterward when exact authored values matter.";
+
+const UPSTREAM_INSPECT_HINT = "Call studio_inspect to see the result.";
+const UPSTREAM_KEYFRAME_DISPATCH_CAVEAT = `Reports what was dispatched, not what landed: the keyframe actor does not report back. ${UPSTREAM_INSPECT_HINT}`;
+
+interface UpstreamStudioMcpSpec {
+	name: string;
+	title: string;
+	description: string;
+	promptSnippet: string;
+	readOnlyHint: boolean;
+	inputSchema: JsonSchemaNode;
+}
+
+const STUDIO_WEBMCP_SPECS: readonly UpstreamStudioMcpSpec[] = [
+	{
+		name: "studio_look",
+		title: "Look at the composition",
+		readOnlyHint: true,
+		promptSnippet: "Read HyperFrames Studio live state: open project, playhead, selection, nested DOM elements, timeline clips, and undo label",
+		description: [
+			"Read HyperFrames Studio's live state in one call: the open project and composition,",
+			"the playhead and duration, what the human currently has selected (including what that",
+			"element will and will not accept), and the live nested scene in DOM preorder.",
+			"Each scene element includes source ownership, hierarchy, and optional timeline timing.",
+			"`clips` lists every timeline clip, audio included: kind, start, duration, track, volume,",
+			"volume/effect automation points, playback rate, audio group and role.",
+			"Pass a handle back to any tool that edits an element.",
+			"Returns an object with `ok: true`, or `ok: false` with `kind`, `reason` and often a `hint`.",
+			"`history.undoLabel` is worth checkpointing before a batch: if it later names something",
+			"you did not do, a human pressed undo and your earlier edits are gone.",
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				filter: {
+					type: "string",
+					maxLength: 128,
+					description: "Case-insensitive substring matched against element label, tag, and handle.",
+				},
+				limit: {
+					type: "integer",
+					minimum: 1,
+					maximum: 200,
+					description:
+						"Cap the returned elements and clips (default and max 200 each). elementCount and clipCount report the full match count, except a scene the preview could not list in full: truncated is then true and elementCount counts the layers it listed.",
+				},
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_select",
+		title: "Select an element",
+		readOnlyHint: false,
+		promptSnippet: "Select an element in HyperFrames Studio by handle from studio_look",
+		description: [
+			"Select an element in HyperFrames Studio, exactly as clicking it would:",
+			"the human sees the same selection box and inspector.",
+			"Call this before the first write to a target so the human sees the agent's intent.",
+			"Takes a handle from studio_look. Selection is visual context for the human;",
+			"element writes take their own explicit handle and do not require this tool first.",
+			"Returns `ok: true` with the resulting selection, or `ok: false` with `kind`, `reason` and a `hint`.",
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "An element handle from studio_look." },
+			},
+			required: ["handle"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_seek",
+		title: "Move the playhead",
+		readOnlyHint: false,
+		promptSnippet: "Move HyperFrames Studio playhead to a time in seconds",
+		description: [
+			"Move the playhead to a time in seconds. Pauses playback.",
+			"Out-of-range times are clamped by the player, so check the returned `playhead`",
+			"for where it actually landed rather than assuming it matched your request.",
+			"Returns `ok: true`, or `ok: false` with `kind`, `reason` and a `hint`.",
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				time: { type: "number", minimum: 0, description: "Playhead position in seconds." },
+			},
+			required: ["time"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_frame",
+		title: "See the composition",
+		readOnlyHint: true,
+		promptSnippet: "Render and visually inspect the open HyperFrames Studio composition at a given time as PNG",
+		description: [
+			"Render the composition to a PNG at a given time and return its URL, so you can",
+			"SEE the result instead of inferring it from source. Use this to judge a change:",
+			"edit, capture the instant it affects, look, adjust.",
+			"The frame is rendered from the file on disk, not the live preview.",
+			"A capture taken immediately after an edit can therefore predate that edit, because",
+			"the render cache is cleared by a file watcher. The tool waits briefly to cover that;",
+			"raise `settleMs` if a frame still looks stale, rather than concluding the edit failed.",
+			"Returns `ok: true` with `url` and the `time` actually captured, or `ok: false`.",
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				time: {
+					type: "number",
+					minimum: 0,
+					description: "Seconds. Omit to capture wherever the playhead already is.",
+				},
+				settleMs: {
+					type: "integer",
+					minimum: 0,
+					maximum: 5000,
+					description: "Wait this long before capturing so a just-made edit is included. Default 150.",
+				},
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_inspect",
+		title: "Inspect one element",
+		readOnlyHint: true,
+		promptSnippet: "Inspect one Studio element's styles, textFields, box, GSAP animations, and edit capabilities",
+		description: [
+			"Everything about one element: its resolved styles, its text fields, its box,",
+			"its GSAP animations, and crucially what it will and will not accept.",
+			"Read this BEFORE editing. `can` tells you which edits are possible and",
+			"`can.reasonIfDisabled` says why one is not, so you can avoid a write that would be refused.",
+			"Animations are only readable for the CURRENT selection; `animationEditingBlocked` says when",
+			"and why animation editing is unavailable.",
+			"Returns `ok: true`, or `ok: false` with `kind`, `reason` and a `hint`.",
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: {
+					type: "string",
+					description: "An element handle from studio_look. Omit to inspect the current selection.",
+				},
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_set_text",
+		title: "Set an element's text",
+		readOnlyHint: false,
+		promptSnippet: "Set an element's text content in HyperFrames Studio using its handle",
+		description: [
+			"Set one element's text using its source-safe handle from studio_look.",
+			"This is the edit a synthetic double-click cannot reach, because Studio's canvas",
+			"takes pointer capture and recognises the double press itself.",
+			"Returns `ok: true` with the resulting text and whether it changed, or `ok: false`",
+			"with `kind`, `reason` and usually a `hint` naming what to do instead.",
+			UPSTREAM_WRITE_RECEIPT_DESCRIPTION,
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "A source-safe element handle from studio_look." },
+				text: { type: "string", description: "The new text content." },
+				field: {
+					type: "string",
+					description: "Which text field to write, from studio_inspect. Omit for the element's own text.",
+				},
+			},
+			required: ["handle", "text"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_set_style",
+		title: "Set an element's styles",
+		readOnlyHint: false,
+		promptSnippet: "Set inline CSS styles on a Studio element using its handle",
+		description: [
+			"Set inline styles on one element using its source-safe handle from studio_look.",
+			"Each property is a separate commit, so N properties produce N undo entries.",
+			"Position and size properties (left, top, width, height) are refused here on purpose;",
+			"they belong to the transform tools.",
+			"Returns `ok: true` with `applied` and `rejected` maps, so a partial success is visible",
+			"as a partial success rather than reported as a whole one.",
+			UPSTREAM_WRITE_RECEIPT_DESCRIPTION,
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "A source-safe element handle from studio_look." },
+				styles: {
+					type: "object",
+					description: 'CSS property to value, for example {"color": "red", "font-size": "48px"}.',
+					additionalProperties: { type: "string" },
+				},
+			},
+			required: ["handle", "styles"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_transform",
+		title: "Move, resize or rotate",
+		readOnlyHint: false,
+		promptSnippet: "Move, resize, or rotate a Studio element using its handle",
+		description: [
+			"Move, resize or rotate one element using its source-safe handle from studio_look.",
+			"Give x with y, and width with height.",
+			"The result's `box` is READ BACK after the write, not echoed from your request, and",
+			"`applied` lists what actually took effect. Check it.",
+			"Move and rotate are written as GSAP code, so in a composition with no GSAP timeline they",
+			"do nothing; that shows up in `unchanged` rather than as a false success.",
+			"Rotation is reported as dispatched rather than verified, because the CSS `rotate` property",
+			"does not appear in the element's computed transform.",
+			"Returns `ok: true`, or `ok: false` with `kind`, `reason` and a `hint`.",
+			UPSTREAM_WRITE_RECEIPT_DESCRIPTION,
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "A source-safe element handle from studio_look." },
+				x: { type: "number", description: "New x offset in pixels. Must be paired with y." },
+				y: { type: "number", description: "New y offset in pixels. Must be paired with x." },
+				width: { type: "number", minimum: 0, description: "New width. Must be paired with height." },
+				height: { type: "number", minimum: 0, description: "New height. Must be paired with width." },
+				rotate: { type: "number", description: "Rotation in degrees." },
+			},
+			required: ["handle"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_add_animation",
+		title: "Add an animation",
+		readOnlyHint: false,
+		promptSnippet: "Add a GSAP animation (to/from/set/fromTo) to a Studio element at the current playhead",
+		description: [
+			"Add a GSAP animation to one element using its source-safe handle from studio_look.",
+			"It is inserted AT THE PLAYHEAD, which this tool does not control: call studio_seek first",
+			"to choose when it starts. The result reports where the playhead actually was.",
+			UPSTREAM_SETTLEMENT_NOTE,
+			UPSTREAM_WRITE_RECEIPT_DESCRIPTION,
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "A source-safe element handle from studio_look." },
+				method: { type: "string", enum: ["to", "from", "set", "fromTo"], description: "The GSAP method to add." },
+			},
+			required: ["handle", "method"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_update_animation",
+		title: "Change an animation",
+		readOnlyHint: false,
+		promptSnippet: "Update an existing GSAP animation's duration, ease, or position in Studio",
+		description: [
+			"Change an existing animation's duration, ease or position.",
+			"It waits for persistence and live-preview synchronization before reporting success.",
+			"Get current ids from studio_inspect.",
+			UPSTREAM_WRITE_RECEIPT_DESCRIPTION,
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "A source-safe element handle from studio_look." },
+				animationId: { type: "string", description: "An animation id from studio_inspect." },
+				duration: { type: "number", minimum: 0, description: "Duration in seconds." },
+				ease: { type: "string", description: "A GSAP ease, for example power2.out." },
+				position: { type: "number", description: "Start position in seconds." },
+			},
+			required: ["handle", "animationId"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_add_keyframe",
+		title: "Add a keyframe",
+		readOnlyHint: false,
+		promptSnippet: "Add a GSAP keyframe at percent 0..100 to an existing Studio animation",
+		description: [
+			"Add a keyframe to an existing animation at a percentage through it.",
+			"All the properties land in one commit, so they are one undo entry.",
+			UPSTREAM_KEYFRAME_DISPATCH_CAVEAT,
+			UPSTREAM_WRITE_RECEIPT_DESCRIPTION,
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "A source-safe element handle from studio_look." },
+				animationId: { type: "string", description: "An animation id from studio_inspect." },
+				percent: { type: "number", minimum: 0, maximum: 100, description: "Where in the tween, 0 to 100." },
+				properties: {
+					type: "object",
+					description: 'GSAP property to value, for example {"y": -50, "opacity": 0}.',
+				},
+			},
+			required: ["handle", "animationId", "percent", "properties"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "studio_delete_animation",
+		title: "Remove an animation",
+		readOnlyHint: false,
+		promptSnippet: "Delete an existing GSAP animation from a Studio element",
+		description: [
+			"Remove an animation from the element named by handle. Undo reverses it.",
+			UPSTREAM_SETTLEMENT_NOTE,
+			UPSTREAM_WRITE_RECEIPT_DESCRIPTION,
+		].join(" "),
+		inputSchema: {
+			type: "object",
+			properties: {
+				handle: { type: "string", description: "A source-safe element handle from studio_look." },
+				animationId: { type: "string", description: "An animation id from studio_inspect." },
+			},
+			required: ["handle", "animationId"],
+			additionalProperties: false,
+		},
+	},
+];
+
+const STUDIO_WEBMCP_NAMES = new Set(STUDIO_WEBMCP_SPECS.map((s) => s.name));
+
+async function fetchLiveBridgeState(): Promise<{ usable: Set<string>; studioOpen: boolean } | null> {
 	const health = await bridgeHealth();
 	if (!health) return null;
-	return new Set(health.capabilities.filter((c) => c.usable).map((c) => c.id));
+	return {
+		usable: new Set(health.capabilities.filter((c) => c.usable).map((c) => c.id)),
+		studioOpen: health.studioOpen === true,
+	};
 }
 
 // --------------------------------------------------------------- Extension ----
 
 export default async function (pi: ExtensionAPI) {
-	const initial = (await loadInitialUsableCapabilities()) ?? (await usableCapabilitySet()) ?? new Set<string>();
+	const initial = (await loadInitialUsableCapabilities()) ?? (await fetchLiveBridgeState())?.usable ?? new Set<string>();
 	let lastKnownUsable = new Set<string>(initial);
 
 	// Expose explicit capability-bound SKILL.md paths via resources_discover (zero recursive PRoot crawl).
@@ -1208,14 +1543,13 @@ export default async function (pi: ExtensionAPI) {
 		name: "studio",
 		label: "Media Studio",
 		description:
-			"Validate, preview, or hardware-render Media3 video/audio timelines with native GPU/audio effects, HyperFrames HTML compositions, and live Studio WebMCP control. Actions: check, still, preview, render, pdf, cache_clear, editor. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
+			"Validate, preview, or hardware-render Media3 video/audio timelines with native GPU/audio effects and HyperFrames HTML compositions. Actions: check, still, preview, render, pdf, cache_clear. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
 		promptSnippet:
-			"Validate, preview, or hardware-render Media3 timelines, HyperFrames HTML compositions, and live open Studio WebMCP tools",
+			"Validate, preview, or hardware-render Media3 timelines and HyperFrames HTML compositions (check/still/preview/render/pdf/cache_clear)",
 		promptGuidelines: [
 			"Use studio with clips/audioTracks, native Media3 GPU effects (crop, scale_rotate, lanczos, brightness, contrast, hsl, rgb, filter, lut, blur, blur_bg, alpha, fps, text, image), audioEffects (skip_silence, pitch, channel_mix, channel_map, gain_curve), and speedSegments for fast Tier 0/1 hardware edits.",
 			"Use studio with HyperFrames HTML/CSS/SVG/GSAP/Lottie/WebGL (htmlPath/projectDir, offline pimedia CLI on PATH) only when animated graphics, rich captions, or custom shaders are needed.",
 			'Use studio(action="check") before rendering to validate assets, effects, and tier; inspect results via studio(action="still") or verifyFrames=3 with inlineImage=true.',
-			'When the user has Video Studio open, use studio(action="editor", editorAction="list") or studio(action="editor", editorTool="studio_look"|"studio_frame"|"studio_inspect"|"studio_set_text"|"studio_set_style"|"studio_transform"|...) to inspect and live-edit the open composition.',
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -1249,11 +1583,9 @@ export default async function (pi: ExtensionAPI) {
 		},
 		renderCall(args, theme) {
 			const action = typeof args?.action === "string" ? args.action : "render";
-			const target = action === "editor"
-				? (args?.editorTool ?? args?.editorAction ?? "list")
-				: (args?.htmlPath
-					?? args?.projectDir
-					?? (Array.isArray(args?.clips) && args.clips.length > 0 ? `${args.clips.length} clip(s)` : args?.html ? "(inline html)" : ""));
+			const target = args?.htmlPath
+				?? args?.projectDir
+				?? (Array.isArray(args?.clips) && args.clips.length > 0 ? `${args.clips.length} clip(s)` : args?.html ? "(inline html)" : "");
 			const out = args?.outputPath ? ` → ${args.outputPath}` : "";
 			return textComponent([`${theme.bold("studio")} ${theme.fg("accent", action)}${target ? ` ${theme.fg("muted", String(target).slice(0, 56))}` : ""}${theme.fg("muted", out)}`]);
 		},
@@ -1283,32 +1615,6 @@ export default async function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params: Static<typeof StudioParams>, signal, onUpdate, ctx) {
 			if (signal?.aborted) throw new Error("Cancelled");
 			const action = params.action;
-			if (action === "editor") {
-				const editorAction = params.editorAction ?? (params.editorTool ? "call" : "list");
-				const res = await bridgeCall<Record<string, unknown>>(
-					"/app/studio/editor/webmcp",
-					{
-						action: editorAction,
-						tool: params.editorTool ?? "",
-						arguments: params.editorArgs ?? {},
-					},
-					signal,
-					22_000,
-				);
-				const inlineImgs: InlineImageContent[] = [];
-				const toolResult = res.result as Record<string, unknown> | undefined;
-				const contentArr = Array.isArray(toolResult?.content) ? toolResult.content : [];
-				for (const item of contentArr) {
-					if (item && typeof item === "object" && (item as any).type === "image" && typeof (item as any).data === "string") {
-						inlineImgs.push({
-							type: "image",
-							data: (item as any).data,
-							mimeType: typeof (item as any).mimeType === "string" ? (item as any).mimeType : "image/png",
-						});
-					}
-				}
-				return buildResultWithImages(res, inlineImgs, "studio");
-			}
 			const endpointMap: Record<string, string> = {
 				check: "/app/studio/check",
 				still: "/app/studio/still",
@@ -1378,6 +1684,102 @@ export default async function (pi: ExtensionAPI) {
 			return buildResultWithImages(payload, images, "studio");
 		},
 	});
+
+	for (const spec of STUDIO_WEBMCP_SPECS) {
+		pi.registerTool({
+			name: spec.name,
+			label: spec.title,
+			description: spec.description,
+			promptSnippet: spec.promptSnippet,
+			namespace: MEDIA_NAMESPACE,
+			exposure: "direct",
+			executionMode: "sequential",
+			defaultActive: false,
+			annotations: {
+				readOnlyHint: spec.readOnlyHint,
+				destructiveHint: false,
+				openWorldHint: false,
+			},
+			parameters: spec.inputSchema,
+			outputSchema: GenericRecordSchema,
+			renderCall(args, theme) {
+				const a = (args ?? {}) as Record<string, unknown>;
+				let detail = "";
+				if (spec.name === "studio_seek" || spec.name === "studio_frame") {
+					if (typeof a.time === "number") detail = `${a.time.toFixed(2)}s`;
+				} else if (spec.name === "studio_look") {
+					if (typeof a.filter === "string" && a.filter) detail = `filter="${a.filter}"`;
+				} else if (spec.name === "studio_set_text") {
+					detail = `${String(a.handle ?? "").slice(0, 28)} → "${String(a.text ?? "").slice(0, 32)}"`;
+				} else if (spec.name === "studio_set_style") {
+					const keys = a.styles && typeof a.styles === "object" ? Object.keys(a.styles as object).join(",") : "";
+					detail = `${String(a.handle ?? "").slice(0, 24)} {${keys.slice(0, 32)}}`;
+				} else if (spec.name === "studio_add_animation") {
+					detail = `${String(a.method ?? "")} ${String(a.handle ?? "").slice(0, 32)}`;
+				} else if (typeof a.animationId === "string" && a.animationId) {
+					detail = `${a.animationId.slice(0, 28)}`;
+				} else if (typeof a.handle === "string" && a.handle) {
+					detail = a.handle.slice(0, 40);
+				}
+				return textComponent([`${theme.bold(spec.name)}${detail ? ` ${theme.fg("muted", detail)}` : ""}`]);
+			},
+			renderResult(result, opts, theme) {
+				const d = (result.details ?? {}) as Record<string, unknown>;
+				let summary = theme.fg("muted", "ok");
+				if (d.ok === false) {
+					const reason = typeof d.reason === "string" ? d.reason : typeof d.error === "string" ? d.error : "failed";
+					summary = theme.fg("warning", reason.slice(0, 80));
+				} else if (spec.name === "studio_look") {
+					const els = typeof d.elementCount === "number" ? d.elementCount : 0;
+					const clips = typeof d.clipCount === "number" ? d.clipCount : 0;
+					const t = typeof d.playhead === "number" ? `${d.playhead.toFixed(2)}s` : "";
+					const dur = typeof d.duration === "number" ? `/${d.duration.toFixed(1)}s` : "";
+					summary = theme.fg("success", `${els} elements · ${clips} clips${t ? ` · ${t}${dur}` : ""}`);
+				} else if (spec.name === "studio_frame") {
+					const t = typeof d.time === "number" ? `${d.time.toFixed(2)}s` : "";
+					summary = theme.fg("success", `Frame PNG${t ? ` @ ${t}` : ""}`);
+				} else if (spec.name === "studio_seek") {
+					const t = typeof d.playhead === "number" ? `${d.playhead.toFixed(2)}s` : "";
+					summary = theme.fg("success", `Playhead → ${t}`);
+				} else if (typeof d.stage === "string") {
+					const applied = Array.isArray(d.applied) && d.applied.length > 0 ? ` (${d.applied.join(", ")})` : "";
+					summary = theme.fg("success", `${d.stage}${applied}`);
+				} else if (typeof d.label === "string" && d.label) {
+					summary = theme.fg("success", `${d.label}${typeof d.tagName === "string" ? ` <${d.tagName}>` : ""}`);
+				}
+				return renderResultWithExpand(summary, result, opts, theme);
+			},
+			async execute(_toolCallId, params, signal) {
+				if (signal?.aborted) throw new Error("Cancelled");
+				const res = await bridgeCall<Record<string, unknown>>(
+					"/app/studio/editor/webmcp",
+					{
+						action: "call",
+						tool: spec.name,
+						arguments: (params && typeof params === "object" ? params : {}) as Record<string, unknown>,
+					},
+					signal,
+					spec.name === "studio_frame" ? 30_000 : 22_000,
+				);
+				const inlineImgs: InlineImageContent[] = [];
+				const attachedImg = res.inlineImage as Record<string, unknown> | undefined;
+				if (attachedImg && typeof attachedImg.data === "string" && attachedImg.data.length > 0) {
+					inlineImgs.push({
+						type: "image",
+						data: attachedImg.data,
+						mimeType: typeof attachedImg.mimeType === "string" ? attachedImg.mimeType : "image/png",
+					});
+				}
+				const payload: Record<string, unknown> =
+					res.ok === true && res.result && typeof res.result === "object" && !Array.isArray(res.result)
+						? (res.result as Record<string, unknown>)
+						: res.ok === false
+							? { ok: false, kind: "blocked", reason: String(res.error ?? `Studio tool '${spec.name}' failed`) }
+							: res;
+				return buildResultWithImages(payload, inlineImgs, spec.name);
+			},
+		});
+	}
 
 	pi.registerTool({
 		name: "android_shizuku",
@@ -1794,7 +2196,8 @@ export default async function (pi: ExtensionAPI) {
 						return;
 					}
 					const caps = health.capabilities.map((c) => `${c.id}: ${c.usable ? "ON" : "off"}`).join(" · ");
-					ctx.ui.notify(`Android Bridge v${health.version} (API ${health.sdkInt})\n${caps}`, "info");
+					const studioTag = health.studioOpen ? "Studio: OPEN (12 WebMCP tools active)" : "Studio: closed";
+					ctx.ui.notify(`Android Bridge v${health.version} (API ${health.sdkInt}) · ${studioTag}\n${caps}`, "info");
 				}
 			} catch (err) {
 				ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
@@ -1802,13 +2205,14 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
-	const syncActiveTools = (usable: Set<string>, newlyUsable: Set<string>): boolean => {
+	const syncActiveTools = (usable: Set<string>, newlyUsable: Set<string>, studioOpen: boolean): boolean => {
 		const allowedDirect = new Set<string>();
 		const newlyEnabledDirect = new Set<string>();
 		for (const tool of DIRECT_TOOLS) {
 			if (tool.capabilities.some((cap) => usable.has(cap))) allowedDirect.add(tool.name);
 			if (tool.capabilities.some((cap) => newlyUsable.has(cap))) newlyEnabledDirect.add(tool.name);
 		}
+		const studioLive = studioOpen && usable.has("video_engine");
 
 		try {
 			const current = pi.getActiveTools();
@@ -1817,9 +2221,11 @@ export default async function (pi: ExtensionAPI) {
 
 			// Preserve the user's explicit tool selection (including tools disabled via Tools screen
 			// or omitted from settings.json `defaultTools`). Only remove bridge tools whose backing
-			// device capability was disabled, and only auto-add tools for capabilities newly turned on.
+			// device capability was disabled, and dynamically gate the 12 live Studio WebMCP tools
+			// strictly on `studioLive` (0 prompt token cost when Studio is closed).
 			for (const name of current) {
 				if (DIRECT_NAMES.has(name) && !allowedDirect.has(name)) continue;
+				if (STUDIO_WEBMCP_NAMES.has(name) && !studioLive) continue;
 				if (!seen.has(name)) {
 					next.push(name);
 					seen.add(name);
@@ -1830,6 +2236,15 @@ export default async function (pi: ExtensionAPI) {
 				if (!seen.has(name)) {
 					next.push(name);
 					seen.add(name);
+				}
+			}
+
+			if (studioLive) {
+				for (const spec of STUDIO_WEBMCP_SPECS) {
+					if (!seen.has(spec.name)) {
+						next.push(spec.name);
+						seen.add(spec.name);
+					}
 				}
 			}
 
@@ -1844,14 +2259,15 @@ export default async function (pi: ExtensionAPI) {
 	};
 
 	pi.on("before_agent_start", async (event) => {
-		const live = await usableCapabilitySet();
-		const effective = live ?? (await loadInitialUsableCapabilities()) ?? lastKnownUsable;
+		const live = await fetchLiveBridgeState();
+		const effective = live?.usable ?? (await loadInitialUsableCapabilities()) ?? lastKnownUsable;
+		const studioOpen = live?.studioOpen === true;
 		const newlyUsable = new Set<string>();
 		for (const cap of effective) {
 			if (!lastKnownUsable.has(cap)) newlyUsable.add(cap);
 		}
 		lastKnownUsable = new Set<string>(effective);
-		syncActiveTools(effective, newlyUsable);
+		syncActiveTools(effective, newlyUsable, studioOpen);
 		const sections = (event as { systemPromptOptions?: { sections?: Record<string, string> } })
 			.systemPromptOptions?.sections;
 		if (sections && "android_media" in sections) delete sections.android_media;

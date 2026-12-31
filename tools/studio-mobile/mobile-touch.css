@@ -116,6 +116,38 @@ html.pi-mobile-studio .cm-editor {
   background: currentColor;
 }
 
+.pi-header-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #222226;
+  color: #d6d6de;
+  cursor: pointer;
+  touch-action: manipulation;
+  flex-shrink: 0;
+}
+
+.pi-header-icon-btn:active {
+  transform: scale(0.94);
+  background: #2c2c32;
+}
+
+.pi-header-close-btn {
+  border-color: rgba(239, 83, 80, 0.28);
+  color: #f28b88;
+}
+
+.pi-header-close-btn:active {
+  background: rgba(239, 83, 80, 0.2);
+  border-color: rgba(239, 83, 80, 0.55);
+  color: #ffffff;
+}
+
 /* ============================================================================
  * 2. MobileDock Adaptive Workspace (Portrait Phone + Wide Tablet/Landscape)
  * ============================================================================ */

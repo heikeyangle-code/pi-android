@@ -434,7 +434,9 @@ function Panel({ id, title, children }: { id: PanelId; title?: string; children:
  * Replaces upstream's desktop `Window` menu right inside `StudioHeader` with
  * Pi Android's mobile-native header controls:
  *  - Visual AI Canvas Markup button (`圈点改 AI`)
- *  - Projects / Minimize to Chat buttons
+ *  - Projects switcher (`工程`)
+ *  - Dedicated Minimize (collapse to magnetic edge dock, keeping WebView + 12 WebMCP tools live)
+ *  - Dedicated Close (1-tap full teardown: stops Node server, destroys WebView, frees RAM)
  */
 function WindowMenu() {
   const [markupOn, setMarkupOn] = useState(markupActiveGlobal);
@@ -469,11 +471,35 @@ function WindowMenu() {
           </button>
           <button
             type="button"
-            className="pi-header-pill"
-            title={tr("返回对话", "Back to Chat")}
+            className="pi-header-icon-btn"
+            title={tr("最小化回对话（后台保持运行）", "Minimize to Chat")}
+            aria-label={tr("最小化", "Minimize")}
             onClick={() => bridge.minimize?.()}
           >
-            {tr("收起", "Chat")}
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3.25 10.75H12.75"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="pi-header-icon-btn pi-header-close-btn"
+            title={tr("彻底关闭视频工作室", "Close Studio")}
+            aria-label={tr("关闭", "Close")}
+            onClick={() => bridge.close?.()}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M4 4L12 12M12 4L4 12"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+              />
+            </svg>
           </button>
         </>
       )}

@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.webkit.WebView
 import app.pi.bridge.MediaLibraryEngine
 import app.pi.bridge.studio.editor.StudioAtomicFileStore
@@ -66,6 +67,7 @@ data class PiStudioUiState(
     val isBootingServer: Boolean = false,
     val bootError: String? = null,
     val statusNotice: String? = null,
+    val activeMcpToolLabel: String? = null,
     val exportJob: StudioExportJobUi = StudioExportJobUi(),
 )
 
@@ -250,7 +252,12 @@ object PiStudioController {
     }
 
     fun restoreFromMinimized() {
-        if (_state.value.mode == StudioMode.Minimized) {
+        val cur = _state.value
+        if (
+            (cur.mode == StudioMode.Minimized || cur.mode == StudioMode.ProjectPicker) &&
+            cur.project != null &&
+            cur.studioUrl != null
+        ) {
             _state.update { it.copy(mode = StudioMode.Editor) }
         }
     }
@@ -420,6 +427,18 @@ object PiStudioController {
         }
     }
 
+    internal fun openProjectPickerFromJs() {
+        mainHandler.post { openProjectPicker() }
+    }
+
+    internal fun minimizeFromJs() {
+        mainHandler.post { minimize() }
+    }
+
+    internal fun closeFromJs() {
+        mainHandler.post { close() }
+    }
+
     private fun executeWebMcpBlocking(action: String, toolName: String?, argsJson: String): JSONObject {
         val wv = activeWebView ?: return JSONObject()
             .put("ok", false)
@@ -447,22 +466,98 @@ object PiStudioController {
         val reqId = UUID.randomUUID().toString()
         val pending = PendingMcpCall()
         pendingWebMcpCalls[reqId] = pending
+        val label = formatMcpToolLabel(targetTool)
+        _state.update { it.copy(activeMcpToolLabel = label) }
 
-        mainHandler.post {
-            val js = "window.__piStudioInvokeMcpTool && window.__piStudioInvokeMcpTool(" +
-                "${JSONObject.quote(reqId)}, ${JSONObject.quote(targetTool)}, ${JSONObject.quote(argsJson)});"
-            wv.evaluateJavascript(js, null)
-        }
+        try {
+            mainHandler.post {
+                val js = "window.__piStudioInvokeMcpTool && window.__piStudioInvokeMcpTool(" +
+                    "${JSONObject.quote(reqId)}, ${JSONObject.quote(targetTool)}, ${JSONObject.quote(argsJson)});"
+                wv.evaluateJavascript(js, null)
+            }
 
-        val completed = pending.latch.await(18, TimeUnit.SECONDS)
-        pendingWebMcpCalls.remove(reqId)
-        if (!completed) {
-            return JSONObject().put("ok", false).put("error", "Studio tool '$targetTool' timed out")
+            val timeoutSec = if (targetTool == "studio_frame") 26L else 18L
+            val completed = pending.latch.await(timeoutSec, TimeUnit.SECONDS)
+            pendingWebMcpCalls.remove(reqId)
+            if (!completed) {
+                return JSONObject().put("ok", false).put("error", "Studio tool '$targetTool' timed out")
+            }
+            val raw = pending.responseJson ?: return JSONObject().put("ok", false).put("error", "Empty response")
+            val parsed = runCatching { JSONObject(raw) }.getOrElse {
+                JSONObject().put("ok", true).put("raw", raw)
+            }
+            if (targetTool == "studio_frame") {
+                attachStudioFrameInlineImage(parsed)
+            }
+            return parsed
+        } finally {
+            _state.update { st ->
+                if (st.activeMcpToolLabel == label) st.copy(activeMcpToolLabel = null) else st
+            }
         }
-        val raw = pending.responseJson ?: return JSONObject().put("ok", false).put("error", "Empty response")
-        return runCatching { JSONObject(raw) }.getOrElse {
-            JSONObject().put("ok", true).put("raw", raw)
+    }
+
+    /**
+     * When `studio_frame` succeeds and returns a loopback PNG capture URL, fetch the PNG bytes
+     * directly on Android so Pi Agent receives a native multimodal `ImageContent` block alongside
+     * the verbatim upstream JSON payload.
+     */
+    private fun attachStudioFrameInlineImage(wrapper: JSONObject) {
+        if (!wrapper.optBoolean("ok", false)) return
+        val inner = wrapper.optJSONObject("result") ?: return
+        if (!inner.optBoolean("ok", false)) return
+        val rawUrl = inner.optString("url", "").trim()
+        if (rawUrl.isEmpty()) return
+        val fullUrl = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+            rawUrl
+        } else {
+            val base = _state.value.studioUrl?.substringBefore("/#")?.trimEnd('/') ?: return
+            "$base/${rawUrl.trimStart('/')}"
         }
+        val parsedUrl = runCatching { URL(fullUrl) }.getOrNull() ?: return
+        val host = parsedUrl.host.lowercase()
+        if (host != "127.0.0.1" && host != "localhost") return
+
+        val key = _state.value.studioKey.orEmpty()
+        runCatching {
+            val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5_000
+                readTimeout = 15_000
+                if (key.isNotBlank()) setRequestProperty("x-hyperframes-studio-key", key)
+            }
+            try {
+                if (conn.responseCode !in 200..299) return
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return
+                val mime = conn.contentType?.substringBefore(';')?.trim()
+                    ?.takeIf { it.startsWith("image/") }
+                    ?: "image/png"
+                wrapper.put(
+                    "inlineImage",
+                    JSONObject()
+                        .put("mimeType", mime)
+                        .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)),
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private fun formatMcpToolLabel(toolName: String): String = when (toolName) {
+        "studio_look" -> tr("AI 读取画布…", "AI reading scene…")
+        "studio_select" -> tr("AI 选中元素…", "AI selecting…")
+        "studio_seek" -> tr("AI 定位时间轴…", "AI seeking…")
+        "studio_frame" -> tr("AI 查看成帧…", "AI viewing frame…")
+        "studio_inspect" -> tr("AI 检查属性…", "AI inspecting…")
+        "studio_set_text" -> tr("AI 修改文案…", "AI editing text…")
+        "studio_set_style" -> tr("AI 调整样式…", "AI styling…")
+        "studio_transform" -> tr("AI 调整位置…", "AI transforming…")
+        "studio_add_animation" -> tr("AI 添加动效…", "AI animating…")
+        "studio_update_animation" -> tr("AI 微调动效…", "AI tuning motion…")
+        "studio_add_keyframe" -> tr("AI 添加关键帧…", "AI keyframing…")
+        "studio_delete_animation" -> tr("AI 移除动效…", "AI editing motion…")
+        else -> tr("AI 正在协作…", "AI editing…")
     }
 
     private fun captureWebViewWithPins(

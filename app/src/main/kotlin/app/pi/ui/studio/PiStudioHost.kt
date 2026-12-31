@@ -16,23 +16,39 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -42,6 +58,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -51,27 +68,40 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pi.bridge.studio.editor.StudioProjectSummary
-import app.pi.ui.components.PiHairline
-import app.pi.ui.components.PiIcons
 import app.pi.i18n.tr
+import app.pi.ui.components.PiHairline
+import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcons
+import app.pi.ui.components.PiType
+import app.pi.ui.components.piCeramicSurface
+import app.pi.ui.components.piClickable
+import app.pi.ui.components.piFloatingCapsuleShadow
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
+import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
+import app.pi.ui.theme.piWindowHeightDp
+import app.pi.ui.theme.piWindowWidthDp
 import kotlinx.coroutines.CancellationException
 import java.io.File
 
@@ -103,6 +133,9 @@ fun PiStudioHost(
         PiStudioController.bindAiCallback(onSendToAi)
         onDispose { PiStudioController.bindAiCallback(null) }
     }
+
+    var bubbleDockRight by remember { mutableStateOf(true) }
+    var bubbleYFraction by remember { mutableFloatStateOf(0.50f) }
 
     if (state.mode == StudioMode.Closed) return
 
@@ -203,21 +236,25 @@ fun PiStudioHost(
                 }
             }
 
-            StudioMode.Minimized -> {
-                if (isChatForeground) {
-                    StudioMinimizedPill(
-                        projectName = state.project?.name ?: state.project?.slug ?: "Studio",
-                        onRestore = { PiStudioController.restoreFromMinimized() },
-                        onClose = { PiStudioController.close() },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(top = 56.dp, end = 12.dp),
-                    )
-                }
-            }
+            StudioMode.Minimized, StudioMode.Closed -> Unit
+        }
 
-            StudioMode.Closed -> Unit
+        AnimatedVisibility(
+            visible = state.mode == StudioMode.Minimized && isChatForeground,
+            modifier = Modifier.fillMaxSize(),
+            enter = fadeIn(PiMotion.tweenQuick()),
+            exit = fadeOut(PiMotion.tweenFast()),
+            label = "studio-edge-bubble",
+        ) {
+            StudioMiniDockBubble(
+                state = state,
+                dockRight = bubbleDockRight,
+                onDockRightChange = { bubbleDockRight = it },
+                yFraction = bubbleYFraction,
+                onYFractionChange = { bubbleYFraction = it },
+                onRestore = { PiStudioController.restoreFromMinimized() },
+                onClose = { PiStudioController.close() },
+            )
         }
 
         // Transient native toast notice (e.g. "Saved to Gallery")
@@ -658,41 +695,212 @@ private fun StudioProjectPickerOverlay(
     }
 }
 
+/**
+ * Ceramic edge-docked magnetic bubble shown while Video Studio is minimized on Chat.
+ *
+ * Visually unified with `BrowserMiniDockBubble` (`piCeramicSurface` + `piFloatingCapsuleShadow`,
+ * full Light & Dark mode adaptation):
+ *  - Freely draggable vertically/horizontally and snaps cleanly to nearest left/right screen edge.
+ *  - Live breathing ring + ticker pill whenever AI invokes any of the 12 `studio_*` WebMCP tools
+ *    or an export job is running; shows project name when idle.
+ *  - 1-tap expand back to the live Studio canvas (0ms), plus outer-corner 1-tap `×` full teardown.
+ */
 @Composable
-private fun StudioMinimizedPill(
-    projectName: String,
+private fun StudioMiniDockBubble(
+    state: PiStudioUiState,
+    dockRight: Boolean,
+    onDockRightChange: (Boolean) -> Unit,
+    yFraction: Float,
+    onYFractionChange: (Float) -> Unit,
     onRestore: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val outerPalette = PiTheme.palette
-    Row(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(BgCard)
-            .border(1.dp, AccentMint.copy(alpha = 0.55f), CircleShape)
-            .clickable(onClick = onRestore)
-            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(PiIcons.Clapperboard, contentDescription = null, tint = AccentMint, modifier = Modifier.size(15.dp))
-        Text(
-            text = projectName,
-            color = TextMain,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    val density = LocalDensity.current
+    val palette = PiTheme.palette
+    val isDark = PiTheme.isDark
+    val mcpLabel = state.activeMcpToolLabel
+    val isBusy = mcpLabel != null || state.exportJob.isRunning
+    val projectName = state.project?.let { it.name.ifBlank { it.slug } } ?: "Studio"
+
+    val pulseTransition = rememberInfiniteTransition(label = "studio-minidock-pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = if (isBusy) 0.35f else 0.9f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "studio-minidock-dot",
+    )
+
+    val screenW = piWindowWidthDp().toFloat().coerceAtLeast(240f)
+    val screenH = piWindowHeightDp().toFloat().coerceAtLeast(320f)
+    val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp().value }
+    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp().value }
+
+    val bubbleSize = 52f
+    val containerPad = 5f
+    val totalSize = bubbleSize + containerPad * 2f
+    val edgeMargin = 8f
+    val minY = statusTop + 64f
+    val maxY = (screenH - navBottom - totalSize - 92f).coerceAtLeast(minY)
+    val rightX = (screenW - totalSize - edgeMargin).coerceAtLeast(edgeMargin)
+
+    var dragging by remember { mutableStateOf(false) }
+    var dragX by remember { mutableFloatStateOf(if (dockRight) rightX else edgeMargin) }
+    var dragY by remember { mutableFloatStateOf((screenH * yFraction).coerceIn(minY, maxY)) }
+
+    val targetX = if (dragging) dragX else if (dockRight) rightX else edgeMargin
+    val animX by animateFloatAsState(
+        targetValue = targetX.coerceIn(edgeMargin, rightX),
+        animationSpec = if (dragging) snap() else PiMotion.standard(),
+        label = "studio-minidock-x",
+    )
+    val clampedY = (if (dragging) dragY else (screenH * yFraction)).coerceIn(minY, maxY)
+    val currentDockRight by rememberUpdatedState(dockRight)
+    val currentYFraction by rememberUpdatedState(yFraction)
+    val currentOnDockRightChange by rememberUpdatedState(onDockRightChange)
+    val currentOnYFractionChange by rememberUpdatedState(onYFractionChange)
+    val currentRightX by rememberUpdatedState(rightX)
+    val currentScreenW by rememberUpdatedState(screenW)
+    val currentScreenH by rememberUpdatedState(screenH)
+    val currentMinY by rememberUpdatedState(minY)
+    val currentMaxY by rememberUpdatedState(maxY)
+
+    val ringColor = if (isBusy) palette.accent else palette.success
+
+    Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onClose),
+                .offset {
+                    IntOffset(
+                        x = with(density) { animX.dp.roundToPx() },
+                        y = with(density) { clampedY.dp.roundToPx() },
+                    )
+                }
+                .size(totalSize.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(PiIcons.Close, contentDescription = tr("关闭 Studio", "Close Studio"), tint = outerPalette.muted, modifier = Modifier.size(14.dp))
+            Box(
+                modifier = Modifier
+                    .size(bubbleSize.dp)
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = {
+                                dragging = true
+                                dragX = if (currentDockRight) currentRightX else edgeMargin
+                                dragY = (currentScreenH * currentYFraction).coerceIn(currentMinY, currentMaxY)
+                            },
+                            onDragEnd = {
+                                dragging = false
+                                currentOnDockRightChange((dragX + totalSize / 2f) >= (currentScreenW / 2f))
+                                if (currentScreenH > 0f) {
+                                    currentOnYFractionChange((dragY / currentScreenH).coerceIn(0.08f, 0.88f))
+                                }
+                            },
+                            onDragCancel = {
+                                dragging = false
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragX = (dragX + dragAmount.x / density.density).coerceIn(edgeMargin, currentRightX)
+                                dragY = (dragY + dragAmount.y / density.density).coerceIn(currentMinY, currentMaxY)
+                            },
+                        )
+                    }
+                    .piFloatingCapsuleShadow(shape = CircleShape, isDark = isDark, intensity = 0.8f)
+                    .piCeramicSurface(
+                        shape = CircleShape,
+                        borderColor = ringColor.copy(alpha = pulseAlpha * 0.85f),
+                    )
+                    .piClickable(
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = onRestore,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = PiIcons.Clapperboard,
+                    contentDescription = tr("展开视频工作室", "Expand Video Studio"),
+                    modifier = Modifier.size(22.dp),
+                    tint = ringColor,
+                )
+
+                // Live status dot on inner corner (opposite the close badge)
+                Box(
+                    modifier = Modifier
+                        .align(if (dockRight) Alignment.TopEnd else Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(9.dp)
+                        .alpha(pulseAlpha)
+                        .clip(CircleShape)
+                        .background(ringColor)
+                        .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                )
+            }
+
+            // 1-tap Close badge on outer top corner (destroys WebView + Node server completely)
+            Box(
+                modifier = Modifier
+                    .align(if (dockRight) Alignment.TopStart else Alignment.TopEnd)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .border(0.8.dp, palette.border.copy(alpha = 0.55f), CircleShape)
+                    .piClickable(
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = onClose,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = PiIcons.Close,
+                    contentDescription = tr("关闭视频工作室", "Close Video Studio"),
+                    modifier = Modifier.size(11.dp),
+                    tint = palette.muted,
+                )
+            }
+        }
+
+        // Compact edge-aligned ticker pill cleanly docked beneath the bubble
+        val ticker = when {
+            !mcpLabel.isNullOrBlank() -> mcpLabel
+            state.exportJob.isRunning -> tr("导出 ${state.exportJob.progress}%", "Export ${state.exportJob.progress}%")
+            else -> projectName
+        }
+        if (ticker.isNotBlank() && !dragging) {
+            Box(
+                modifier = Modifier
+                    .align(if (dockRight) Alignment.TopEnd else Alignment.TopStart)
+                    .padding(horizontal = edgeMargin.dp)
+                    .offset {
+                        IntOffset(
+                            x = 0,
+                            y = with(density) { (clampedY + totalSize + 4f).dp.roundToPx() },
+                        )
+                    }
+                    .widthIn(max = 148.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f))
+                    .border(0.5.dp, ringColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                    .piClickable(
+                        pressedScale = PiMotion.pressScaleSubtle,
+                        haptic = PiHaptic.Tick,
+                        onClick = onRestore,
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = ticker,
+                    style = PiType.label.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -716,12 +924,17 @@ private class PiStudioJsBridge {
 
     @JavascriptInterface
     fun openProjectPicker() {
-        PiStudioController.openProjectPicker()
+        PiStudioController.openProjectPickerFromJs()
     }
 
     @JavascriptInterface
     fun minimize() {
-        PiStudioController.minimize()
+        PiStudioController.minimizeFromJs()
+    }
+
+    @JavascriptInterface
+    fun close() {
+        PiStudioController.closeFromJs()
     }
 
     @JavascriptInterface

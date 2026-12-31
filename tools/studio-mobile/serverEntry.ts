@@ -382,11 +382,11 @@ const adapter: StudioApiAdapter = {
 
     const fpsNum = Math.max(1, Math.round(fpsToNumber(opts.fps) || 30));
     const qualityMap: Record<string, string> = {
-      draft: "draft",
+      draft: "fast",
       standard: "balanced",
       balanced: "balanced",
       high: "high",
-      lossless: "high",
+      lossless: "master",
     };
 
     const spec: Record<string, unknown> = {
@@ -395,6 +395,18 @@ const adapter: StudioApiAdapter = {
       fps: fpsNum,
       quality: qualityMap[opts.quality] || "balanced",
     };
+    if (opts.format === "webm") {
+      spec.container = "webm";
+    }
+    if (opts.outputResolution?.width && opts.outputResolution?.height) {
+      spec.width = opts.outputResolution.width;
+      spec.height = opts.outputResolution.height;
+    }
+    if (opts.hdrMode === "force-hdr") {
+      spec.hdrMode = "keep";
+    } else if (opts.hdrMode === "force-sdr") {
+      spec.hdrMode = "tone_map";
+    }
     if (opts.composition && opts.composition !== "index.html") {
       spec.htmlPath = join(opts.project.dir, opts.composition);
     }

@@ -14,7 +14,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Native Android hardware & asset handlers backing the official `@hyperframes/studio-server`
@@ -37,13 +39,18 @@ object StudioBridgeHandlers {
 
     fun handleThumbnail(context: Context, params: JSONObject): JSONObject {
         val kind = params.optString("kind", "media").lowercase()
-        val targetWidth = params.optInt("width", 240).coerceIn(64, 1280)
-        val targetHeight = params.optInt("height", 135).coerceIn(64, 1280)
+        val rawWidth = params.optInt("width", 240).coerceAtLeast(64)
+        val rawHeight = params.optInt("height", 135).coerceAtLeast(64)
+        val longEdge = max(rawWidth, rawHeight)
+        val scale = if (longEdge > 1280) 1280.0 / longEdge.toDouble() else 1.0
+        val targetWidth = (rawWidth * scale).roundToInt().coerceIn(64, 1280)
+        val targetHeight = (rawHeight * scale).roundToInt().coerceIn(64, 1280)
 
         if (kind == "composition") {
             val rawDir = params.optString("projectDir", "").trim()
             val compPath = params.optString("compPath", "index.html").trim().ifEmpty { "index.html" }
             val seekSec = params.optDouble("seekSec", 0.5).coerceAtLeast(0.0)
+            val timeMs = (seekSec * 1000.0).roundToLong().coerceAtLeast(0L)
             val format = if (params.optString("format", "jpeg") == "png") "png" else "jpg"
             val projectDir = MediaPathResolver.resolveExistingFile(context, rawDir)
             val outFile = File(
@@ -54,7 +61,7 @@ object StudioBridgeHandlers {
                 val spec = JSONObject()
                     .put("projectDir", projectDir.absolutePath)
                     .put("htmlPath", File(projectDir, compPath).absolutePath)
-                    .put("timeSec", seekSec)
+                    .put("timeMs", timeMs)
                     .put("width", targetWidth)
                     .put("height", targetHeight)
                     .put("format", format)
@@ -150,14 +157,14 @@ object StudioBridgeHandlers {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "缺少 projectDir 或 blockName"))
             }
             val projectDir = MediaPathResolver.resolveExistingFile(context, rawDir)
-            val res = StudioRegistryUnpacker.installToProject(context, projectDir, blockName)
+            val res = StudioRegistryUnpacker.installRegistryItem(context, projectDir, blockName)
             if (!res.ok) {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, res.error ?: "安装模块失败"))
             }
             val catalogItem = StudioRegistryUnpacker.loadCatalog(context).firstOrNull { it.name == blockName }
             return JSONObject()
                 .put("ok", true)
-                .put("written", JSONArray(res.installedFiles))
+                .put("written", JSONArray(res.filesWritten))
                 .put("entryRelativePath", res.entryRelativePath ?: "")
                 .put("block", catalogItemToJson(catalogItem, blockName))
         }

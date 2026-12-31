@@ -35,6 +35,7 @@ export interface BridgeHealth {
 	mediaReadGranted: boolean;
 	mediaFullGranted?: boolean;
 	shizuku?: Record<string, unknown>;
+	studioOpen?: boolean;
 	workspace: string;
 	capabilities: BridgeCapability[];
 }

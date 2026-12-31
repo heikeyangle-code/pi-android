@@ -94,25 +94,28 @@ class StudioEditorCoreTest {
 
     @Test
     fun registryUnpackerRemapsTargetsAndPreservesSubdirectories() {
-        val p1 = StudioRegistryUnpacker.resolveUpstreamTargetPath(
-            rawTarget = "compositions/components/motion/counter.html",
+        val p1 = StudioRegistryUnpacker.remapTarget(
+            rawType = "hyperframes:component",
+            originalTarget = "compositions/components/motion/counter.html",
             blocksDir = "compositions",
             componentsDir = "compositions/components",
         )
         assertEquals("compositions/components/motion/counter.html", p1)
 
-        val p2 = StudioRegistryUnpacker.resolveUpstreamTargetPath(
-            rawTarget = "compositions/blocks/title-card.html",
+        val p2 = StudioRegistryUnpacker.remapTarget(
+            rawType = "hyperframes:block",
+            originalTarget = "compositions/blocks/title-card.html",
             blocksDir = "blocks",
             componentsDir = "blocks/ui",
         )
         assertEquals("blocks/blocks/title-card.html", p2)
 
-        val (compId, durMs) = StudioRegistryUnpacker.inspectInstalledHtml(
+        val (compId, durSec) = StudioRegistryUnpacker.inspectInstalledHtml(
             "<template><div data-composition-id=\"hero-title\" data-duration=\"4.5\">Hi</div></template>",
         )
         assertEquals("hero-title", compId)
-        assertEquals(4_500L, durMs)
+        assertNotNull(durSec)
+        assertEquals(4.5, durSec!!, 0.001)
     }
 
     @Test
