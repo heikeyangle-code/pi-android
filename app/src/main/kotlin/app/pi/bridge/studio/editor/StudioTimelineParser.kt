@@ -1,5 +1,6 @@
 package app.pi.bridge.studio.editor
 
+import android.media.MediaMetadataRetriever
 import app.pi.bridge.studio.StudioTimelineParsingHelpers
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,17 +8,31 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToLong
 
 /**
  * Parses HyperFrames HTML compositions (root or `<template>` sub-compositions) into structured
  * [StudioParsedComposition] models for the native Studio timeline and property sheets.
  *
- * Strictly reuses [StudioTimelineParsingHelpers.parseDurationMs] so `"10s"`, `"400ms"`, `"00:12.5"`,
- * bare numeric seconds, and relative `data-start` offsets are parsed identically to the render compiler.
+ * Dual-source architecture (1:1 aligned with upstream `timelineDOM.ts`):
+ *  1. **Instant Static Parse** ([parseCompositionFile] / [parseCompositionHtml]): resolves timing
+ *     via [StudioTimelineParsingHelpers.parseDurationMs] AND probes intrinsic `<audio>`/`<video>`
+ *     durations via [MediaMetadataRetriever] so untimed SFX clips (e.g. 0.4s `whoosh.mp3`) display
+ *     at their true duration instead of stretching to the end of the composition.
+ *  2. **Official Live Runtime Manifest** ([mergeRuntimeTimelineManifest]): ingests the live
+ *     `hf-preview` `type: "timeline"` (`clips[]` + `scenes[]` + `compositionWidth/Height`) emitted
+ *     by official `hyperframe.runtime.iife.js`, ensuring every sub-composition, scene, GSAP layer,
+ *     and media clip matches upstream Desktop Studio 1:1.
  */
 object StudioTimelineParser {
 
     private val Z_INDEX_RE = Regex("""(?:^|;)\s*z-index\s*:\s*(-?\d+)""", RegexOption.IGNORE_CASE)
+    private val mediaDurationCache = ConcurrentHashMap<String, Long>()
+
+    fun clearMediaDurationCache() {
+        mediaDurationCache.clear()
+    }
 
     fun parseCompositionFile(
         projectDir: File,
@@ -27,16 +42,16 @@ object StudioTimelineParser {
         if (!htmlFile.isFile) return null
         val rawHtml = runCatching { htmlFile.readText(Charsets.UTF_8) }.getOrNull() ?: return null
         val renderVars = StudioAtomicFileStore.readRenderVariables(projectDir)
-        return parseCompositionHtml(rawHtml, relativeHtmlPath, renderVars)
+        return parseCompositionHtml(rawHtml, relativeHtmlPath, renderVars, projectDir = projectDir)
     }
 
     fun parseCompositionHtml(
         rawHtml: String,
         relativeHtmlPath: String = "index.html",
         renderVariablesOverride: Map<String, String> = emptyMap(),
+        projectDir: File? = null,
     ): StudioParsedComposition {
         val doc = Jsoup.parse(rawHtml)
-        // Sub-compositions wrap their root inside `<template>...</template>`
         val searchRoot = doc.selectFirst("template")?.let { tpl ->
             Jsoup.parseBodyFragment(tpl.html()).body()
         } ?: doc.body() ?: doc
@@ -64,44 +79,70 @@ object StudioTimelineParser {
 
         var hasAnyAudioFx = compRoot.hasAttr("data-fx-chain")
         val clips = ArrayList<StudioTimelineClip>()
+        val explicitTrackClips = HashSet<String>()
         var autoTrackFallback = 0
         var maxEndMs = authoredDurationMs ?: 0L
 
-        val candidates = compRoot.select(
-            "[data-start], [data-composition-src], [data-hf-group], .clip, video, audio, img",
+        val candidates = ArrayList<Element>()
+        candidates.addAll(
+            compRoot.select("[data-start], [data-composition-src], [data-hf-group], [data-scene], .scene, .clip, video, audio, img, canvas"),
         )
+        // Also capture direct visual children of compRoot (e.g. GSAP-driven scenes/cards/titles without data-start)
+        for (child in compRoot.children()) {
+            val ct = child.tagName().lowercase(Locale.US)
+            if (ct !in setOf("script", "style", "template", "source", "link", "meta")) {
+                candidates.add(child)
+            }
+        }
+
         val seen = HashSet<Element>()
         for (el in candidates) {
             if (el === compRoot || !seen.add(el)) continue
             val tag = el.tagName().lowercase(Locale.US)
-            if (tag == "script" || tag == "style" || tag == "template" || tag == "source") continue
-            // Skip nested non-clip visual children inside a timed clip unless explicitly timed
+            if (tag == "script" || tag == "style" || tag == "template" || tag == "source" || tag == "link" || tag == "meta") continue
             val isExplicitTimed = el.hasAttr("data-start") || el.hasAttr("data-duration") ||
-                el.hasAttr("data-composition-src") || el.hasAttr("data-hf-group") || el.hasClass("clip")
+                el.hasAttr("data-composition-src") || el.hasAttr("data-hf-group") ||
+                el.hasAttr("data-scene") || el.hasClass("scene") || el.hasClass("clip")
             if (!isExplicitTimed && el.parent() !== compRoot) continue
 
-            val startMs = resolveStartMs(el, compRoot, authoredDurationMs ?: 5_000L)
-            val endAttrMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-end"))
-            val durMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-duration"))
-                ?: endAttrMs?.let { (it - startMs).coerceAtLeast(100L) }
-                ?: ((authoredDurationMs ?: 5_000L) - startMs).coerceAtLeast(500L)
-
-            val trackIdx = el.attr("data-track-index").trim().toIntOrNull()
-                ?: el.attr("data-track").trim().toIntOrNull()
-                ?: (autoTrackFallback++)
-
-            val hfId = el.attr("data-hf-id").trim().ifBlank { el.id().trim().ifBlank { "el-${clips.size}" } }
-            val domId = el.id().trim()
             val src = el.attr("src").trim()
                 .ifBlank { el.selectFirst("source[src]")?.attr("src")?.trim().orEmpty() }
             val subSrc = el.attr("data-composition-src").trim()
             val groupId = el.attr("data-hf-group").trim()
             val kind = classifyClipKind(tag, subSrc, groupId, el)
 
+            val startMs = resolveStartMs(el, compRoot, authoredDurationMs ?: 5_000L)
+            val endAttrMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-end"))
             val mediaInMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-in"))
+                ?: StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-media-start"))
                 ?: StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-playback-start"))
                 ?: 0L
             val rate = el.attr("data-playback-rate").trim().toDoubleOrNull()?.coerceIn(0.1, 8.0) ?: 1.0
+
+            val probedMediaMs = if ((kind == StudioClipKind.AUDIO || kind == StudioClipKind.VIDEO) &&
+                !el.hasAttr("data-duration") && endAttrMs == null && src.isNotBlank() && projectDir != null
+            ) {
+                probeLocalMediaDurationMs(projectDir, src)?.let { raw ->
+                    (((raw - mediaInMs).coerceAtLeast(150L)) / rate).roundToLong()
+                }
+            } else {
+                null
+            }
+
+            val compRemainMs = ((authoredDurationMs ?: 5_000L) - startMs).coerceAtLeast(250L)
+            val durMs = StudioTimelineParsingHelpers.parseDurationMs(el.attr("data-duration"))
+                ?: endAttrMs?.let { (it - startMs).coerceAtLeast(100L) }
+                ?: probedMediaMs?.coerceAtMost(compRemainMs)
+                ?: compRemainMs
+
+            val explicitTrack = el.attr("data-track-index").trim().toIntOrNull()
+                ?: el.attr("data-track").trim().toIntOrNull()
+            val trackIdx = explicitTrack ?: (autoTrackFallback++)
+
+            val hfId = el.attr("data-hf-id").trim().ifBlank { el.id().trim().ifBlank { "el-${clips.size}" } }
+            if (explicitTrack != null) explicitTrackClips.add(hfId)
+            val domId = el.id().trim()
+
             val inlineStyle = el.attr("style").trim()
             val zIndex = Z_INDEX_RE.find(inlineStyle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
             val fxChainRaw = el.attr("data-fx-chain").trim()
@@ -119,7 +160,9 @@ object StudioTimelineParser {
             }
 
             val text = el.ownText().trim().ifBlank { el.text().trim() }.take(120)
-            val label = buildClipLabel(domId, kind, src, subSrc, groupId, text, tag)
+            val explicitLabel = el.attr("data-timeline-label").trim()
+                .ifBlank { el.attr("data-scene").trim() }
+            val label = explicitLabel.ifBlank { buildClipLabel(domId, kind, src, subSrc, groupId, text, tag) }
 
             val clip = StudioTimelineClip(
                 hfId = hfId,
@@ -160,6 +203,7 @@ object StudioTimelineParser {
             if (clip.endMs > maxEndMs) maxEndMs = clip.endMs
         }
 
+        val normalizedClips = compactUntrackedClipsIntoZones(clips, explicitTrackClips)
         val variables = parseVariables(compRoot, doc, renderVariablesOverride)
         val scriptBody = doc.select("script:not([src]):not([type])").joinToString("\n\n") { it.data() }
         val slideshowJson = doc.selectFirst("script[type=\"application/hyperframes-slideshow+json\"]")?.data()?.trim()
@@ -171,7 +215,8 @@ object StudioTimelineParser {
             height = height,
             fps = fps,
             durationMs = (authoredDurationMs ?: maxEndMs).coerceAtLeast(1_000L),
-            clips = clips,
+            clips = normalizedClips,
+            scenes = emptyList(),
             variables = variables,
             hasAnyAudioFx = hasAnyAudioFx,
             rootColorGradingJson = compRoot.attr("data-color-grading").trim(),
@@ -184,6 +229,244 @@ object StudioTimelineParser {
             scriptBody = scriptBody,
             slideshowJson = slideshowJson,
         )
+    }
+
+    /**
+     * Merges the live official `hf-preview` `type: "timeline"` manifest emitted by
+     * `hyperframe.runtime.iife.js` into [base], preserving all static DOM styling/grading/FX attrs
+     * while adopting the runtime's authoritative clip list, real media durations, sub-compositions,
+     * and `scenes[]`.
+     */
+    fun mergeRuntimeTimelineManifest(
+        base: StudioParsedComposition,
+        manifestJson: String,
+        projectDir: File? = null,
+    ): StudioParsedComposition {
+        val obj = runCatching { JSONObject(manifestJson) }.getOrNull() ?: return base
+        val runtimeWidth = obj.optInt("compositionWidth", 0).takeIf { it >= 64 } ?: base.width
+        val runtimeHeight = obj.optInt("compositionHeight", 0).takeIf { it >= 64 } ?: base.height
+        val runtimeDurSec = obj.optDouble("durationSeconds", Double.NaN)
+        val runtimeDurMs = if (runtimeDurSec.isFinite() && runtimeDurSec > 0.05) {
+            (runtimeDurSec * 1000.0).roundToLong()
+        } else {
+            base.durationMs
+        }
+
+        val scenes = buildList {
+            val sArr = obj.optJSONArray("scenes")
+            if (sArr != null) {
+                for (i in 0 until sArr.length()) {
+                    val s = sArr.optJSONObject(i) ?: continue
+                    val startS = s.optDouble("start", Double.NaN)
+                    val durS = s.optDouble("duration", Double.NaN)
+                    if (!startS.isFinite() || !durS.isFinite() || durS <= 0.0) continue
+                    add(
+                        StudioTimelineScene(
+                            id = s.optString("id", "scene-$i"),
+                            label = s.optString("label", "Scene ${i + 1}").ifBlank { "Scene ${i + 1}" },
+                            startMs = (startS * 1000.0).roundToLong().coerceAtLeast(0L),
+                            durationMs = (durS * 1000.0).roundToLong().coerceAtLeast(100L),
+                        ),
+                    )
+                }
+            }
+        }
+
+        val cArr = obj.optJSONArray("clips")
+        if (cArr == null || cArr.length() == 0) {
+            return base.copy(
+                width = runtimeWidth,
+                height = runtimeHeight,
+                durationMs = runtimeDurMs,
+                scenes = scenes,
+            )
+        }
+
+        val staticByHf = base.clips.filter { it.hfId.isNotBlank() }.associateBy { it.hfId }
+        val staticByDom = base.clips.filter { it.domId.isNotBlank() }.associateBy { it.domId }
+        val matchedStaticKeys = HashSet<String>()
+
+        val merged = ArrayList<StudioTimelineClip>(cArr.length())
+        for (i in 0 until cArr.length()) {
+            val c = cArr.optJSONObject(i) ?: continue
+            val hfIdRaw = c.optString("hfId", "").trim()
+            val domIdRaw = c.optString("domId", "").trim().ifBlank { c.optString("id", "").trim() }
+            val existing = staticByHf[hfIdRaw] ?: staticByDom[domIdRaw]
+            if (existing != null) matchedStaticKeys.add(existing.hfId)
+
+            val kindStr = c.optString("kind", "").trim().lowercase(Locale.US)
+            val tagStr = c.optString("tagName", "").trim().lowercase(Locale.US)
+                .ifBlank { existing?.tag.orEmpty().ifBlank { "div" } }
+            val subSrc = c.optString("compositionSrc", "").trim().ifBlank { existing?.subCompositionSrc.orEmpty() }
+            val assetUrl = c.optString("assetUrl", "").trim()
+            val relSrc = existing?.src?.ifBlank { null }
+                ?: assetUrl.substringAfter("/local/", "").substringBefore('?').ifBlank { assetUrl }
+            val kind = when {
+                kindStr == "composition" || subSrc.isNotBlank() -> StudioClipKind.SUBCOMPOSITION
+                kindStr == "video" || tagStr == "video" -> StudioClipKind.VIDEO
+                kindStr == "audio" || tagStr == "audio" -> StudioClipKind.AUDIO
+                kindStr == "image" || tagStr == "img" -> StudioClipKind.IMAGE
+                existing?.kind == StudioClipKind.GROUP -> StudioClipKind.GROUP
+                existing?.kind == StudioClipKind.TEXT -> StudioClipKind.TEXT
+                tagStr in setOf("h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "label") -> StudioClipKind.TEXT
+                c.optJSONObject("text") != null -> StudioClipKind.TEXT
+                else -> StudioClipKind.ELEMENT
+            }
+
+            val startSec = c.optDouble("start", (existing?.startMs ?: 0L) / 1000.0).takeIf { it.isFinite() } ?: 0.0
+            var durSec = c.optDouble("duration", (existing?.durationMs ?: 1000L) / 1000.0).takeIf { it.isFinite() } ?: 1.0
+            val startMs = (startSec * 1000.0).roundToLong().coerceAtLeast(0L)
+            var durMs = (durSec * 1000.0).roundToLong().coerceAtLeast(100L)
+            // If runtime reported audio clip stretching to exact end and local file is shorter, probe true file duration
+            if (kind == StudioClipKind.AUDIO && projectDir != null && relSrc.isNotBlank() &&
+                kotlin.math.abs((startMs + durMs) - runtimeDurMs) <= 150L
+            ) {
+                val probed = probeLocalMediaDurationMs(projectDir, relSrc)
+                if (probed != null && probed < durMs - 200L) {
+                    durMs = probed.coerceAtLeast(150L)
+                }
+            }
+
+            val trackIdx = c.optInt("track", existing?.trackIndex ?: i).coerceAtLeast(0)
+            val rtText = c.optJSONObject("text")?.optString("value", "")?.trim().orEmpty()
+                .ifBlank { existing?.textContent.orEmpty() }
+            val rtLabel = c.optString("timelineLabel", "").trim()
+                .ifBlank { c.optString("label", "").trim() }
+                .ifBlank { existing?.label.orEmpty() }
+                .ifBlank { buildClipLabel(domIdRaw, kind, relSrc, subSrc, existing?.groupId.orEmpty(), rtText, tagStr) }
+            val hfId = hfIdRaw.ifBlank { existing?.hfId.orEmpty().ifBlank { domIdRaw.ifBlank { "rt-$i" } } }
+
+            merged.add(
+                StudioTimelineClip(
+                    hfId = hfId,
+                    domId = domIdRaw.ifBlank { existing?.domId.orEmpty() },
+                    tag = tagStr,
+                    label = rtLabel,
+                    kind = kind,
+                    startMs = startMs,
+                    durationMs = durMs,
+                    trackIndex = trackIdx,
+                    mediaInMs = (c.optDouble("playbackStart", (existing?.mediaInMs ?: 0L) / 1000.0).takeIf { it.isFinite() }
+                        ?.times(1000.0)?.roundToLong() ?: 0L).coerceAtLeast(0L),
+                    playbackRate = c.optDouble("playbackRate", existing?.playbackRate ?: 1.0)
+                        .takeIf { it.isFinite() }?.coerceIn(0.1, 8.0) ?: 1.0,
+                    src = relSrc,
+                    subCompositionSrc = subSrc,
+                    groupId = existing?.groupId.orEmpty(),
+                    linkId = existing?.linkId.orEmpty(),
+                    hidden = existing?.hidden == true,
+                    muted = existing?.muted == true,
+                    hasAudio = existing?.hasAudio ?: true,
+                    hasFxChain = existing?.hasFxChain == true,
+                    hasColorGrading = existing?.hasColorGrading == true,
+                    hasVfxChain = existing?.hasVfxChain == true,
+                    volume = existing?.volume ?: 1.0,
+                    fadeInSec = existing?.fadeInSec ?: 0.0,
+                    fadeOutSec = existing?.fadeOutSec ?: 0.0,
+                    autoDuck = existing?.autoDuck == true,
+                    colorGradingJson = existing?.colorGradingJson.orEmpty(),
+                    vfxChainJson = existing?.vfxChainJson.orEmpty(),
+                    audioFxChainJson = existing?.audioFxChainJson.orEmpty(),
+                    motionBlurAttr = existing?.motionBlurAttr.orEmpty(),
+                    zIndex = c.optInt("zIndex", existing?.zIndex ?: 0),
+                    inlineStyle = existing?.inlineStyle.orEmpty(),
+                    textContent = rtText,
+                ),
+            )
+        }
+
+        // Preserve any static visual/scene elements if runtime manifest only returned audio clips
+        val runtimeHasVisual = merged.any { it.kind != StudioClipKind.AUDIO }
+        if (!runtimeHasVisual) {
+            for (st in base.clips) {
+                if (st.kind != StudioClipKind.AUDIO && st.hfId !in matchedStaticKeys) {
+                    merged.add(0, st)
+                }
+            }
+        }
+
+        // If runtime also discovered scenes[] and no visual clips exist yet, keep scenes prominently visible
+        val compacted = compactClipsIntoVisualAndAudioZones(merged)
+        return base.copy(
+            width = runtimeWidth,
+            height = runtimeHeight,
+            durationMs = runtimeDurMs,
+            clips = compacted,
+            scenes = scenes,
+        )
+    }
+
+    /**
+     * Groups visual tracks above audio tracks (matching upstream `normalizeToZones`) and greedily
+     * packs non-overlapping auto-assigned clips so 9 short SFX clips share 1–2 tidy audio lanes
+     * instead of exploding into 9 empty rows.
+     */
+    private fun compactUntrackedClipsIntoZones(
+        clips: List<StudioTimelineClip>,
+        explicitTrackHfIds: Set<String>,
+    ): List<StudioTimelineClip> {
+        if (clips.isEmpty()) return clips
+        val allExplicit = clips.all { it.hfId in explicitTrackHfIds }
+        if (allExplicit) return clips
+        return compactClipsIntoVisualAndAudioZones(clips)
+    }
+
+    private fun compactClipsIntoVisualAndAudioZones(clips: List<StudioTimelineClip>): List<StudioTimelineClip> {
+        if (clips.isEmpty()) return clips
+        val visuals = clips.filter { it.kind != StudioClipKind.AUDIO }
+        val audios = clips.filter { it.kind == StudioClipKind.AUDIO }
+
+        val packedVisuals = packZoneLanes(visuals, startLane = 0)
+        val audioStartLane = (packedVisuals.maxOfOrNull { it.trackIndex }?.plus(1)) ?: 0
+        val packedAudios = packZoneLanes(audios, startLane = audioStartLane)
+        return packedVisuals + packedAudios
+    }
+
+    private fun packZoneLanes(zoneClips: List<StudioTimelineClip>, startLane: Int): List<StudioTimelineClip> {
+        if (zoneClips.isEmpty()) return emptyList()
+        val sorted = zoneClips.sortedWith(compareBy<StudioTimelineClip>({ it.startMs }, { -it.durationMs }))
+        val laneEnds = ArrayList<Long>()
+        val result = ArrayList<StudioTimelineClip>(sorted.size)
+        for (c in sorted) {
+            var chosen = -1
+            for (i in laneEnds.indices) {
+                if (laneEnds[i] <= c.startMs + 20L) {
+                    chosen = i
+                    break
+                }
+            }
+            if (chosen < 0) {
+                chosen = laneEnds.size
+                laneEnds.add(c.endMs)
+            } else {
+                laneEnds[chosen] = c.endMs
+            }
+            result.add(c.copy(trackIndex = startLane + chosen))
+        }
+        return result
+    }
+
+    private fun probeLocalMediaDurationMs(projectDir: File, rawSrc: String): Long? {
+        val clean = rawSrc.trim().substringBefore('?').substringBefore('#')
+        if (clean.isEmpty() || clean.startsWith("http://") || clean.startsWith("https://") || clean.startsWith("data:")) {
+            return null
+        }
+        val file = File(projectDir, clean)
+        if (!file.isFile || !file.canRead()) return null
+        val key = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+        mediaDurationCache[key]?.let { return it.takeIf { d -> d > 0L } }
+        val probed = runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull() ?: -1L
+        if (mediaDurationCache.size > 256) mediaDurationCache.clear()
+        mediaDurationCache[key] = probed
+        return probed.takeIf { it > 0L }
     }
 
     /** Instant baseline inline CSS readback before live WebView computed style resolves. */

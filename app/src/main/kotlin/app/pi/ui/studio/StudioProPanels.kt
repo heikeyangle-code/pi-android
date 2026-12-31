@@ -1736,7 +1736,7 @@ internal fun StudioAudioAndBeatPanel(
                         style = PiTheme.text.meta.copy(fontFeatureSettings = PiFontFeatures.TABULAR),
                     )
                     Text(
-                        text = if (useWebAudioFx) tr("实时 Web Audio FX 试听已激活", "Live Web Audio FX active") else tr("低功耗硬件音频模式", "Low-power hardware audio"),
+                        text = tr("官方多轨 Web Audio 同步引擎已激活", "Official multi-track Web Audio engine active"),
                         color = palette.muted,
                         fontSize = 10.sp,
                     )

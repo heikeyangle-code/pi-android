@@ -108,6 +108,33 @@ data class StudioVariableDecl(
 )
 
 @Immutable
+data class StudioTimelineScene(
+    val id: String,
+    val label: String,
+    val startMs: Long,
+    val durationMs: Long,
+) {
+    val endMs: Long get() = startMs + durationMs
+}
+
+@Immutable
+data class StudioCanvasAnnotation(
+    val id: String,
+    val number: Int,
+    val timeMs: Long,
+    val leftNorm: Float,
+    val topNorm: Float,
+    val widthNorm: Float = 0f,
+    val heightNorm: Float = 0f,
+    val isBox: Boolean = false,
+    val note: String = "",
+    val hitHfId: String = "",
+    val hitDomId: String = "",
+    val hitTag: String = "",
+    val hitText: String = "",
+)
+
+@Immutable
 data class StudioParsedComposition(
     val relativeHtmlPath: String,
     val compositionId: String,
@@ -116,6 +143,7 @@ data class StudioParsedComposition(
     val fps: Int,
     val durationMs: Long,
     val clips: List<StudioTimelineClip>,
+    val scenes: List<StudioTimelineScene> = emptyList(),
     val variables: List<StudioVariableDecl>,
     val hasAnyAudioFx: Boolean,
     val rootColorGradingJson: String = "",

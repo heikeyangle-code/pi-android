@@ -11,12 +11,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -48,20 +48,20 @@ import app.pi.bridge.studio.editor.StudioParsedComposition
 import app.pi.bridge.studio.editor.StudioPreviewProxyTranscoder
 import app.pi.i18n.tr
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
-import app.pi.ui.theme.PiTheme
 import java.io.ByteArrayInputStream
 import java.io.File
 
 /**
- * Live Streaming + Deterministic Scrub preview stage for native Studio.
+ * Upstream-identical live preview stage (`1080×1920` / `1920×1080` logical `<iframe>` scaled
+ * cleanly into a dark cinema well with official `hyperframe.runtime.iife.js` single-clock audio &
+ * video playback).
  *
- * Enforces every hardware & architecture invariant:
+ * Invariants:
  *  - Lazily invokes [PiWebViewBootstrap.ensureWholeDocumentDraw] BEFORE WebView creation.
- *  - Uses ONLY [WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN] (`https://pi-local.androidplatform.net/...`)
- *    and its RFC 9110 HTTP `206 Partial Content` Range server for BOTH original media and short-GOP
- *    preview proxies.
- *  - Injects [StudioOverlayGeometryJs] into the served HTML response in memory (never mutating disk).
- *  - Supports silent zero-flash Shadow Reload anchoring playhead & selection via [reloadVersion].
+ *  - Plain `Modifier.aspectRatio(aspect)` (no `fillMaxHeight()` forcing overflow, no `BoxWithConstraints`)
+ *    fits ANY aspect ratio (9:16, 1:1, 16:9, 21:9) identically in both portrait and landscape.
+ *  - Serves `/__pi_studio_stage__` host shell + `/local/<relPath>` with official runtime injected at
+ *    the top of `<head>` + RFC 9110 `206 Partial Content` local media & preview proxies.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -71,8 +71,7 @@ internal fun StudioPreviewStage(
     playheadMs: Long,
     isPlaying: Boolean,
     playbackRate: Float,
-    muteWebViewMedia: Boolean,
-    useWebAudioFx: Boolean,
+    previewMuted: Boolean,
     reloadVersion: Int,
     showSafeArea: Boolean,
     showGrid: Boolean = false,
@@ -81,21 +80,23 @@ internal fun StudioPreviewStage(
     onKeepLocalEdits: () -> Unit,
     onAcceptAiEdits: () -> Unit,
     onPlayheadFromWebView: (Long) -> Unit,
+    onRuntimeTimelineFromWebView: (String) -> Unit,
+    onStageSizeFromWebView: (width: Int, height: Int, durationMs: Long) -> Unit,
     onWebViewReady: (WebView) -> Unit,
     onWebViewDisposed: () -> Unit,
     overlayContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val aspect = (composition.width.toFloat() / composition.height.coerceAtLeast(1).toFloat())
-        .coerceIn(0.4f, 2.4f)
+        .coerceIn(0.35f, 2.5f)
 
     // Keep latest mutable refs so WebViewClient doesn't recreate the WebView on state ticks
     val latestComp = remember { arrayOf(composition) }.apply { this[0] = composition }
     val latestPlayhead = remember { longArrayOf(playheadMs) }.apply { this[0] = playheadMs }
-    val latestMute = remember { booleanArrayOf(muteWebViewMedia) }.apply { this[0] = muteWebViewMedia }
-    val latestFx = remember { booleanArrayOf(useWebAudioFx) }.apply { this[0] = useWebAudioFx }
+    val latestMuted = remember { booleanArrayOf(previewMuted) }.apply { this[0] = previewMuted }
     val latestProjectDir = remember { arrayOf(projectDir) }.apply { this[0] = projectDir }
     val latestProxy = remember { arrayOf(proxyTranscoder) }.apply { this[0] = proxyTranscoder }
+    val latestReload = remember { intArrayOf(reloadVersion) }.apply { this[0] = reloadVersion }
     val webViewRef = remember { arrayOfNulls<WebView>(1) }
 
     val jsHostBridge = remember {
@@ -107,7 +108,17 @@ internal fun StudioPreviewStage(
 
             @JavascriptInterface
             fun onReady(durationMs: Long) {
-                // Initial seek already applied inside JS boot
+                // Initial seek + announce-timeline already dispatched inside shell boot
+            }
+
+            @JavascriptInterface
+            fun onRuntimeTimeline(manifestJson: String) {
+                onRuntimeTimelineFromWebView(manifestJson)
+            }
+
+            @JavascriptInterface
+            fun onStageSize(width: Int, height: Int, durationMs: Long) {
+                onStageSizeFromWebView(width, height, durationMs)
             }
 
             @JavascriptInterface
@@ -117,12 +128,11 @@ internal fun StudioPreviewStage(
         }
     }
 
-    // Push play/pause state transitions (NEVER 60Hz JNI!)
-    LaunchedEffect(isPlaying, playbackRate, muteWebViewMedia, useWebAudioFx, composition.durationMs) {
+    // Push play/pause/rate/mute state transitions (NEVER 60Hz JNI!)
+    LaunchedEffect(isPlaying, playbackRate, previewMuted, composition.durationMs) {
         val wv = webViewRef[0] ?: return@LaunchedEffect
         val js = "window.__piStudioSetPlayback && window.__piStudioSetPlayback(" +
-            "$isPlaying, ${latestPlayhead[0]}, ${composition.durationMs}, $playbackRate, " +
-            "$muteWebViewMedia, $useWebAudioFx);"
+            "$isPlaying, ${latestPlayhead[0]}, ${composition.durationMs}, $playbackRate, $previewMuted);"
         wv.evaluateJavascript(js, null)
     }
 
@@ -136,8 +146,7 @@ internal fun StudioPreviewStage(
     // Silent Shadow Reload on source/external AI change (preserves playheadMs & busts stale asset cache)
     LaunchedEffect(projectDir.absolutePath, composition.relativeHtmlPath, reloadVersion) {
         val wv = webViewRef[0] ?: return@LaunchedEffect
-        val url = buildStageUrl(composition.relativeHtmlPath, reloadVersion)
-        wv.loadUrl(url)
+        wv.loadUrl(buildStageShellUrl(composition.relativeHtmlPath, reloadVersion))
     }
 
     DisposableEffect(Unit) {
@@ -159,14 +168,16 @@ internal fun StudioPreviewStage(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF050608)),
+            .background(StudioPalette.StageWellBg)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
+        // Plain `aspectRatio(aspect)` fits ANY ratio (9:16, 1:1, 16:9, 21:9) strictly inside the well!
         Box(
             modifier = Modifier
-                .fillMaxHeight()
-                .aspectRatio(aspect, matchHeightConstraintsFirst = true)
-                .clip(RoundedCornerShape(8.dp))
+                .aspectRatio(aspect)
+                .clip(RoundedCornerShape(6.dp))
+                .border(0.75.dp, StudioPalette.BorderStrong, RoundedCornerShape(6.dp))
                 .background(Color.Black),
         ) {
             AndroidView(
@@ -178,7 +189,7 @@ internal fun StudioPreviewStage(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        setBackgroundColor(AndroidColor.BLACK)
+                        setBackgroundColor(AndroidColor.rgb(14, 14, 15))
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
@@ -203,7 +214,26 @@ internal fun StudioPreviewStage(
                                 val baseDir = latestProjectDir[0]
                                 val expectedPagePath = "${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}${comp.relativeHtmlPath.trimStart('/')}"
 
-                                // Serve official upstream HyperFrames browser runtime (lazily decompressed from Brotli)
+                                // 1. Outer host shell HTML containing the true logical-size <iframe>
+                                if (path == StudioOverlayGeometryJs.STAGE_SHELL_PATH) {
+                                    val compIframeUrl = buildCompositionIframeUrl(comp.relativeHtmlPath, latestReload[0])
+                                    val shellHtml = StudioOverlayGeometryJs.buildStageHostShellHtml(
+                                        compositionIframeUrl = compIframeUrl,
+                                        logicalWidth = comp.width,
+                                        logicalHeight = comp.height,
+                                        durationMs = comp.durationMs,
+                                        initialPlayheadMs = latestPlayhead[0],
+                                        previewMuted = latestMuted[0],
+                                    )
+                                    val bytes = shellHtml.toByteArray(Charsets.UTF_8)
+                                    val headers = mapOf(
+                                        "Content-Length" to bytes.size.toString(),
+                                        "Cache-Control" to "no-store",
+                                    )
+                                    return WebResourceResponse("text/html", "utf-8", 200, "OK", headers, ByteArrayInputStream(bytes))
+                                }
+
+                                // 2. Official upstream HyperFrames browser runtime (lazily decompressed from Brotli)
                                 if (path == "${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}$OFFICIAL_PREVIEW_RUNTIME_NAME") {
                                     val rtBytes = loadOfficialPreviewRuntimeBytes(ctx)
                                     if (rtBytes != null) {
@@ -216,16 +246,12 @@ internal fun StudioPreviewStage(
                                     }
                                 }
 
-                                // Serve active composition HTML with official runtime + thin Android adapter injected in memory
+                                // 3. Active composition HTML inside the iframe: ONLY injects official runtime at top of <head>
                                 if (path == expectedPagePath) {
-                                    val html = buildInjectedPreviewHtml(
+                                    val rtUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}$OFFICIAL_PREVIEW_RUNTIME_NAME"
+                                    val html = StudioOverlayGeometryJs.injectOfficialRuntimeIntoCompositionHtml(
                                         rawHtml = comp.rawHtml,
-                                        width = comp.width,
-                                        height = comp.height,
-                                        durationMs = comp.durationMs,
-                                        playheadMs = latestPlayhead[0],
-                                        muteMedia = latestMute[0],
-                                        useWebAudioFx = latestFx[0],
+                                        runtimeScriptUrl = rtUrl,
                                     )
                                     val bytes = html.toByteArray(Charsets.UTF_8)
                                     val headers = mapOf(
@@ -236,7 +262,7 @@ internal fun StudioPreviewStage(
                                     return WebResourceResponse("text/html", "utf-8", 200, "OK", headers, ByteArrayInputStream(bytes))
                                 }
 
-                                // Transparent preview-only short-GOP proxy lookup (with full RFC 9110 206 Range!)
+                                // 4. Transparent preview-only short-GOP proxy lookup (with full RFC 9110 206 Range!)
                                 if (path.startsWith(WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX)) {
                                     val relPath = path.removePrefix(WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX)
                                     val resolved = File(baseDir, relPath)
@@ -257,7 +283,7 @@ internal fun StudioPreviewStage(
                         }
                         webViewRef[0] = this
                         onWebViewReady(this)
-                        loadUrl(buildStageUrl(composition.relativeHtmlPath, reloadVersion))
+                        loadUrl(buildStageShellUrl(composition.relativeHtmlPath, reloadVersion))
                     }
                 },
             )
@@ -267,35 +293,29 @@ internal fun StudioPreviewStage(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     if (showGrid) {
                         val gridColor = Color.White.copy(alpha = 0.22f)
-                        val stroke = 0.8.dp.toPx()
-                        // Rule of thirds vertical & horizontal lines
+                        val stroke = 0.75.dp.toPx()
                         drawLine(gridColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), stroke)
                         drawLine(gridColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), stroke)
                         drawLine(gridColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), stroke)
                         drawLine(gridColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), stroke)
-                        // Subtle center crosshair
                         val cx = size.width * 0.5f
                         val cy = size.height * 0.5f
-                        val arm = 10.dp.toPx()
-                        val centerColor = Color(0xFF38BDF8).copy(alpha = 0.45f)
+                        val arm = 8.dp.toPx()
+                        val centerColor = StudioPalette.Selection.copy(alpha = 0.55f)
                         drawLine(centerColor, Offset(cx - arm, cy), Offset(cx + arm, cy), 1.dp.toPx())
                         drawLine(centerColor, Offset(cx, cy - arm), Offset(cx, cy + arm), 1.dp.toPx())
                     }
                     if (showSafeArea) {
                         val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                        val ax = size.width * 0.05f
-                        val ay = size.height * 0.05f
                         drawRect(
                             color = Color.White.copy(alpha = 0.28f),
-                            topLeft = Offset(ax, ay),
+                            topLeft = Offset(size.width * 0.05f, size.height * 0.05f),
                             size = Size(size.width * 0.90f, size.height * 0.90f),
                             style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
                         )
-                        val tx = size.width * 0.10f
-                        val ty = size.height * 0.10f
                         drawRect(
-                            color = Color(0xFF38BDF8).copy(alpha = 0.32f),
-                            topLeft = Offset(tx, ty),
+                            color = StudioPalette.Selection.copy(alpha = 0.36f),
+                            topLeft = Offset(size.width * 0.10f, size.height * 0.10f),
                             size = Size(size.width * 0.80f, size.height * 0.80f),
                             style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
                         )
@@ -303,24 +323,25 @@ internal fun StudioPreviewStage(
                 }
             }
 
-            // Interactive 120Hz Compose Canvas overlay (selection, 8-way scale, rotate, crop, nudge)
+            // Interactive 120Hz Compose Canvas overlay (selection, handles, quick bar, visual AI annotations)
             overlayContent()
         }
 
         // Plain-language concurrent conflict banner (ONLY shown when user has unsaved edits colliding with AI)
         if (conflict != null) {
-            val palette = PiTheme.palette
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(10.dp),
-                color = palette.cardBg.copy(alpha = 0.96f),
+                color = StudioPalette.SurfaceRaised.copy(alpha = 0.96f),
                 tonalElevation = 0.dp,
-                shadowElevation = 4.dp,
+                shadowElevation = 6.dp,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .border(0.75.dp, StudioPalette.BorderStrong, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -329,7 +350,7 @@ internal fun StudioPreviewStage(
                             "当前内容有新改动，与你未保存的编辑冲突",
                             "New changes conflict with your unsaved edits",
                         ),
-                        color = palette.text,
+                        color = StudioPalette.TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f, fill = false),
@@ -338,7 +359,7 @@ internal fun StudioPreviewStage(
                     TextButton(onClick = onKeepLocalEdits) {
                         Text(
                             text = tr("保留我的改动", "Keep mine"),
-                            color = palette.muted,
+                            color = StudioPalette.TextMuted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -346,7 +367,7 @@ internal fun StudioPreviewStage(
                     TextButton(onClick = onAcceptAiEdits) {
                         Text(
                             text = tr("采用 AI 改动", "Use AI's"),
-                            color = palette.accent,
+                            color = StudioPalette.Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -357,7 +378,12 @@ internal fun StudioPreviewStage(
     }
 }
 
-private fun buildStageUrl(relativeHtmlPath: String, reloadVersion: Int): String {
+private fun buildStageShellUrl(relativeHtmlPath: String, reloadVersion: Int): String {
+    val encoded = android.net.Uri.encode(relativeHtmlPath.trimStart('/'))
+    return "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${StudioOverlayGeometryJs.STAGE_SHELL_PATH}?src=$encoded&v=$reloadVersion"
+}
+
+private fun buildCompositionIframeUrl(relativeHtmlPath: String, reloadVersion: Int): String {
     val cleanRel = relativeHtmlPath.trimStart('/')
     return "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}$cleanRel?v=$reloadVersion"
 }
@@ -381,38 +407,4 @@ private fun loadOfficialPreviewRuntimeBytes(context: android.content.Context): B
     }.getOrNull()
     if (decoded != null) cachedOfficialPreviewRuntimeBytes = decoded
     return decoded
-}
-
-private fun buildInjectedPreviewHtml(
-    rawHtml: String,
-    width: Int,
-    height: Int,
-    durationMs: Long,
-    playheadMs: Long,
-    muteMedia: Boolean,
-    useWebAudioFx: Boolean,
-): String {
-    val rtUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}$OFFICIAL_PREVIEW_RUNTIME_NAME"
-    val bridgeScript = StudioOverlayGeometryJs.buildInjectionScript(
-        logicalWidth = width,
-        logicalHeight = height,
-        durationMs = durationMs,
-        initialPlayheadMs = playheadMs,
-        muteMediaElements = muteMedia,
-        enableWebAudioFx = useWebAudioFx,
-    )
-    // Adapter registers its `hf-preview` message listener BEFORE official runtime runs so `type:"ready"` is never missed.
-    val injection = "$bridgeScript\n<script data-pi-runtime=\"hyperframe\" src=\"$rtUrl\"></script>\n"
-    // If this is a `<template>` sub-composition file, unwrap its inner HTML into a preview document
-    if (!rawHtml.contains("<html", ignoreCase = true) && rawHtml.contains("<template", ignoreCase = true)) {
-        val inner = rawHtml
-            .replace(Regex("""^\s*<template[^>]*>""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""</template>\s*$""", RegexOption.IGNORE_CASE), "")
-        return "<!doctype html><html><head><meta charset=\"UTF-8\" />$injection</head><body>$inner</body></html>"
-    }
-    val headCloseIdx = rawHtml.indexOf("</head>", ignoreCase = true)
-    if (headCloseIdx >= 0) {
-        return rawHtml.substring(0, headCloseIdx) + injection + rawHtml.substring(headCloseIdx)
-    }
-    return "$injection$rawHtml"
 }

@@ -2,6 +2,11 @@ package app.pi.ui.studio
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
@@ -15,6 +20,7 @@ import app.pi.bridge.media.AudioAnalysisReport
 import app.pi.bridge.studio.PiStudioEngine
 import app.pi.bridge.studio.editor.StudioAppHistoryEntry
 import app.pi.bridge.studio.editor.StudioAtomicFileStore
+import app.pi.bridge.studio.editor.StudioCanvasAnnotation
 import app.pi.bridge.studio.editor.StudioCaptionWord
 import app.pi.bridge.studio.editor.StudioCatalogItem
 import app.pi.bridge.studio.editor.StudioClipKind
@@ -67,6 +73,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 enum class StudioMode {
@@ -115,6 +122,7 @@ data class PiStudioUiState(
     val playheadMs: Long = 0L,
     val isPlaying: Boolean = false,
     val playbackRate: Float = 1.0f,
+    val previewMuted: Boolean = false,
     val selectedHfIds: Set<String> = emptySet(),
     val selectedOverlay: StudioOverlayRect? = null,
     val selectedStyle: StudioComputedStyleSnapshot = StudioComputedStyleSnapshot(),
@@ -126,15 +134,15 @@ data class PiStudioUiState(
     val linkedSelection: Boolean = true,
     val cropMaskMode: Boolean = false,
     val recordingMotionPath: Boolean = false,
+    val annotationMode: Boolean = false,
+    val annotations: List<StudioCanvasAnnotation> = emptyList(),
+    val activeAnnotationId: String? = null,
     val reloadVersion: Int = 1,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val historyEntries: List<StudioHistoryEntry> = emptyList(),
     val recoveryDraft: StudioRecoveryDraft? = null,
     val externalConflict: StudioExternalChangeConflict? = null,
-    val muteWebViewMedia: Boolean = true,
-    val useWebAudioFx: Boolean = false,
-    val forceFxAudition: Boolean = false,
     val audioReport: AudioAnalysisReport? = null,
     val projectLutFiles: List<String> = emptyList(),
     val gsapAnimations: List<StudioGsapAnimationItem> = emptyList(),
@@ -344,12 +352,6 @@ object PiStudioController {
                 enqueueProxiesForComposition(resolvedDir, parsed, transcoder)
             }
 
-            // Configure strict single-owner preview audio
-            val audio = audioEngine
-            if (audio != null && parsed != null) {
-                audio.configureForComposition(resolvedDir, parsed, forceWebAudioFxAudition = false)
-            }
-
             // Start recursive multi-dir watcher with 150ms trailing debounce
             val watcher = StudioAtomicFileStore.ProjectFileWatcher(resolvedDir, debounceMs = 150L) { changedPaths ->
                 handleExternalDiskBatchChange(resolvedDir, changedPaths)
@@ -381,17 +383,18 @@ object PiStudioController {
                     composition = parsed,
                     playheadMs = 0L,
                     isPlaying = false,
+                    previewMuted = false,
                     selectedHfIds = emptySet(),
                     selectedOverlay = null,
+                    annotationMode = false,
+                    annotations = emptyList(),
+                    activeAnnotationId = null,
                     reloadVersion = it.reloadVersion + 1,
                     canUndo = history.canUndo(),
                     canRedo = history.canRedo(),
                     historyEntries = history.listEntries(),
                     recoveryDraft = recovery,
                     externalConflict = null,
-                    muteWebViewMedia = audio?.shouldMuteWebViewMedia ?: true,
-                    useWebAudioFx = audio?.useWebAudioFxMode ?: false,
-                    forceFxAudition = false,
                     gsapAnimations = gsapAnims,
                     renders = renders,
                     catalogItems = catalog,
@@ -433,7 +436,7 @@ object PiStudioController {
         _state.update { it.copy(mode = StudioMode.Open) }
     }
 
-    /** Completely closes Studio and releases WebView, V8 Isolate, ExoPlayer, Transformer, Watcher & caches. */
+    /** Completely closes Studio and releases WebView, V8 Isolate, SFX player, Transformer, Watcher & caches. */
     fun close() {
         exportPollJob?.cancel()
         exportPollJob = null
@@ -452,6 +455,7 @@ object PiStudioController {
         sourceBridge = null
         scope.launch { bridge?.close() }
         StudioThumbWaveformCache.clearAll()
+        StudioTimelineParser.clearMediaDurationCache()
         StudioRegistryUnpacker.clearMemoryCaches()
         StudioAtomicFileStore.clearTracking()
         clearOfficialPreviewRuntimeCache()
@@ -461,6 +465,7 @@ object PiStudioController {
     fun trimMemory(aggressive: Boolean) {
         if (aggressive) {
             StudioThumbWaveformCache.clearAll()
+            StudioTimelineParser.clearMediaDurationCache()
             StudioRegistryUnpacker.clearMemoryCaches()
             clearOfficialPreviewRuntimeCache()
         } else {
@@ -471,15 +476,13 @@ object PiStudioController {
     // ---- Stage & Panel State Machine ----
 
     fun openPanel(panel: StudioPanel) {
-        val forceFx = panel == StudioPanel.AudioAndBeat
         _state.update {
             it.copy(
                 activePanel = panel,
                 stageMode = if (panel == StudioPanel.None) StudioStageMode.Browse else StudioStageMode.Inspect,
-                forceFxAudition = forceFx,
+                annotationMode = if (panel == StudioPanel.AskAi) it.annotationMode else false,
             )
         }
-        reconfigureAudioForCurrentComp(forceFx)
         when (panel) {
             StudioPanel.StyleAndMask -> refreshSelectedComputedStyle()
             StudioPanel.ColorAndVfx -> {
@@ -495,11 +498,9 @@ object PiStudioController {
             it.copy(
                 activePanel = StudioPanel.None,
                 stageMode = StudioStageMode.Browse,
-                forceFxAudition = false,
                 recordingMotionPath = false,
             )
         }
-        reconfigureAudioForCurrentComp(false)
     }
 
     fun toggleFullscreen() {
@@ -517,6 +518,8 @@ object PiStudioController {
 
     fun toggleGrid() = _state.update { it.copy(showGrid = !it.showGrid) }
 
+    fun togglePreviewMuted() = _state.update { it.copy(previewMuted = !it.previewMuted) }
+
     fun toggleRippleMode() = _state.update { it.copy(rippleMode = !it.rippleMode) }
 
     fun toggleMultiSelectMode() = _state.update { it.copy(multiSelectMode = !it.multiSelectMode) }
@@ -526,8 +529,105 @@ object PiStudioController {
     fun toggleCropMaskMode() = _state.update { it.copy(cropMaskMode = !it.cropMaskMode) }
 
     fun setRecordingMotionPath(active: Boolean) {
-        _state.update { it.copy(recordingMotionPath = active) }
+        _state.update { it.copy(recordingMotionPath = active, annotationMode = if (active) false else it.annotationMode) }
         if (active) setPlaying(true)
+    }
+
+    // ---- Canvas Visual Annotations (Pins ①②③ & Region Boxes for Multimodal AI) ----
+
+    fun toggleAnnotationMode() {
+        val entering = !_state.value.annotationMode
+        if (entering) setPlaying(false)
+        _state.update {
+            it.copy(
+                annotationMode = entering,
+                cropMaskMode = false,
+                recordingMotionPath = false,
+                activePanel = if (entering) StudioPanel.None else it.activePanel,
+                stageMode = if (entering && it.stageMode == StudioStageMode.Inspect) StudioStageMode.Browse else it.stageMode,
+            )
+        }
+    }
+
+    fun addCanvasAnnotation(
+        leftNorm: Float,
+        topNorm: Float,
+        widthNorm: Float = 0f,
+        heightNorm: Float = 0f,
+        isBox: Boolean = false,
+    ) {
+        val cur = _state.value
+        val nextNum = (cur.annotations.maxOfOrNull { it.number } ?: 0) + 1
+        val annId = "ann-${System.currentTimeMillis()}-$nextNum"
+        val cx = if (isBox) (leftNorm + widthNorm * 0.5f).coerceIn(0f, 1f) else leftNorm.coerceIn(0f, 1f)
+        val cy = if (isBox) (topNorm + heightNorm * 0.5f).coerceIn(0f, 1f) else topNorm.coerceIn(0f, 1f)
+        val draft = StudioCanvasAnnotation(
+            id = annId,
+            number = nextNum,
+            timeMs = cur.playheadMs,
+            leftNorm = leftNorm.coerceIn(0f, 1f),
+            topNorm = topNorm.coerceIn(0f, 1f),
+            widthNorm = widthNorm.coerceIn(0f, 1f),
+            heightNorm = heightNorm.coerceIn(0f, 1f),
+            isBox = isBox,
+        )
+        _state.update {
+            it.copy(
+                annotations = it.annotations + draft,
+                activeAnnotationId = annId,
+            )
+        }
+        // Automatically resolve the exact underlying DOM element via official `__hfHitTestAt`
+        val wv = previewWebView ?: return
+        mainHandler.post {
+            wv.evaluateJavascript("window.__piEditorHitTest && window.__piEditorHitTest($cx, $cy)") { raw ->
+                val unwrapped = StudioSourceCoreBridge.unwrapWebViewJsString(raw ?: "")
+                val rect = parseOverlayRectJson(unwrapped) ?: return@evaluateJavascript
+                _state.update { s ->
+                    s.copy(
+                        annotations = s.annotations.map { a ->
+                            if (a.id == annId) {
+                                a.copy(
+                                    hitHfId = rect.hfId,
+                                    hitDomId = rect.domId,
+                                    hitTag = rect.tag,
+                                    hitText = rect.textContent.take(80),
+                                )
+                            } else a
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectAnnotation(id: String?) {
+        _state.update { it.copy(activeAnnotationId = id) }
+        val ann = _state.value.annotations.firstOrNull { it.id == id } ?: return
+        if (kotlin.math.abs(ann.timeMs - _state.value.playheadMs) > 60L) {
+            seekTo(ann.timeMs)
+        }
+    }
+
+    fun updateAnnotationNote(id: String, note: String) {
+        _state.update { s ->
+            s.copy(annotations = s.annotations.map { if (it.id == id) it.copy(note = note) else it })
+        }
+    }
+
+    fun removeAnnotation(id: String) {
+        _state.update { s ->
+            val kept = s.annotations.filterNot { it.id == id }
+                .mapIndexed { idx, a -> a.copy(number = idx + 1) }
+            s.copy(
+                annotations = kept,
+                activeAnnotationId = if (s.activeAnnotationId == id) kept.lastOrNull()?.id else s.activeAnnotationId,
+            )
+        }
+    }
+
+    fun clearAnnotations() {
+        _state.update { it.copy(annotations = emptyList(), activeAnnotationId = null) }
     }
 
     fun setDraggingOnCanvas(dragging: Boolean) {
@@ -536,12 +636,10 @@ object PiStudioController {
 
     fun clearStatusNotice() = _state.update { it.copy(statusNotice = null) }
 
-    // ---- Playback & Scrubbing ----
+    // ---- Playback & Scrubbing (100% Official Single-Clock HyperFrames Runtime) ----
 
     fun setPlaying(playing: Boolean) {
-        val s = _state.value
         _state.update { it.copy(isPlaying = playing) }
-        audioEngine?.syncPlayback(playing, s.playheadMs, s.playbackRate)
     }
 
     fun togglePlayback() = setPlaying(!_state.value.isPlaying)
@@ -550,7 +648,6 @@ object PiStudioController {
         val maxMs = _state.value.composition?.durationMs ?: 5_000L
         val clamped = ms.coerceIn(0L, maxMs)
         _state.update { it.copy(playheadMs = clamped, isPlaying = false) }
-        audioEngine?.syncPlayback(false, clamped, _state.value.playbackRate)
         remeasureSelectedElement()
         if (_state.value.activePanel == StudioPanel.ColorAndVfx) {
             mainHandler.postDelayed({ sampleScopeHistogram() }, 80L)
@@ -568,7 +665,45 @@ object PiStudioController {
             val s = _state.value
             if (!s.isPlaying) return@post
             _state.update { it.copy(playheadMs = ms) }
-            audioEngine?.syncPlayback(true, ms, s.playbackRate)
+        }
+    }
+
+    /** Ingests the live official `hf-preview` `type: "timeline"` manifest emitted by `hyperframe.runtime.iife.js`. */
+    fun onRuntimeTimelineFromWebView(manifestJson: String) {
+        scope.launch {
+            val proj = _state.value.project ?: return@launch
+            val base = _state.value.composition ?: return@launch
+            val merged = withContext(Dispatchers.IO) {
+                StudioTimelineParser.mergeRuntimeTimelineManifest(base, manifestJson, proj.projectDir)
+            }
+            _state.update { s ->
+                if (s.composition?.rawHtml != base.rawHtml) s
+                else s.copy(
+                    composition = merged,
+                    playheadMs = s.playheadMs.coerceIn(0L, merged.durationMs),
+                )
+            }
+        }
+    }
+
+    fun onStageSizeFromWebView(width: Int, height: Int, durationMs: Long) {
+        if (width < 64 || height < 64) return
+        mainHandler.post {
+            _state.update { s ->
+                val comp = s.composition ?: return@update s
+                val nextDur = if (durationMs > 100L) durationMs else comp.durationMs
+                if (comp.width == width && comp.height == height && comp.durationMs == nextDur) s
+                else s.copy(composition = comp.copy(width = width, height = height, durationMs = nextDur))
+            }
+        }
+    }
+
+    fun flashEditedElements(selectors: List<String>, durationMs: Int = 1200) {
+        if (selectors.isEmpty()) return
+        val wv = previewWebView ?: return
+        val arr = JSONArray(selectors)
+        mainHandler.post {
+            wv.evaluateJavascript("window.__piStudioFlashElements && window.__piStudioFlashElements($arr, $durationMs);", null)
         }
     }
 
@@ -792,8 +927,19 @@ object PiStudioController {
             val keptSelected = prevSelected.filter { it in validIds }.toSet()
             val clampedPlayhead = _state.value.playheadMs.coerceIn(0L, parsed.durationMs)
 
+            val prevClips = _state.value.composition?.clips.orEmpty().associateBy { it.hfId }
+            val changedSelectors = parsed.clips.mapNotNull { c ->
+                val old = prevClips[c.hfId]
+                if (old == null || old.inlineStyle != c.inlineStyle || old.textContent != c.textContent ||
+                    old.startMs != c.startMs || old.durationMs != c.durationMs
+                ) {
+                    if (c.hfId.isNotBlank() && !c.hfId.startsWith("el-")) "[data-hf-id=\"${c.hfId}\"]"
+                    else if (c.domId.isNotBlank()) "#${c.domId}"
+                    else null
+                } else null
+            }.take(24)
+
             proxyTranscoder?.let { enqueueProxiesForComposition(projectDir, parsed, it) }
-            audioEngine?.configureForComposition(projectDir, parsed, _state.value.forceFxAudition)
 
             _state.update {
                 it.copy(
@@ -806,13 +952,14 @@ object PiStudioController {
                     historyEntries = projectHistory?.listEntries().orEmpty(),
                     gsapAnimations = gsapAnims,
                     renders = renders,
-                    muteWebViewMedia = audioEngine?.shouldMuteWebViewMedia ?: true,
-                    useWebAudioFx = audioEngine?.useWebAudioFxMode ?: false,
                     externalConflict = null,
                 )
             }
-            delay(180L)
+            delay(280L)
             remeasureSelectedElement()
+            if (changedSelectors.isNotEmpty()) {
+                flashEditedElements(changedSelectors, 1400)
+            }
         }
     }
 
@@ -2253,35 +2400,229 @@ object PiStudioController {
     }
 
     /**
-     * Builds structured human-AI handoff prompt context and records a turn in `.hyperframes/app-history.jsonl`.
+     * Builds structured human-AI handoff prompt matching upstream `domEditingAgentPrompt.ts`
+     * (`## HyperFrames element edit request v1`) and records a turn in `.hyperframes/app-history.jsonl`.
      */
-    fun buildAiHandoffMessage(userInstruction: String): String {
+    fun buildAiHandoffMessage(userInstruction: String, annotatedSnapshotPath: String? = null): String {
         val s = _state.value
         val proj = s.project ?: return userInstruction
+        val comp = s.composition
         val recentEdits = projectHistory?.recentPersonSummary().orEmpty()
         StudioAtomicFileStore.appendAppHistory(
             proj.projectDir,
             StudioAppHistoryEntry(
                 timestampMs = System.currentTimeMillis(),
                 source = "studio",
-                summary = userInstruction.ifBlank { "AI handoff" },
+                summary = userInstruction.ifBlank { "Studio AI edit" },
                 playheadMs = s.playheadMs,
                 selectedHfIds = s.selectedHfIds.toList(),
             ),
         )
         val playheadSec = String.format(Locale.US, "%.2fs", s.playheadMs / 1000.0)
-        val selPart = if (s.selectedHfIds.isNotEmpty()) {
-            " | selected: ${s.selectedHfIds.joinToString(",")}"
-        } else {
-            ""
+        val compW = comp?.width ?: 1080
+        val compH = comp?.height ?: 1920
+
+        return buildString {
+            appendLine("## HyperFrames element edit request v1")
+            appendLine("Schema version: 1")
+            appendLine()
+            appendLine(userInstruction.trim().ifBlank { "Edit this HyperFrames composition according to the context below." })
+            appendLine()
+            appendLine("Project directory: ${proj.projectDir.absolutePath}")
+            appendLine("Composition: ${s.activeRelativeHtml} (${compW}×${compH})")
+            appendLine("Playback time: $playheadSec")
+            if (!annotatedSnapshotPath.isNullOrBlank()) {
+                appendLine("Annotated frame screenshot (read this image first to see numbered pins/boxes): $annotatedSnapshotPath")
+            }
+
+            // Selected element details (exact upstream `buildElementInfoLines` format)
+            val ov = s.selectedOverlay
+            val clip = s.primarySelectedClip
+            if (ov != null || clip != null) {
+                val hfId = ov?.hfId?.ifBlank { null } ?: clip?.hfId.orEmpty()
+                val domId = ov?.domId?.ifBlank { null } ?: clip?.domId.orEmpty()
+                val selector = when {
+                    hfId.isNotBlank() && !hfId.startsWith("el-") -> "[data-hf-id=\"$hfId\"]"
+                    domId.isNotBlank() -> "#$domId"
+                    else -> "(none)"
+                }
+                appendLine("DOM id: ${domId.ifBlank { "(none)" }}")
+                appendLine("Selector: $selector")
+                appendLine("Tag: ${ov?.tag?.ifBlank { null } ?: clip?.tag ?: "element"}")
+                if (ov != null) {
+                    val bx = (ov.leftNorm * compW).roundToInt()
+                    val by = (ov.topNorm * compH).roundToInt()
+                    val bw = (ov.widthNorm * compW).roundToInt()
+                    val bh = (ov.heightNorm * compH).roundToInt()
+                    appendLine("Bounds: x=$bx, y=$by, width=$bw, height=$bh")
+                }
+                val textVal = ov?.textContent?.ifBlank { null } ?: clip?.textContent.orEmpty()
+                if (textVal.isNotBlank()) appendLine("Text: $textVal")
+                if (clip != null && clip.src.isNotBlank()) appendLine("Source (media): ${clip.src}")
+                if (clip != null && clip.inlineStyle.isNotBlank()) {
+                    appendLine("Inline styles: ${clip.inlineStyle}")
+                }
+            }
+
+            // Visual canvas annotations (numbered pins ①②③ and region callout boxes)
+            if (s.annotations.isNotEmpty()) {
+                appendLine()
+                appendLine("Visual canvas annotations (${s.annotations.size}):")
+                for (a in s.annotations) {
+                    val ts = String.format(Locale.US, "%.2fs", a.timeMs / 1000.0)
+                    val ax = (a.leftNorm * compW).roundToInt()
+                    val ay = (a.topNorm * compH).roundToInt()
+                    val geom = if (a.isBox) {
+                        val aw = (a.widthNorm * compW).roundToInt()
+                        val ah = (a.heightNorm * compH).roundToInt()
+                        "box(x=$ax, y=$ay, w=$aw, h=$ah)"
+                    } else {
+                        "pin(x=$ax, y=$ay)"
+                    }
+                    val target = when {
+                        a.hitHfId.isNotBlank() && !a.hitHfId.startsWith("el-") -> " [data-hf-id=\"${a.hitHfId}\"]"
+                        a.hitDomId.isNotBlank() -> " #${a.hitDomId}"
+                        a.hitTag.isNotBlank() -> " <${a.hitTag}>"
+                        else -> ""
+                    }
+                    val txt = if (a.hitText.isNotBlank()) " text=\"${a.hitText}\"" else ""
+                    val note = a.note.trim().ifBlank { "(highlight area)" }
+                    appendLine("  #${a.number} @ $ts $geom$target$txt -> $note")
+                }
+            }
+
+            if (recentEdits.isNotBlank()) {
+                appendLine()
+                appendLine("Recent manual edits in Studio: $recentEdits")
+            }
+
+            appendLine()
+            appendLine("Guardrails:")
+            appendLine("- Make targeted changes to the specified element(s) or annotated region(s) only.")
+            appendLine("- Preserve the rest of the composition and its timing unless requested.")
+            appendLine("- Prefer existing inline styles or CSS rules; keep all HyperFrames data-* attributes valid.")
+        }.trimEnd()
+    }
+
+    /**
+     * Captures the live preview WebView frame, composites all numbered coral annotations (`① ② ③`
+     * pins & dashed callout boxes) directly onto the image, saves to `.hyperframes/annotations/`,
+     * and dispatches the structured multimodal edit prompt to AI chat.
+     */
+    fun captureAnnotatedFrameAndSendToAi(
+        overallInstruction: String,
+        onSend: (String) -> Unit,
+    ) {
+        val proj = _state.value.project
+        val annotations = _state.value.annotations
+        val wv = previewWebView
+        if (proj == null || wv == null || annotations.isEmpty()) {
+            val msg = buildAiHandoffMessage(overallInstruction)
+            _state.update { it.copy(annotationMode = false, annotations = emptyList(), activeAnnotationId = null) }
+            onSend(msg)
+            return
         }
-        val editsPart = if (recentEdits.isNotBlank()) {
-            "\nRecent manual edits in Studio: $recentEdits"
-        } else {
-            ""
+
+        scope.launch {
+            val bmp = suspendCancellableCoroutine<Bitmap?> { cont ->
+                mainHandler.post {
+                    val drawn = runCatching {
+                        val w = wv.width.coerceAtLeast(1)
+                        val h = wv.height.coerceAtLeast(1)
+                        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(out)
+                        wv.draw(canvas)
+                        drawAnnotationsOnCanvas(canvas, w.toFloat(), h.toFloat(), annotations)
+                        out
+                    }.getOrNull()
+                    if (cont.isActive) cont.resume(drawn)
+                }
+            }
+
+            val savedPath = if (bmp != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = File(proj.projectDir, ".hyperframes/annotations").apply { mkdirs() }
+                        val outFile = File(dir, "markup-${System.currentTimeMillis()}.png")
+                        FileOutputStream(outFile).use { fos ->
+                            bmp.compress(Bitmap.CompressFormat.PNG, 92, fos)
+                        }
+                        outFile.absolutePath
+                    }.getOrNull().also { bmp.recycle() }
+                }
+            } else {
+                null
+            }
+
+            val prompt = buildAiHandoffMessage(overallInstruction, annotatedSnapshotPath = savedPath)
+            _state.update {
+                it.copy(
+                    annotationMode = false,
+                    annotations = emptyList(),
+                    activeAnnotationId = null,
+                    activePanel = StudioPanel.None,
+                    stageMode = StudioStageMode.Browse,
+                )
+            }
+            onSend(prompt)
         }
-        val header = "[Studio Project: ${proj.projectDir.absolutePath} | file: ${s.activeRelativeHtml} | playhead: $playheadSec$selPart]$editsPart"
-        return if (userInstruction.isBlank()) header else "$header\n$userInstruction"
+    }
+
+    private fun drawAnnotationsOnCanvas(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        annotations: List<StudioCanvasAnnotation>,
+    ) {
+        val scale = (minOf(w, h) / 360f).coerceIn(0.8f, 3f)
+        val coral = AndroidColor.rgb(255, 90, 95)
+        val boxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = coral
+            strokeWidth = 3f * scale
+            pathEffect = DashPathEffect(floatArrayOf(10f * scale, 6f * scale), 0f)
+        }
+        val boxFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = AndroidColor.argb(38, 255, 90, 95)
+        }
+        val pinFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = coral
+        }
+        val pinBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = AndroidColor.WHITE
+            strokeWidth = 2.2f * scale
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            textSize = 13f * scale
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        val r = 13f * scale
+        for (a in annotations) {
+            val x = a.leftNorm * w
+            val y = a.topNorm * h
+            val badgeX: Float
+            val badgeY: Float
+            if (a.isBox) {
+                val rect = RectF(x, y, x + a.widthNorm * w, y + a.heightNorm * h)
+                canvas.drawRoundRect(rect, 8f * scale, 8f * scale, boxFill)
+                canvas.drawRoundRect(rect, 8f * scale, 8f * scale, boxStroke)
+                badgeX = rect.left.coerceIn(r, w - r)
+                badgeY = rect.top.coerceIn(r, h - r)
+            } else {
+                badgeX = x.coerceIn(r, w - r)
+                badgeY = y.coerceIn(r, h - r)
+            }
+            canvas.drawCircle(badgeX, badgeY, r, pinFill)
+            canvas.drawCircle(badgeX, badgeY, r, pinBorder)
+            val fm = textPaint.fontMetrics
+            val baseline = badgeY - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(a.number.toString(), badgeX, baseline, textPaint)
+        }
     }
 
     // ---- Internal Helpers ----
@@ -2360,7 +2701,6 @@ object PiStudioController {
         val gsapAnims = sourceBridge?.parseGsapAnimations(parsed.scriptBody).orEmpty()
         val sdkQuery = sourceBridge?.querySession(parsed.rawHtml, parsed.fps)
         proxyTranscoder?.let { enqueueProxiesForComposition(projectDir, parsed, it) }
-        audioEngine?.configureForComposition(projectDir, parsed, _state.value.forceFxAudition)
 
         _state.update {
             it.copy(
@@ -2372,26 +2712,11 @@ object PiStudioController {
                 historyEntries = projectHistory?.listEntries().orEmpty(),
                 gsapAnimations = gsapAnims,
                 syncOffsets = sdkQuery?.syncOffsets.orEmpty(),
-                muteWebViewMedia = audioEngine?.shouldMuteWebViewMedia ?: true,
-                useWebAudioFx = audioEngine?.useWebAudioFxMode ?: false,
                 statusNotice = notice ?: it.statusNotice,
             )
         }
         delay(160L)
         remeasureSelectedElement()
-    }
-
-    private fun reconfigureAudioForCurrentComp(forceFx: Boolean) {
-        val proj = _state.value.project ?: return
-        val comp = _state.value.composition ?: return
-        val audio = audioEngine ?: return
-        audio.configureForComposition(proj.projectDir, comp, forceFx)
-        _state.update {
-            it.copy(
-                muteWebViewMedia = audio.shouldMuteWebViewMedia,
-                useWebAudioFx = audio.useWebAudioFxMode,
-            )
-        }
     }
 
     private fun enqueueProxiesForComposition(

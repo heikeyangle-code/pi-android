@@ -310,4 +310,80 @@ class StudioEditorCoreTest {
         assertEquals(12f, st.rotateXDeg, 0.01f)
         assertEquals(-18f, st.rotateYDeg, 0.01f)
     }
+
+    @Test
+    fun timelineParserMergesOfficialRuntimeManifestAndCompactsAudioSfxZones() {
+        val html = """
+            <!doctype html><html><body>
+              <div id="root" data-composition-id="main" data-width="1080" data-height="1920" data-duration="12s">
+                <div id="card" data-hf-id="hf-card" data-color-grading='{"enabled":true,"preset":"warm-daylight"}'>爆款公式</div>
+                <audio id="sfx1" data-hf-id="hf-sfx1" src="assets/sfx/whoosh.mp3" data-start="0s"></audio>
+                <audio id="sfx2" data-hf-id="hf-sfx2" src="assets/sfx/pop.mp3" data-start="2s"></audio>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val base = StudioTimelineParser.parseCompositionHtml(html, "index.html")
+        val manifest = """
+            {
+              "durationSeconds": 12.0,
+              "compositionWidth": 1080,
+              "compositionHeight": 1920,
+              "scenes": [
+                {"id": "s1", "label": "Hook", "start": 0, "duration": 4},
+                {"id": "s2", "label": "Body", "start": 4, "duration": 8}
+              ],
+              "clips": [
+                {"id": "card", "domId": "card", "hfId": "hf-card", "label": "爆款公式", "kind": "element", "tagName": "div", "start": 0, "duration": 12, "track": 0},
+                {"id": "sfx1", "domId": "sfx1", "hfId": "hf-sfx1", "label": "whoosh.mp3", "kind": "audio", "tagName": "audio", "start": 0, "duration": 0.8, "track": 1},
+                {"id": "sfx2", "domId": "sfx2", "hfId": "hf-sfx2", "label": "pop.mp3", "kind": "audio", "tagName": "audio", "start": 2, "duration": 0.5, "track": 2},
+                {"id": "sfx3", "domId": "sfx3", "hfId": "hf-sfx3", "label": "sparkle.mp3", "kind": "audio", "tagName": "audio", "start": 5, "duration": 0.6, "track": 3}
+              ]
+            }
+        """.trimIndent()
+
+        val merged = StudioTimelineParser.mergeRuntimeTimelineManifest(base, manifest)
+        assertEquals(2, merged.scenes.size)
+        assertEquals("Hook", merged.scenes[0].label)
+        assertEquals(4, merged.clips.size)
+
+        val card = merged.clips.first { it.hfId == "hf-card" }
+        assertTrue(card.hasColorGrading)
+        assertEquals(0, card.trackIndex)
+
+        // All 3 non-overlapping short SFX clips must pack into ONE tidy audio lane below visual track 0!
+        val audioTracks = merged.clips.filter { it.kind == StudioClipKind.AUDIO }.map { it.trackIndex }.toSet()
+        assertEquals(setOf(1), audioTracks)
+    }
+
+    @Test
+    fun overlayGeometryJsInjectsStudioMetaAndRuntimeBeforeAuthorScripts() {
+        val raw = """
+            <!doctype html><html><head><title>Demo</title>
+            <script src="https://cdn.example.com/hyperframe.runtime.iife.js"></script>
+            <script>window.__authorRan = true;</script>
+            </head><body><div data-composition-id="main"></div></body></html>
+        """.trimIndent()
+        val injected = app.pi.bridge.studio.editor.StudioOverlayGeometryJs.injectOfficialRuntimeIntoCompositionHtml(
+            rawHtml = raw,
+            runtimeScriptUrl = "https://pi-local.androidplatform.net/pi-runtime/hyperframe.runtime.iife.js",
+        )
+        assertTrue(injected.contains("""meta name="hyperframes-studio-preview" content="1""""))
+        assertFalse(injected.contains("cdn.example.com/hyperframe.runtime.iife.js"))
+        val rtPos = injected.indexOf("pi-runtime/hyperframe.runtime.iife.js")
+        val authorPos = injected.indexOf("window.__authorRan")
+        assertTrue("Official runtime must load before author scripts", rtPos in 1 until authorPos)
+
+        val shell = app.pi.bridge.studio.editor.StudioOverlayGeometryJs.buildStageHostShellHtml(
+            compositionIframeUrl = "https://pi-local.androidplatform.net/local/index.html?v=1",
+            logicalWidth = 1080,
+            logicalHeight = 1920,
+            durationMs = 12_000L,
+            initialPlayheadMs = 0L,
+            previewMuted = false,
+        )
+        assertTrue(shell.contains("<iframe id=\"hf-frame\""))
+        assertTrue(shell.contains("announce-timeline"))
+        assertTrue(shell.contains("flash-elements"))
+        assertTrue(shell.contains("ResizeObserver"))
+    }
 }
