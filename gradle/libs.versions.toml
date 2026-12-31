@@ -35,7 +35,6 @@ jetbrainsMarkdown = "0.7.18"
 androidsvg = "1.4"
 jsoup = "1.24.1"
 snakeyaml = "2.7"
-javascriptengine = "1.0.0"
 brotliDec = "0.1.2"
 
 # Ghostty VT + native OpenGL ES Android terminal engine (MIT, SagerNet/libghostty-android),
@@ -75,7 +74,6 @@ androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runt
 androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "nav3Core" }
 lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycle" }
 webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
-javascriptengine = { module = "androidx.javascriptengine:javascriptengine", version.ref = "javascriptengine" }
 exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 
 # --- baseline profile & macrobenchmark (:benchmark) ---

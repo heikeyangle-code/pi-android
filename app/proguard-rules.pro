@@ -48,6 +48,12 @@
     @androidx.annotation.Keep *;
 }
 
+# Keep WebView @JavascriptInterface bridges in Release APKs
+-keepattributes *Annotation*
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # Pi POSIX PTY JNI bridge (libpipty.so) & Ghostty terminal engine (libghostty_android.so)
 -keep class app.pi.runtime.PiPtyNative { *; }
 -keepclasseswithmembers,includedescriptorclasses class io.github.sagernet.libghostty.** {

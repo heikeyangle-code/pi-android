@@ -238,6 +238,9 @@ class DeviceBridgeHttpServer(
             path == "/app/media/thumbnail" ||
             path == "/app/media/inspect" ||
             path == "/app/media/exif" ||
+            path == "/app/studio/editor/thumbnail" ||
+            path == "/app/studio/editor/registry" ||
+            path == "/app/studio/editor/webmcp" ||
             (
                 path.startsWith("/app/browser/") &&
                     path != "/app/browser/request_user" &&

@@ -675,6 +675,18 @@ class DeviceBridgeRouter(
             "/app/studio/cache_clear" -> withStudioCapability {
                 app.pi.bridge.studio.PiStudioEngine.clearCache(context)
             }
+            "/app/studio/editor/thumbnail" -> withStudioCapability {
+                app.pi.bridge.studio.editor.StudioBridgeHandlers.handleThumbnail(context, params)
+            }
+            "/app/studio/editor/audio_peaks" -> withStudioCapability {
+                app.pi.bridge.studio.editor.StudioBridgeHandlers.handleAudioPeaks(context, params)
+            }
+            "/app/studio/editor/registry" -> withStudioCapability {
+                app.pi.bridge.studio.editor.StudioBridgeHandlers.handleRegistry(context, params)
+            }
+            "/app/studio/editor/webmcp" -> withStudioCapability {
+                app.pi.bridge.studio.editor.StudioBridgeHandlers.handleWebMcp(params)
+            }
 
                 // --- Headless Browser Sessions (WebView + ProfileStore + WebMessageListener) ---
                 "/app/browser/open" -> withCapability(DeviceCapability.GpuRenderer) {
@@ -1000,6 +1012,10 @@ class DeviceBridgeRouter(
             "/app/studio/render",
             "/app/studio/pdf",
             "/app/studio/cache_clear",
+            "/app/studio/editor/thumbnail",
+            "/app/studio/editor/audio_peaks",
+            "/app/studio/editor/registry",
+            "/app/studio/editor/webmcp",
             "/app/browser/open",
             "/app/browser/snapshot",
             "/app/browser/eval",

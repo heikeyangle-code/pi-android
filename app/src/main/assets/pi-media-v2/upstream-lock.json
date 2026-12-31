@@ -71,14 +71,15 @@
     },
     "hyperframeRuntime": {
       "file": "../studio-editor/hyperframe.runtime.iife.js.br",
-      "rawBytes": 961094,
-      "brotliBytes": 276752,
-      "sha256": "ab72f4010a2e1a6e"
+      "sha256": "3ff3384a86170f54"
     },
-    "studioCore": {
-      "file": "../studio-editor/hf-studio-core.js",
-      "bytes": 1112364,
-      "sha256": "5a511ed9a35ecadf"
+    "studioApp": {
+      "file": "../studio-editor/studio-app.pack.br",
+      "sha256": "7d3633b2e3b53ea4"
+    },
+    "studioServer": {
+      "file": "../studio-editor/studio-server.bundle.mjs.br",
+      "sha256": "be75331906bac46f"
     },
     "audits": {
       "motion-signature.browser.js": {

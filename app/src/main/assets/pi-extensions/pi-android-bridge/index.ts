@@ -493,9 +493,22 @@ const StudioAudioTrackSpec = Type.Object(
 );
 
 const StudioParams = Type.Object({
-	action: StringEnum(["check", "still", "preview", "render", "pdf", "cache_clear"] as const, {
-		description: "check=plan/lint, still=frame(s), preview=720p MP4, render=HW encode, pdf=PDF, cache_clear=clear LRU",
+	action: StringEnum(["check", "still", "preview", "render", "pdf", "cache_clear", "editor"] as const, {
+		description:
+			"check=plan/lint, still=frame(s), preview=720p MP4, render=HW encode, pdf=PDF, cache_clear=clear LRU, editor=live Studio WebMCP tool (list/call)",
 	}),
+	editorAction: Type.Optional(
+		StringEnum(["list", "call"] as const, { description: "editor: list registered live WebMCP tools or call one (def call)" }),
+	),
+	editorTool: Type.Optional(
+		Type.String({
+			description:
+				"editor(call): official Studio WebMCP tool name (studio_look, studio_select, studio_seek, studio_frame, studio_inspect, studio_set_text, studio_set_style, studio_transform, studio_add_animation, studio_update_animation, studio_add_keyframe, studio_delete_animation)",
+		}),
+	),
+	editorArgs: Type.Optional(
+		Type.Record(Type.String(), Type.Any(), { description: "editor(call): JSON arguments for the Studio WebMCP tool" }),
+	),
 	html: Type.Optional(Type.String({ description: "Inline HyperFrames HTML document" })),
 	htmlPath: Type.Optional(Type.String({ description: "Path to HyperFrames index.html or project directory" })),
 	projectDir: Type.Optional(Type.String({ description: "HyperFrames project directory containing index.html" })),
@@ -1195,13 +1208,14 @@ export default async function (pi: ExtensionAPI) {
 		name: "studio",
 		label: "Media Studio",
 		description:
-			"Validate, preview, or hardware-render Media3 video/audio timelines with native GPU/audio effects and HyperFrames HTML compositions. Actions: check, still, preview, render, pdf, cache_clear. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
+			"Validate, preview, or hardware-render Media3 video/audio timelines with native GPU/audio effects, HyperFrames HTML compositions, and live Studio WebMCP control. Actions: check, still, preview, render, pdf, cache_clear, editor. Output is truncated to 50KB / 2000 lines (full output saved to a temp file).",
 		promptSnippet:
-			"Validate, preview, or hardware-render Media3 timelines (GPU effects, audio processors, speed curves) and HyperFrames HTML compositions",
+			"Validate, preview, or hardware-render Media3 timelines, HyperFrames HTML compositions, and live open Studio WebMCP tools",
 		promptGuidelines: [
 			"Use studio with clips/audioTracks, native Media3 GPU effects (crop, scale_rotate, lanczos, brightness, contrast, hsl, rgb, filter, lut, blur, blur_bg, alpha, fps, text, image), audioEffects (skip_silence, pitch, channel_mix, channel_map, gain_curve), and speedSegments for fast Tier 0/1 hardware edits.",
 			"Use studio with HyperFrames HTML/CSS/SVG/GSAP/Lottie/WebGL (htmlPath/projectDir, offline pimedia CLI on PATH) only when animated graphics, rich captions, or custom shaders are needed.",
 			'Use studio(action="check") before rendering to validate assets, effects, and tier; inspect results via studio(action="still") or verifyFrames=3 with inlineImage=true.',
+			'When the user has Video Studio open, use studio(action="editor", editorAction="list") or studio(action="editor", editorTool="studio_look"|"studio_frame"|"studio_inspect"|"studio_set_text"|"studio_set_style"|"studio_transform"|...) to inspect and live-edit the open composition.',
 		],
 		namespace: MEDIA_NAMESPACE,
 		exposure: "direct",
@@ -1235,9 +1249,11 @@ export default async function (pi: ExtensionAPI) {
 		},
 		renderCall(args, theme) {
 			const action = typeof args?.action === "string" ? args.action : "render";
-			const target = args?.htmlPath
-				?? args?.projectDir
-				?? (Array.isArray(args?.clips) && args.clips.length > 0 ? `${args.clips.length} clip(s)` : args?.html ? "(inline html)" : "");
+			const target = action === "editor"
+				? (args?.editorTool ?? args?.editorAction ?? "list")
+				: (args?.htmlPath
+					?? args?.projectDir
+					?? (Array.isArray(args?.clips) && args.clips.length > 0 ? `${args.clips.length} clip(s)` : args?.html ? "(inline html)" : ""));
 			const out = args?.outputPath ? ` → ${args.outputPath}` : "";
 			return textComponent([`${theme.bold("studio")} ${theme.fg("accent", action)}${target ? ` ${theme.fg("muted", String(target).slice(0, 56))}` : ""}${theme.fg("muted", out)}`]);
 		},
@@ -1267,6 +1283,32 @@ export default async function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params: Static<typeof StudioParams>, signal, onUpdate, ctx) {
 			if (signal?.aborted) throw new Error("Cancelled");
 			const action = params.action;
+			if (action === "editor") {
+				const editorAction = params.editorAction ?? (params.editorTool ? "call" : "list");
+				const res = await bridgeCall<Record<string, unknown>>(
+					"/app/studio/editor/webmcp",
+					{
+						action: editorAction,
+						tool: params.editorTool ?? "",
+						arguments: params.editorArgs ?? {},
+					},
+					signal,
+					22_000,
+				);
+				const inlineImgs: InlineImageContent[] = [];
+				const toolResult = res.result as Record<string, unknown> | undefined;
+				const contentArr = Array.isArray(toolResult?.content) ? toolResult.content : [];
+				for (const item of contentArr) {
+					if (item && typeof item === "object" && (item as any).type === "image" && typeof (item as any).data === "string") {
+						inlineImgs.push({
+							type: "image",
+							data: (item as any).data,
+							mimeType: typeof (item as any).mimeType === "string" ? (item as any).mimeType : "image/png",
+						});
+					}
+				}
+				return buildResultWithImages(res, inlineImgs, "studio");
+			}
 			const endpointMap: Record<string, string> = {
 				check: "/app/studio/check",
 				still: "/app/studio/still",
