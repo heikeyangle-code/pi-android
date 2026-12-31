@@ -69,7 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pi.bridge.studio.editor.StudioProjectSummary
 import app.pi.ui.components.PiHairline
 import app.pi.ui.components.PiIcons
-import app.pi.ui.i18n.tr
+import app.pi.i18n.tr
 import app.pi.ui.render.rich.svg.PiWebViewBootstrap
 import app.pi.ui.theme.PiTheme
 import kotlinx.coroutines.CancellationException
@@ -181,7 +181,7 @@ fun PiStudioHost(
                     workspaceDir = state.workspaceDir,
                     projects = state.projects,
                     hasActiveProject = state.project != null && state.studioUrl != null,
-                    onSelectProject = { proj -> PiStudioController.openProject(context, proj.dir) },
+                    onSelectProject = { proj -> PiStudioController.openProject(context, proj.projectDir) },
                     onCreateProject = { name, w, h ->
                         val ws = state.workspaceDir ?: return@StudioProjectPickerOverlay
                         PiStudioController.createAndOpenProject(context, ws, name, w, h)
@@ -194,7 +194,7 @@ fun PiStudioHost(
             StudioMode.Editor -> {
                 if (state.isBootingServer || state.bootError != null) {
                     StudioBootOverlay(
-                        projectName = state.project?.title ?: "HyperFrames Studio",
+                        projectName = state.project?.name ?: "HyperFrames Studio",
                         isLoading = state.isBootingServer,
                         error = state.bootError,
                         onRetry = { PiStudioController.retryBoot(context) },
@@ -206,7 +206,7 @@ fun PiStudioHost(
             StudioMode.Minimized -> {
                 if (isChatForeground) {
                     StudioMinimizedPill(
-                        projectName = state.project?.title ?: state.project?.name ?: "Studio",
+                        projectName = state.project?.name ?: state.project?.slug ?: "Studio",
                         onRestore = { PiStudioController.restoreFromMinimized() },
                         onClose = { PiStudioController.close() },
                         modifier = Modifier
@@ -614,7 +614,7 @@ private fun StudioProjectPickerOverlay(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(projects, key = { it.dir.absolutePath }) { proj ->
+                items(projects, key = { it.projectDir.absolutePath }) { proj ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -637,7 +637,7 @@ private fun StudioProjectPickerOverlay(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = proj.title.ifBlank { proj.name },
+                                text = proj.name.ifBlank { proj.slug },
                                 color = TextMain,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,

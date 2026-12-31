@@ -25,14 +25,14 @@ class StudioEditorCoreTest {
         try {
             val summary = StudioProjectScanner.createBlankProject(
                 workspaceDir = ws,
-                rawName = "My Launch Reel",
-                title = "Launch Reel",
+                rawSlug = "My Launch Reel",
                 width = 1080,
                 height = 1920,
                 fps = 30,
-                durationSec = 8.0,
+                durationSec = 8,
+                title = "Launch Reel",
             )
-            assertEquals("my-launch-reel", summary.name)
+            assertEquals("my-launch-reel", summary.slug)
             assertEquals(1080, summary.width)
             assertEquals(1920, summary.height)
             assertTrue(File(ws, "videos/my-launch-reel/hyperframes.json").isFile)
@@ -43,10 +43,10 @@ class StudioEditorCoreTest {
 
             val found = StudioProjectScanner.scanWorkspaceProjects(ws)
             assertEquals(1, found.size)
-            assertEquals("my-launch-reel", found[0].name)
+            assertEquals("my-launch-reel", found[0].slug)
 
             val root = StudioProjectScanner.findNearestProjectRoot(File(ws, "videos/my-launch-reel/index.html"))
-            assertEquals(summary.dir.canonicalFile, root?.canonicalFile)
+            assertEquals(summary.projectDir.canonicalFile, root?.canonicalFile)
         } finally {
             ws.deleteRecursively()
         }

@@ -10,25 +10,27 @@ import java.io.File
  */
 
 data class StudioProjectSummary(
-    val dir: File,
+    val projectDir: File,
+    val slug: String,
     val name: String,
-    val title: String,
+    val entryHtml: File,
     val width: Int,
     val height: Int,
     val fps: Int,
     val durationMs: Long,
+    val hasStandardConfig: Boolean,
     val lastModifiedMs: Long,
-    val hasConfig: Boolean,
-    val hasStoryboard: Boolean,
-    val compositionCount: Int,
-    val renderCount: Int,
 )
 
 data class StudioRenderArtifact(
+    val jobId: String,
     val file: File,
-    val name: String,
+    val createdAtMs: Long,
     val sizeBytes: Long,
-    val lastModifiedMs: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0L,
+    val quality: String = "",
 )
 
 data class StudioCatalogItem(
@@ -47,19 +49,4 @@ data class StudioSfxItem(
     val label: String,
     val assetPath: String,
     val category: String,
-)
-
-data class StudioRecoveryDraft(
-    val relativePath: String,
-    val content: String,
-    val savedAtMs: Long,
-    val originalSha256: String,
-)
-
-data class StudioAppHistoryEntry(
-    val timestampMs: Long,
-    val role: String,
-    val summary: String,
-    val compositionPath: String,
-    val playheadMs: Long,
 )

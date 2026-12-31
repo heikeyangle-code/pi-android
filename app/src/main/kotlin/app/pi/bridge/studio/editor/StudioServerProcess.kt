@@ -4,9 +4,9 @@ import android.content.Context
 import android.os.Environment
 import app.pi.bridge.DeviceBridgeController
 import app.pi.bridge.DeviceBridgeRouter
+import app.pi.engine.NodeMemoryPolicy
 import app.pi.runtime.GuestCommandLine
 import app.pi.runtime.GuestWorkspacePath
-import app.pi.runtime.NodeMemoryPolicy
 import app.pi.runtime.PiPaths
 import app.pi.runtime.RuntimeSelection
 import app.pi.runtime.termux.GuestSystem

@@ -18,7 +18,7 @@ import app.pi.bridge.studio.editor.StudioProjectScanner
 import app.pi.bridge.studio.editor.StudioProjectSummary
 import app.pi.bridge.studio.editor.StudioServerProcess
 import app.pi.runtime.PiPaths
-import app.pi.ui.i18n.tr
+import app.pi.i18n.tr
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -147,22 +147,22 @@ object PiStudioController {
         width: Int,
         height: Int,
         fps: Int = 30,
-        durationSec: Double = 8.0,
+        durationSec: Int = 8,
     ) {
         appContext = context.applicationContext
         scope.launch {
             val created = withContext(Dispatchers.IO) {
                 StudioProjectScanner.createBlankProject(
                     workspaceDir = workspaceDir,
-                    rawName = name,
-                    title = name.ifBlank { "Untitled Video" },
+                    rawSlug = name,
                     width = width,
                     height = height,
                     fps = fps,
                     durationSec = durationSec,
+                    title = name.ifBlank { "Untitled Video" },
                 )
             }
-            openProject(context, created.dir, "index.html")
+            openProject(context, created.projectDir, "index.html")
         }
     }
 
@@ -171,18 +171,16 @@ object PiStudioController {
         appContext = appCtx
         val workspaceDir = resolveWorkspaceForProject(projectDir)
         val summary = StudioProjectScanner.summarizeProject(projectDir) ?: StudioProjectSummary(
-            dir = projectDir,
+            projectDir = projectDir,
+            slug = projectDir.name,
             name = projectDir.name,
-            title = projectDir.name,
+            entryHtml = File(projectDir, "index.html"),
             width = 1080,
             height = 1920,
             fps = 30,
             durationMs = 5_000L,
+            hasStandardConfig = File(projectDir, "hyperframes.json").isFile,
             lastModifiedMs = projectDir.lastModified(),
-            hasConfig = File(projectDir, "hyperframes.json").isFile,
-            hasStoryboard = File(projectDir, "STORYBOARD.md").isFile,
-            compositionCount = 1,
-            renderCount = 0,
         )
 
         _state.update {
@@ -235,7 +233,7 @@ object PiStudioController {
     fun retryBoot(context: Context) {
         val proj = _state.value.project
         if (proj != null) {
-            openProject(context, proj.dir)
+            openProject(context, proj.projectDir)
         } else {
             val ws = _state.value.workspaceDir ?: return
             openWorkspace(context, ws)
@@ -324,7 +322,7 @@ object PiStudioController {
         val basePrompt = parsed.optString("prompt", "").trim()
         val frameRectObj = parsed.optJSONObject("frameRect")
         val pinsArr = parsed.optJSONArray("pins") ?: JSONArray()
-        val projDir = _state.value.project?.dir
+        val projDir = _state.value.project?.projectDir
         val ctx = appContext
 
         mainHandler.post {
