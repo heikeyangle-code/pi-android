@@ -203,7 +203,20 @@ internal fun StudioPreviewStage(
                                 val baseDir = latestProjectDir[0]
                                 val expectedPagePath = "${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}${comp.relativeHtmlPath.trimStart('/')}"
 
-                                // Serve active composition HTML with live preview & geometry bridge injected in memory
+                                // Serve official upstream HyperFrames browser runtime (lazily decompressed from Brotli)
+                                if (path == "${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}$OFFICIAL_PREVIEW_RUNTIME_NAME") {
+                                    val rtBytes = loadOfficialPreviewRuntimeBytes(ctx)
+                                    if (rtBytes != null) {
+                                        val headers = mapOf(
+                                            "Content-Length" to rtBytes.size.toString(),
+                                            "Cache-Control" to "max-age=3600",
+                                            "Access-Control-Allow-Origin" to "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}",
+                                        )
+                                        return WebResourceResponse("application/javascript", "utf-8", 200, "OK", headers, ByteArrayInputStream(rtBytes))
+                                    }
+                                }
+
+                                // Serve active composition HTML with official runtime + thin Android adapter injected in memory
                                 if (path == expectedPagePath) {
                                     val html = buildInjectedPreviewHtml(
                                         rawHtml = comp.rawHtml,
@@ -349,6 +362,27 @@ private fun buildStageUrl(relativeHtmlPath: String, reloadVersion: Int): String 
     return "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}$cleanRel?v=$reloadVersion"
 }
 
+private const val OFFICIAL_PREVIEW_RUNTIME_NAME = "hyperframe.runtime.iife.js"
+private const val OFFICIAL_PREVIEW_RUNTIME_ASSET = "studio-editor/hyperframe.runtime.iife.js.br"
+
+@Volatile
+private var cachedOfficialPreviewRuntimeBytes: ByteArray? = null
+
+internal fun clearOfficialPreviewRuntimeCache() {
+    cachedOfficialPreviewRuntimeBytes = null
+}
+
+private fun loadOfficialPreviewRuntimeBytes(context: android.content.Context): ByteArray? {
+    cachedOfficialPreviewRuntimeBytes?.let { return it }
+    val decoded = runCatching {
+        context.applicationContext.assets.open(OFFICIAL_PREVIEW_RUNTIME_ASSET).use { raw ->
+            org.brotli.dec.BrotliInputStream(raw).use { it.readBytes() }
+        }
+    }.getOrNull()
+    if (decoded != null) cachedOfficialPreviewRuntimeBytes = decoded
+    return decoded
+}
+
 private fun buildInjectedPreviewHtml(
     rawHtml: String,
     width: Int,
@@ -358,23 +392,7 @@ private fun buildInjectedPreviewHtml(
     muteMedia: Boolean,
     useWebAudioFx: Boolean,
 ): String {
-    val lower = rawHtml.lowercase()
-    val rtPrefix = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}"
-    val runtimeScripts = buildString {
-        if (lower.contains("pretext") || lower.contains("fittextfontsize")) {
-            append("<script data-pi-runtime=\"pretext\" src=\"${rtPrefix}hf-pretext.js\"></script>\n")
-        }
-        if (lower.contains("data-color-grading") || lower.contains("hf-color-group")) {
-            append("<script data-pi-runtime=\"color-grading\" src=\"${rtPrefix}hf-color-grading.js\"></script>\n")
-            append("<script data-pi-runtime=\"color-grading-init\">try{if(window.__piHfColorGrading&&window.__piHfColorGrading.installAuthoredOpacityCapture){window.__piHfColorGrading.installAuthoredOpacityCapture();}}catch(_){}</script>\n")
-        }
-        if (lower.contains("data-vfx-chain")) {
-            append("<script data-pi-runtime=\"vfx\" src=\"${rtPrefix}hf-vfx.js\"></script>\n")
-        }
-        if (useWebAudioFx || lower.contains("data-fx-chain")) {
-            append("<script data-pi-runtime=\"audio-fx\" src=\"${rtPrefix}hf-audio-fx.js\"></script>\n")
-        }
-    }
+    val rtUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_RUNTIME_PREFIX}$OFFICIAL_PREVIEW_RUNTIME_NAME"
     val bridgeScript = StudioOverlayGeometryJs.buildInjectionScript(
         logicalWidth = width,
         logicalHeight = height,
@@ -383,7 +401,8 @@ private fun buildInjectedPreviewHtml(
         muteMediaElements = muteMedia,
         enableWebAudioFx = useWebAudioFx,
     )
-    val injection = "$runtimeScripts$bridgeScript\n"
+    // Adapter registers its `hf-preview` message listener BEFORE official runtime runs so `type:"ready"` is never missed.
+    val injection = "$bridgeScript\n<script data-pi-runtime=\"hyperframe\" src=\"$rtUrl\"></script>\n"
     // If this is a `<template>` sub-composition file, unwrap its inner HTML into a preview document
     if (!rawHtml.contains("<html", ignoreCase = true) && rawHtml.contains("<template", ignoreCase = true)) {
         val inner = rawHtml

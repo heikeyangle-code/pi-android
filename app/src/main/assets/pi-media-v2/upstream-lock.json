@@ -2,7 +2,7 @@
   "repo": "heygen-com/hyperframes",
   "releaseTag": "v0.10.82",
   "commit": "43b724697ae11ba6959942b23bfd9c26a68c6a22",
-  "syncedAt": "2026-12-31T02:21:40.132Z",
+  "syncedAt": "2026-12-31T02:43:45.197Z",
   "registry": {
     "total": 461,
     "fetched": 0,
@@ -65,14 +65,20 @@
     },
     "lint": {
       "file": "hf-lint.mjs.br",
-      "rawBytes": 1121638,
-      "brotliBytes": 302242,
-      "sha256": "d04cba23e1733483"
+      "rawBytes": 1118716,
+      "brotliBytes": 301301,
+      "sha256": "e84a1f38e402a6e1"
+    },
+    "hyperframeRuntime": {
+      "file": "../studio-editor/hyperframe.runtime.iife.js.br",
+      "rawBytes": 961094,
+      "brotliBytes": 276752,
+      "sha256": "ab72f4010a2e1a6e"
     },
     "studioCore": {
       "file": "../studio-editor/hf-studio-core.js",
-      "bytes": 1081657,
-      "sha256": "0bfcb18f0e99c3f7"
+      "bytes": 1112364,
+      "sha256": "5a511ed9a35ecadf"
     },
     "audits": {
       "motion-signature.browser.js": {

@@ -4,6 +4,7 @@ import app.pi.bridge.studio.editor.StudioAtomicFileStore
 import app.pi.bridge.studio.editor.StudioClipKind
 import app.pi.bridge.studio.editor.StudioProjectHistory
 import app.pi.bridge.studio.editor.StudioProjectScanner
+import app.pi.bridge.studio.editor.StudioRegistryUnpacker
 import app.pi.bridge.studio.editor.StudioSlideshowSlide
 import app.pi.bridge.studio.editor.StudioTimelineParser
 import org.json.JSONObject

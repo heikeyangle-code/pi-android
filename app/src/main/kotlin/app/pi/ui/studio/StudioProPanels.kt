@@ -60,6 +60,9 @@ import app.pi.bridge.media.AudioAnalysisReport
 import app.pi.bridge.studio.editor.StudioCaptionWord
 import app.pi.bridge.studio.editor.StudioCatalogItem
 import app.pi.bridge.studio.editor.StudioGsapAnimationItem
+import app.pi.bridge.studio.editor.StudioOfficialEffectDef
+import app.pi.bridge.studio.editor.StudioOfficialParamSpec
+import app.pi.bridge.studio.editor.StudioOfficialRegistries
 import app.pi.bridge.studio.editor.StudioParsedComposition
 import app.pi.bridge.studio.editor.StudioScopeHistogram
 import app.pi.bridge.studio.editor.StudioSfxItem
@@ -78,6 +81,8 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
@@ -136,6 +141,8 @@ internal fun StudioGsapAndMotionPathPanel(
     onAddPresetAnimation: (method: String, props: JSONObject, durSec: Double, ease: String) -> Unit,
     onUpdateAnimation: (animationId: String, durSec: Double?, posSec: Double?, ease: String?) -> Unit,
     onAddKeyframeAtPlayhead: (StudioGsapAnimationItem, JSONObject, String?) -> Unit,
+    onConvertToKeyframes: (animationId: String) -> Unit = {},
+    onToggleArcPath: (animationId: String, enabled: Boolean) -> Unit = { _, _ -> },
     onRemoveAnimation: (animationId: String) -> Unit,
     onToggleRecordMotionPath: (Boolean) -> Unit,
     onClose: () -> Unit,
@@ -284,6 +291,22 @@ internal fun StudioGsapAndMotionPathPanel(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(tr("+ 在当前播放头插入关键帧", "+ Insert Keyframe at Playhead"), fontSize = 12.sp)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (!a.hasKeyframes) {
+                                    StudioChipButton(label = tr("转为关键帧", "To Keyframes"), selected = false) {
+                                        onConvertToKeyframes(a.id)
+                                    }
+                                }
+                                StudioChipButton(
+                                    label = if (a.hasMotionPath) tr("关闭弧线路径", "Arc Path On") else tr("开启弧线路径", "Curved Arc Path"),
+                                    selected = a.hasMotionPath,
+                                ) {
+                                    onToggleArcPath(a.id, !a.hasMotionPath)
+                                }
                             }
                         }
                     }
@@ -677,40 +700,131 @@ internal fun StudioCaptionsPanel(
 //    + Touch Color Wheels + Interactive Tone Curves + Multi-Node WebGL2 VFX
 // ─────────────────────────────────────────────────────────────────────────────
 
-private val UPSTREAM_COLOR_PRESETS = listOf(
-    "neutral" to "Neutral",
-    "warm-daylight" to "Warm Daylight",
-    "clean-studio" to "Clean Studio",
-    "skin-soft" to "Skin Soft",
-    "food-pop" to "Food Pop",
-    "night-lift" to "Night Lift",
-    "muted-editorial" to "Editorial",
-    "vintage-wash" to "Vintage Wash",
-    "mono-clean" to "Mono Clean",
-    "mono-fade" to "Mono Fade",
-    "soft-boost" to "Soft Boost",
-    "bright-pop" to "Bright Pop",
-    "deep-contrast" to "Deep Contrast",
-    "creator-camcorder" to "Camcorder",
-    "vhs-playback" to "VHS",
-    "home-movie-8mm" to "8mm Film",
-    "editorial-halftone" to "Halftone",
-    "two-ink-print" to "Two-Ink",
-)
-
 private data class WheelState(val hue: Float = 0f, val amount: Float = 0f, val level: Float = 0f)
 
 private data class VfxNodeState(
     val id: String,
-    val type: String, // noise | wave-warp | fractal-noise | displacement-map | luma-matte
+    val type: String,
     val enabled: Boolean = true,
     val params: Map<String, Any> = emptyMap(),
 )
+
+private fun defaultParamsMap(def: StudioOfficialEffectDef): Map<String, Any> = buildMap {
+    for (p in def.params) {
+        when (p.kind) {
+            "number" -> put(p.key, p.defaultNumber)
+            "bool" -> put(p.key, p.defaultBool)
+            "enum" -> {
+                val opt = p.options.firstOrNull { it.value == p.defaultString }
+                if (opt?.isNumeric == true) {
+                    put(p.key, p.defaultString.toDoubleOrNull() ?: p.defaultNumber)
+                } else {
+                    put(p.key, p.defaultString)
+                }
+            }
+            "ref" -> if (!p.optional) put(p.key, "")
+        }
+    }
+}
+
+@Composable
+private fun StudioOfficialParamListEditor(
+    params: List<StudioOfficialParamSpec>,
+    values: Map<String, Any>,
+    onUpdate: (key: String, value: Any) -> Unit,
+    onCommit: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    for (spec in params) {
+        when (spec.kind) {
+            "number" -> {
+                val cur = (values[spec.key] as? Number)?.toFloat() ?: spec.defaultNumber.toFloat()
+                val safeMin = spec.min
+                val safeMax = spec.max.coerceAtLeast(safeMin + 0.001f)
+                val isLog = spec.scale == "log" && safeMin > 0f && safeMax > safeMin
+                val unitSuffix = if (spec.unit.isNotBlank()) " ${spec.unit}" else ""
+                val fmtVal = if (spec.step >= 1f) "${cur.toInt()}$unitSuffix" else "${String.format(Locale.US, "%.2f", cur)}$unitSuffix"
+                if (isLog) {
+                    val logMin = ln(safeMin.toDouble()).toFloat()
+                    val logMax = ln(safeMax.toDouble()).toFloat()
+                    val logCur = ln(cur.coerceIn(safeMin, safeMax).toDouble()).toFloat()
+                    StudioParamSlider(
+                        label = spec.label,
+                        valueText = fmtVal,
+                        value = logCur,
+                        range = logMin..logMax,
+                        onChange = { onUpdate(spec.key, exp(it.toDouble()).coerceIn(safeMin.toDouble(), safeMax.toDouble())) },
+                        onCommit = onCommit,
+                    )
+                } else {
+                    StudioParamSlider(
+                        label = spec.label,
+                        valueText = fmtVal,
+                        value = cur.coerceIn(safeMin, safeMax),
+                        range = safeMin..safeMax,
+                        onChange = { v ->
+                            val quantized = if (spec.step >= 1f) kotlin.math.round(v).toDouble() else v.toDouble()
+                            onUpdate(spec.key, quantized)
+                        },
+                        onCommit = onCommit,
+                    )
+                }
+            }
+            "enum" -> {
+                val curStr = values[spec.key]?.toString() ?: spec.defaultString
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(spec.label, color = palette.muted, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (opt in spec.options) {
+                            StudioChipButton(label = opt.label, selected = curStr == opt.value || curStr == "${opt.value}.0") {
+                                val typed: Any = if (opt.isNumeric) (opt.value.toDoubleOrNull() ?: opt.value) else opt.value
+                                onUpdate(spec.key, typed)
+                                onCommit()
+                            }
+                        }
+                    }
+                }
+            }
+            "bool" -> {
+                val curBool = (values[spec.key] as? Boolean) ?: spec.defaultBool
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(spec.label, color = palette.text, fontSize = 12.sp)
+                    Switch(
+                        checked = curBool,
+                        onCheckedChange = {
+                            onUpdate(spec.key, it)
+                            onCommit()
+                        },
+                    )
+                }
+            }
+            "ref" -> {
+                val curRef = values[spec.key]?.toString().orEmpty()
+                OutlinedTextField(
+                    value = curRef,
+                    onValueChange = { onUpdate(spec.key, it); onCommit() },
+                    label = { Text(spec.label) },
+                    placeholder = { Text(tr("元素 ID", "Element ID")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun StudioColorAndVfxPanel(
     selectedClip: StudioTimelineClip?,
     composition: StudioParsedComposition?,
+    registries: StudioOfficialRegistries,
     scopeHistogram: StudioScopeHistogram,
     projectLutFiles: List<String>,
     onRefreshScope: () -> Unit,
@@ -734,11 +848,16 @@ internal fun StudioColorAndVfxPanel(
     val initCurves = remember(parsedGrading) { parsedGrading.optJSONObject("curves") ?: JSONObject() }
     val initSec0 = remember(parsedGrading) { parsedGrading.optJSONArray("secondaries")?.optJSONObject(0) }
     val initLut = remember(parsedGrading) { parsedGrading.optJSONObject("lut") }
+    val initPaletteColors = remember(parsedGrading) {
+        val arr = parsedGrading.optJSONArray("palette") ?: return@remember emptyList<String>()
+        buildList { for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
+    }
 
     var tab by remember { mutableIntStateOf(0) } // 0=Presets, 1=Adjust, 2=Wheels/HSL, 3=Curves, 4=Effects, 5=VFX
 
     var presetId by remember(scopeKey, rawGrading) { mutableStateOf(parsedGrading.optString("preset", "").ifBlank { "neutral" }) }
     var intensity by remember(scopeKey, rawGrading) { mutableFloatStateOf(parsedGrading.optDouble("intensity", 1.0).toFloat().coerceIn(0f, 1f)) }
+    var paletteColors by remember(scopeKey, rawGrading) { mutableStateOf(initPaletteColors) }
     var lutSrc by remember(scopeKey, rawGrading) { mutableStateOf(initLut?.optString("src", "").orEmpty()) }
     var lutIntensity by remember(scopeKey, rawGrading) { mutableFloatStateOf(initLut?.optDouble("intensity", 1.0)?.toFloat()?.coerceIn(0f, 1f) ?: 1f) }
 
@@ -928,9 +1047,13 @@ internal fun StudioColorAndVfxPanel(
         if (lutSrc.isNotBlank()) {
             root.put("lut", JSONObject().put("src", lutSrc).put("intensity", lutIntensity.toDouble()))
         }
+        if (paletteColors.size >= 2) {
+            root.put("palette", JSONArray(paletteColors))
+        }
 
         val hasAny = presetId != "neutral" || adj.length() > 0 || wheelsObj.length() > 0 ||
-            curvesObj.length() > 0 || secEnabled || det.length() > 0 || fx.length() > 0 || lutSrc.isNotBlank()
+            curvesObj.length() > 0 || secEnabled || det.length() > 0 || fx.length() > 0 ||
+            lutSrc.isNotBlank() || paletteColors.size >= 2
         onApplyColorGrading(selectedClip, if (hasAny) root else null)
     }
 
@@ -960,7 +1083,7 @@ internal fun StudioColorAndVfxPanel(
             onClose = onClose,
             trailing = {
                 TextButton(onClick = {
-                    presetId = "neutral"; intensity = 1f; lutSrc = ""
+                    presetId = "neutral"; intensity = 1f; paletteColors = emptyList(); lutSrc = ""
                     exposure = 0f; contrast = 0f; highlights = 0f; shadows = 0f; whites = 0f; blacks = 0f
                     temperature = 0f; tint = 0f; vibrance = 0f; saturation = 0f
                     wheelShadows = WheelState(); wheelMidtones = WheelState(); wheelHighlights = WheelState()
@@ -1007,13 +1130,13 @@ internal fun StudioColorAndVfxPanel(
         ) {
             when (tab) {
                 0 -> {
-                    Text(tr("官方 18 套电影/胶片预设 (data-color-grading)", "18 Official Look Presets"), color = palette.muted, fontSize = 11.sp)
-                    UPSTREAM_COLOR_PRESETS.chunked(3).forEach { row ->
+                    Text(tr("官方 ${registries.colorPresets.size} 套电影/胶片预设 (data-color-grading)", "${registries.colorPresets.size} Official Look Presets"), color = palette.muted, fontSize = 11.sp)
+                    registries.colorPresets.chunked(3).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            row.forEach { (id, label) ->
+                            row.forEach { preset ->
                                 Box(modifier = Modifier.weight(1f)) {
-                                    StudioChipButton(label = label, selected = presetId == id) {
-                                        presetId = id
+                                    StudioChipButton(label = preset.label, selected = presetId == preset.id) {
+                                        presetId = preset.id
                                         emitUpstreamGrading()
                                     }
                                 }
@@ -1022,6 +1145,23 @@ internal fun StudioColorAndVfxPanel(
                     }
                     if (presetId != "neutral") {
                         StudioParamSlider(tr("预设强度", "Look Intensity"), "${(intensity * 100).toInt()}%", intensity, 0f..1f, { intensity = it }, { emitUpstreamGrading() })
+                    }
+                    if (registries.colorPalettes.isNotEmpty()) {
+                        PiHairline()
+                        Text(tr("官方 ${registries.colorPalettes.size} 套双色/印刷调色板 (palette)", "${registries.colorPalettes.size} Official Color Palettes"), color = palette.muted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StudioChipButton(label = tr("无调色板", "None"), selected = paletteColors.isEmpty()) {
+                                paletteColors = emptyList(); emitUpstreamGrading()
+                            }
+                            registries.colorPalettes.forEach { pal ->
+                                StudioChipButton(label = pal.label, selected = paletteColors == pal.colors) {
+                                    paletteColors = pal.colors; emitUpstreamGrading()
+                                }
+                            }
+                        }
                     }
                     if (projectLutFiles.isNotEmpty()) {
                         PiHairline()
@@ -1172,28 +1312,16 @@ internal fun StudioColorAndVfxPanel(
                 }
 
                 else -> {
-                    // Official `HfVfxChain` (`data-vfx-chain`) Multi-Node Editor
-                    Text(tr("添加官方 WebGL2 VFX 节点", "Add Official WebGL2 VFX Node"), color = palette.muted, fontSize = 11.sp)
+                    // Official `HfVfxChain` (`data-vfx-chain`) Multi-Node Editor driven verbatim by upstream `HF_VFX`
+                    val vfxById = remember(registries.vfxEffects) { registries.vfxEffects.associateBy { it.id } }
+                    Text(tr("添加官方 WebGL2 VFX 节点（${registries.vfxEffects.size} 种）", "Add Official WebGL2 VFX Node (${registries.vfxEffects.size})"), color = palette.muted, fontSize = 11.sp)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(
-                            "noise" to "+ Noise",
-                            "wave-warp" to "+ Wave Warp",
-                            "fractal-noise" to "+ Fractal Noise",
-                            "displacement-map" to "+ Displace",
-                            "luma-matte" to "+ Luma Matte",
-                        ).forEach { (type, label) ->
-                            StudioChipButton(label = label, selected = false) {
-                                val defParams: Map<String, Any> = when (type) {
-                                    "noise" -> mapOf("amount" to 25.0, "useColorNoise" to false, "clipping" to true)
-                                    "wave-warp" -> mapOf("waveType" to 1, "height" to 12.0, "width" to 48.0, "direction" to 90.0, "speed" to 1.0, "phase" to 0.0)
-                                    "fractal-noise" -> mapOf("contrast" to 120.0, "brightness" to 0.0, "complexity" to 4.0, "evolution" to 0.0, "opacity" to 45.0)
-                                    "displacement-map" -> mapOf("maxH" to 12.0, "maxV" to 12.0, "useH" to 1, "useV" to 2)
-                                    else -> mapOf("matte" to "", "mode" to 3)
-                                }
-                                vfxNodes.add(VfxNodeState(id = "vfx-${System.currentTimeMillis() % 10000}", type = type, enabled = true, params = defParams))
+                        registries.vfxEffects.forEach { def ->
+                            StudioChipButton(label = "+ ${def.label}", selected = false) {
+                                vfxNodes.add(VfxNodeState(id = "vfx-${System.currentTimeMillis() % 10000}", type = def.id, enabled = true, params = defaultParamsMap(def)))
                                 emitUpstreamVfx()
                             }
                         }
@@ -1203,6 +1331,7 @@ internal fun StudioColorAndVfxPanel(
                         Text(tr("当前未挂接 WebGL2 VFX 节点", "No WebGL2 VFX nodes attached"), color = palette.muted, fontSize = 12.sp)
                     } else {
                         vfxNodes.forEachIndexed { idx, node ->
+                            val def = vfxById[node.type]
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1212,7 +1341,7 @@ internal fun StudioColorAndVfxPanel(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(node.type, color = palette.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text(def?.label ?: node.type, color = palette.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     Switch(
                                         checked = node.enabled,
                                         onCheckedChange = {
@@ -1224,45 +1353,13 @@ internal fun StudioColorAndVfxPanel(
                                         Icon(PiIcons.Delete, contentDescription = tr("删除", "Delete"), tint = palette.muted, modifier = Modifier.size(15.dp))
                                     }
                                 }
-                                fun updateParam(k: String, v: Any) {
-                                    vfxNodes[idx] = node.copy(params = node.params + (k to v))
-                                }
-                                fun numParam(k: String, def: Float): Float = (node.params[k] as? Number)?.toFloat() ?: def
-                                when (node.type) {
-                                    "noise" -> {
-                                        val amt = numParam("amount", 25f)
-                                        StudioParamSlider("Amount", "${amt.toInt()}%", amt, 0f..150f, { updateParam("amount", it.toDouble()) }, { emitUpstreamVfx() })
-                                    }
-                                    "wave-warp" -> {
-                                        val h = numParam("height", 12f)
-                                        val w = numParam("width", 48f)
-                                        val spd = numParam("speed", 1f)
-                                        StudioParamSlider("Wave Height", "${h.toInt()}px", h, 0f..80f, { updateParam("height", it.toDouble()) }, { emitUpstreamVfx() })
-                                        StudioParamSlider("Wave Width", "${w.toInt()}px", w, 8f..240f, { updateParam("width", it.toDouble()) }, { emitUpstreamVfx() })
-                                        StudioParamSlider("Speed", String.format(Locale.US, "%.1f", spd), spd, 0f..10f, { updateParam("speed", it.toDouble()) }, { emitUpstreamVfx() })
-                                    }
-                                    "fractal-noise" -> {
-                                        val op = numParam("opacity", 45f)
-                                        val ct = numParam("contrast", 120f)
-                                        StudioParamSlider("Opacity", "${op.toInt()}%", op, 0f..100f, { updateParam("opacity", it.toDouble()) }, { emitUpstreamVfx() })
-                                        StudioParamSlider("Contrast", "${ct.toInt()}", ct, 0f..300f, { updateParam("contrast", it.toDouble()) }, { emitUpstreamVfx() })
-                                    }
-                                    "displacement-map" -> {
-                                        val mh = numParam("maxH", 12f)
-                                        val mv = numParam("maxV", 12f)
-                                        StudioParamSlider("Max H", "${mh.toInt()}px", mh, -100f..100f, { updateParam("maxH", it.toDouble()) }, { emitUpstreamVfx() })
-                                        StudioParamSlider("Max V", "${mv.toInt()}px", mv, -100f..100f, { updateParam("maxV", it.toDouble()) }, { emitUpstreamVfx() })
-                                    }
-                                    "luma-matte" -> {
-                                        val mode = numParam("mode", 3f).toInt()
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            listOf(1 to "Alpha", 2 to "Alpha Inv", 3 to "Luma", 4 to "Luma Inv").forEach { (m, l) ->
-                                                StudioChipButton(label = l, selected = mode == m) {
-                                                    updateParam("mode", m); emitUpstreamVfx()
-                                                }
-                                            }
-                                        }
-                                    }
+                                if (def != null) {
+                                    StudioOfficialParamListEditor(
+                                        params = def.params,
+                                        values = node.params,
+                                        onUpdate = { k, v -> vfxNodes[idx] = vfxNodes[idx].copy(params = vfxNodes[idx].params + (k to v)) },
+                                        onCommit = { emitUpstreamVfx() },
+                                    )
                                 }
                             }
                         }
@@ -1477,7 +1574,7 @@ private fun InteractiveToneCurveCanvas(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 5. 1:1 Upstream Audio FX Rack (`HfAudioFxChain`), Presets & Beat Editing
+// 5. 1:1 Official Upstream Audio FX Rack (17 DSP Nodes + 22 Presets) & A/V Sync
 // ─────────────────────────────────────────────────────────────────────────────
 
 private data class AudioFxNodeState(
@@ -1488,65 +1585,44 @@ private data class AudioFxNodeState(
     val params: Map<String, Any> = emptyMap(),
 )
 
-private data class AudioPresetSpec(val id: String, val label: String, val nodes: List<AudioFxNodeState>)
-
-private val UPSTREAM_AUDIO_PRESETS = listOf(
-    AudioPresetSpec(
-        "voice-clarity",
-        "Voice Clarity",
-        listOf(
-            AudioFxNodeState("p-hp", "highpass", "Cut Rumble", true, mapOf("frequency" to 100.0, "q" to 0.707, "poles" to "2")),
-            AudioFxNodeState("p-eq", "peaking", "Presence", true, mapOf("frequency" to 3200.0, "gain" to 3.5, "q" to 1.4)),
-            AudioFxNodeState("p-comp", "compressor", "Level Voice", true, mapOf("threshold" to -20.0, "ratio" to 3.5, "attack" to 12.0, "release" to 180.0, "makeup" to 3.0, "mix" to 1.0)),
-        ),
-    ),
-    AudioPresetSpec(
-        "podcast-warm",
-        "Podcast Warm",
-        listOf(
-            AudioFxNodeState("p-hp2", "highpass", "Rumble", true, mapOf("frequency" to 85.0, "q" to 0.707, "poles" to "2")),
-            AudioFxNodeState("p-ls", "lowshelf", "Warmth", true, mapOf("frequency" to 180.0, "gain" to 3.0)),
-            AudioFxNodeState("p-lim", "limiter", "Ceiling", true, mapOf("limit" to -1.0, "attack" to 5.0, "release" to 60.0)),
-        ),
-    ),
-    AudioPresetSpec(
-        "telephone",
-        "Telephone",
-        listOf(
-            AudioFxNodeState("p-thp", "highpass", "Strip Bass", true, mapOf("frequency" to 400.0, "q" to 0.707, "poles" to "2")),
-            AudioFxNodeState("p-tlp", "lowpass", "Strip Treble", true, mapOf("frequency" to 3200.0, "q" to 0.707, "poles" to "2")),
-            AudioFxNodeState("p-tpk", "peaking", "Phone Honk", true, mapOf("frequency" to 1200.0, "gain" to 6.0, "q" to 1.2)),
-        ),
-    ),
-    AudioPresetSpec(
-        "hall-reverb",
-        "Hall Reverb",
-        listOf(
-            AudioFxNodeState("p-rev", "reverb", "Hall", true, mapOf("size" to 0.85, "damping" to 0.35, "wet" to 0.38, "dry" to 0.8)),
-        ),
-    ),
-    AudioPresetSpec(
-        "slap-echo",
-        "Slap Echo",
-        listOf(
-            AudioFxNodeState("p-del", "delay", "Slap Echo", true, mapOf("time" to 110.0, "feedback" to 0.15, "mix" to 0.25)),
-        ),
-    ),
-    AudioPresetSpec(
-        "tape-lofi",
-        "Lo-Fi Tape",
-        listOf(
-            AudioFxNodeState("p-lpf", "lowpass", "Tape Roll", true, mapOf("frequency" to 5800.0, "q" to 0.707, "poles" to "2")),
-            AudioFxNodeState("p-sat", "saturate", "Warmth", true, mapOf("type" to "tanh", "threshold" to -8.0, "oversample" to 4)),
-        ),
-    ),
-)
+private fun parseAudioFxNodesArray(arr: JSONArray?): List<AudioFxNodeState> {
+    if (arr == null) return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val n = arr.optJSONObject(i) ?: continue
+            val type = n.optString("type", "").trim()
+            if (type.isEmpty()) continue
+            val pObj = n.optJSONObject("params")
+            val pMap = LinkedHashMap<String, Any>()
+            if (pObj != null) {
+                val ks = pObj.keys()
+                while (ks.hasNext()) {
+                    val k = ks.next()
+                    pObj.opt(k)?.let { pMap[k] = it }
+                }
+            }
+            add(
+                AudioFxNodeState(
+                    id = n.optString("id", "fx-${i + 1}"),
+                    type = type,
+                    label = n.optString("label", type),
+                    enabled = n.optBoolean("enabled", true),
+                    params = pMap,
+                ),
+            )
+        }
+    }
+}
 
 @Composable
 internal fun StudioAudioAndBeatPanel(
     selectedClip: StudioTimelineClip?,
+    registries: StudioOfficialRegistries,
     audioReport: AudioAnalysisReport?,
     useWebAudioFx: Boolean,
+    syncOffsetFrames: Int = 0,
+    onMoveIntoSync: () -> Unit = {},
+    onSlipIntoSync: () -> Unit = {},
     onApplyAudio: (
         clip: StudioTimelineClip,
         volume: Double,
@@ -1564,7 +1640,8 @@ internal fun StudioAudioAndBeatPanel(
     val clipKey = selectedClip?.hfId ?: "__none__"
     val rawFx = selectedClip?.audioFxChainJson.orEmpty()
 
-    var tab by remember { mutableIntStateOf(0) } // 0=Mix, 1=Presets, 2=FX Rack
+    var tab by remember { mutableIntStateOf(0) } // 0=Mix, 1=Presets (22), 2=FX Rack (17)
+    var presetFamily by remember { mutableStateOf("all") }
     var volume by remember(clipKey, selectedClip?.volume) { mutableFloatStateOf((selectedClip?.volume ?: 1.0).toFloat()) }
     var rate by remember(clipKey, selectedClip?.playbackRate) { mutableFloatStateOf((selectedClip?.playbackRate ?: 1.0).toFloat()) }
     var fadeIn by remember(clipKey, selectedClip?.fadeInSec) { mutableFloatStateOf((selectedClip?.fadeInSec ?: 0.0).toFloat()) }
@@ -1576,33 +1653,7 @@ internal fun StudioAudioAndBeatPanel(
         mutableStateListOf<AudioFxNodeState>().apply {
             runCatching {
                 if (rawFx.isNotBlank()) {
-                    val obj = JSONObject(rawFx)
-                    val arr = obj.optJSONArray("nodes")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val n = arr.optJSONObject(i) ?: continue
-                            val type = n.optString("type", "").trim()
-                            if (type.isEmpty()) continue
-                            val pObj = n.optJSONObject("params")
-                            val pMap = LinkedHashMap<String, Any>()
-                            if (pObj != null) {
-                                val ks = pObj.keys()
-                                while (ks.hasNext()) {
-                                    val k = ks.next()
-                                    pObj.opt(k)?.let { pMap[k] = it }
-                                }
-                            }
-                            add(
-                                AudioFxNodeState(
-                                    id = n.optString("id", "fx-${i + 1}"),
-                                    type = type,
-                                    label = n.optString("label", type),
-                                    enabled = n.optBoolean("enabled", true),
-                                    params = pMap,
-                                ),
-                            )
-                        }
-                    }
+                    addAll(parseAudioFxNodesArray(JSONObject(rawFx).optJSONArray("nodes")))
                 }
             }
         }
@@ -1636,6 +1687,34 @@ internal fun StudioAudioAndBeatPanel(
             title = tr("音频 FX 与节拍卡点", "Audio FX & Beats"),
             onClose = onClose,
         )
+
+        // Official SDK A/V out-of-sync indicator (data-link partner drift -> moveIntoSync / slipIntoSync)
+        if (selectedClip != null && syncOffsetFrames != 0) {
+            val sign = if (syncOffsetFrames > 0) "+" else ""
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.warning.copy(alpha = 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = tr("音画偏移 ${sign}${syncOffsetFrames} 帧", "A/V out of sync ${sign}${syncOffsetFrames}f"),
+                    color = palette.warning,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onMoveIntoSync) {
+                    Text(tr("移回对齐", "Move Sync"), color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(onClick = onSlipIntoSync) {
+                    Text(tr("滑移对齐", "Slip Sync"), color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
 
         // Loudness + BPM summary card with Beat Snap & Beat Split
         if (audioReport != null) {
@@ -1679,7 +1758,11 @@ internal fun StudioAudioAndBeatPanel(
         }
 
         StudioSegmentedTabs(
-            tabs = listOf(tr("基础混音", "Mix"), tr("官方预设", "Presets"), tr("FX 机架 (${fxNodes.size})", "Rack (${fxNodes.size})")),
+            tabs = listOf(
+                tr("基础混音", "Mix"),
+                tr("官方预设 (${registries.audioFxPresets.size})", "Presets (${registries.audioFxPresets.size})"),
+                tr("FX 机架 (${fxNodes.size})", "Rack (${fxNodes.size})"),
+            ),
             selectedIndex = tab,
             onSelect = { tab = it },
         )
@@ -1710,24 +1793,52 @@ internal fun StudioAudioAndBeatPanel(
                 }
 
                 1 -> {
-                    Text(tr("一键加载官方音效预设链（实时 Web Audio 听声）", "Apply Official Audio FX Preset Chains"), color = palette.muted, fontSize = 11.sp)
-                    UPSTREAM_AUDIO_PRESETS.forEach { p ->
+                    Text(
+                        tr("官方 ${registries.audioFxPresets.size} 套音频预设链（实时 Web Audio 听声）", "${registries.audioFxPresets.size} Official Audio FX Preset Chains"),
+                        color = palette.muted,
+                        fontSize = 11.sp,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "all" to tr("全部", "All"),
+                            "voice" to tr("人声", "Voice"),
+                            "repair" to tr("修复", "Repair"),
+                            "character" to tr("质感", "Character"),
+                            "space" to tr("空间", "Space"),
+                        ).forEach { (fam, label) ->
+                            StudioChipButton(label = label, selected = presetFamily == fam) { presetFamily = fam }
+                        }
+                    }
+                    val filteredPresets = if (presetFamily == "all") {
+                        registries.audioFxPresets
+                    } else {
+                        registries.audioFxPresets.filter { it.family == presetFamily }
+                    }
+                    filteredPresets.forEach { preset ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(palette.cardBg)
                                 .clickable {
-                                    fxNodes.clear()
-                                    fxNodes.addAll(p.nodes)
-                                    emitAudio()
+                                    val parsed = runCatching { parseAudioFxNodesArray(JSONArray(preset.nodesJson)) }.getOrDefault(emptyList())
+                                    if (parsed.isNotEmpty()) {
+                                        fxNodes.clear()
+                                        fxNodes.addAll(parsed)
+                                        emitAudio()
+                                    }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(p.label, color = palette.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(p.nodes.joinToString(" → ") { it.type }, color = palette.muted, fontSize = 11.sp)
+                                Text(preset.label, color = palette.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                if (preset.description.isNotBlank()) {
+                                    Text(preset.description, color = palette.muted, fontSize = 11.sp)
+                                }
                             }
                             Text(tr("套用", "Apply"), color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -1740,49 +1851,36 @@ internal fun StudioAudioAndBeatPanel(
                 }
 
                 else -> {
-                    Text(tr("添加官方音频 DSP 节点", "Add Audio DSP Node"), color = palette.muted, fontSize = 11.sp)
+                    Text(
+                        tr("添加官方 ${registries.audioFxEffects.size} 种音频 DSP 节点", "Add from ${registries.audioFxEffects.size} Official Audio DSP Nodes"),
+                        color = palette.muted,
+                        fontSize = 11.sp,
+                    )
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(
-                            "highpass" to "+ High-pass",
-                            "lowshelf" to "+ Low Shelf",
-                            "peaking" to "+ Peaking EQ",
-                            "highshelf" to "+ High Shelf",
-                            "lowpass" to "+ Low-pass",
-                            "compressor" to "+ Compressor",
-                            "limiter" to "+ Limiter",
-                            "reverb" to "+ Reverb",
-                            "delay" to "+ Delay",
-                            "saturate" to "+ Saturate",
-                            "pitchshift" to "+ Pitch",
-                        ).forEach { (type, label) ->
-                            StudioChipButton(label = label, selected = false) {
-                                val def: Map<String, Any> = when (type) {
-                                    "highpass" -> mapOf("frequency" to 120.0, "q" to 0.707, "poles" to "2")
-                                    "lowshelf" -> mapOf("frequency" to 200.0, "gain" to 3.0)
-                                    "peaking" -> mapOf("frequency" to 1000.0, "gain" to 3.0, "q" to 1.2)
-                                    "highshelf" -> mapOf("frequency" to 4000.0, "gain" to 2.5)
-                                    "lowpass" -> mapOf("frequency" to 6500.0, "q" to 0.707, "poles" to "2")
-                                    "compressor" -> mapOf("threshold" to -24.0, "ratio" to 4.0, "attack" to 20.0, "release" to 250.0, "makeup" to 2.0, "mix" to 1.0)
-                                    "limiter" -> mapOf("limit" to -1.0, "attack" to 5.0, "release" to 50.0)
-                                    "reverb" -> mapOf("size" to 0.7, "damping" to 0.5, "wet" to 0.3, "dry" to 0.85)
-                                    "delay" -> mapOf("time" to 220.0, "feedback" to 0.3, "mix" to 0.3)
-                                    "saturate" -> mapOf("type" to "tanh", "threshold" to -8.0, "oversample" to 4)
-                                    "pitchshift" -> mapOf("semitones" to 2.0, "mix" to 1.0)
-                                    else -> emptyMap()
-                                }
-                                fxNodes.add(AudioFxNodeState("fx-${System.currentTimeMillis() % 10000}", type, label.removePrefix("+ "), true, def))
+                        registries.audioFxEffects.forEach { def ->
+                            StudioChipButton(label = "+ ${def.label}", selected = false) {
+                                fxNodes.add(
+                                    AudioFxNodeState(
+                                        id = "fx-${System.currentTimeMillis() % 100000}",
+                                        type = def.id,
+                                        label = def.label,
+                                        enabled = true,
+                                        params = defaultParamsMap(def),
+                                    ),
+                                )
                                 emitAudio()
                             }
                         }
                     }
 
                     if (fxNodes.isEmpty()) {
-                        Text(tr("机架为空，点击上方添加 EQ / 压缩 / 混响 / 延迟节点。", "Empty rack. Tap above to add EQ, Compressor, Reverb, or Delay."), color = palette.muted, fontSize = 12.sp)
+                        Text(tr("机架为空，点击上方添加官方 DSP 节点（均衡/动态/失真/变调/延迟/混响）。", "Empty rack. Tap above to add any official DSP node."), color = palette.muted, fontSize = 12.sp)
                     } else {
                         fxNodes.forEachIndexed { idx, node ->
+                            val effectDef = registries.audioFxEffects.firstOrNull { it.id == node.type }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1792,7 +1890,13 @@ internal fun StudioAudioAndBeatPanel(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${idx + 1}. ${node.label.ifBlank { node.type }}", color = palette.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text(
+                                        "${idx + 1}. ${node.label.ifBlank { effectDef?.label ?: node.type }}",
+                                        color = palette.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                    )
                                     Switch(
                                         checked = node.enabled,
                                         onCheckedChange = {
@@ -1804,53 +1908,13 @@ internal fun StudioAudioAndBeatPanel(
                                         Icon(PiIcons.Delete, contentDescription = tr("删除", "Delete"), tint = palette.muted, modifier = Modifier.size(15.dp))
                                     }
                                 }
-                                fun setP(k: String, v: Any) { fxNodes[idx] = node.copy(params = node.params + (k to v)) }
-                                fun numP(k: String, def: Float): Float = (node.params[k] as? Number)?.toFloat() ?: def
-                                when (node.type) {
-                                    "highpass", "lowpass" -> {
-                                        val f = numP("frequency", if (node.type == "highpass") 120f else 6500f)
-                                        StudioParamSlider("Cutoff", "${f.toInt()} Hz", f, 40f..16000f, { setP("frequency", it.toDouble()) }, { emitAudio() })
-                                    }
-                                    "lowshelf", "peaking", "highshelf" -> {
-                                        val f = numP("frequency", 1000f)
-                                        val g = numP("gain", 0f)
-                                        StudioParamSlider("Frequency", "${f.toInt()} Hz", f, 60f..12000f, { setP("frequency", it.toDouble()) }, { emitAudio() })
-                                        StudioParamSlider("Gain", String.format(Locale.US, "%+.1f dB", g), g, -18f..18f, { setP("gain", it.toDouble()) }, { emitAudio() })
-                                    }
-                                    "compressor" -> {
-                                        val th = numP("threshold", -24f)
-                                        val ra = numP("ratio", 4f)
-                                        val mk = numP("makeup", 2f)
-                                        StudioParamSlider("Threshold", String.format(Locale.US, "%.1f dB", th), th, -60f..0f, { setP("threshold", it.toDouble()) }, { emitAudio() })
-                                        StudioParamSlider("Ratio", String.format(Locale.US, "%.1f:1", ra), ra, 1f..20f, { setP("ratio", it.toDouble()) }, { emitAudio() })
-                                        StudioParamSlider("Makeup", String.format(Locale.US, "+%.1f dB", mk), mk, 0f..24f, { setP("makeup", it.toDouble()) }, { emitAudio() })
-                                    }
-                                    "limiter" -> {
-                                        val lim = numP("limit", -1f)
-                                        StudioParamSlider("Ceiling", String.format(Locale.US, "%.1f dB", lim), lim, -24f..0f, { setP("limit", it.toDouble()) }, { emitAudio() })
-                                    }
-                                    "reverb" -> {
-                                        val sz = numP("size", 0.7f)
-                                        val wet = numP("wet", 0.3f)
-                                        StudioParamSlider("Room Size", "${(sz * 100).toInt()}%", sz, 0.05f..1f, { setP("size", it.toDouble()) }, { emitAudio() })
-                                        StudioParamSlider("Wet Mix", "${(wet * 100).toInt()}%", wet, 0f..1f, { setP("wet", it.toDouble()) }, { emitAudio() })
-                                    }
-                                    "delay" -> {
-                                        val tm = numP("time", 220f)
-                                        val fb = numP("feedback", 0.3f)
-                                        val mx = numP("mix", 0.3f)
-                                        StudioParamSlider("Time", "${tm.toInt()} ms", tm, 20f..1500f, { setP("time", it.toDouble()) }, { emitAudio() })
-                                        StudioParamSlider("Feedback", "${(fb * 100).toInt()}%", fb, 0.02f..0.85f, { setP("feedback", it.toDouble()) }, { emitAudio() })
-                                        StudioParamSlider("Mix", "${(mx * 100).toInt()}%", mx, 0f..1f, { setP("mix", it.toDouble()) }, { emitAudio() })
-                                    }
-                                    "saturate" -> {
-                                        val th = numP("threshold", -8f)
-                                        StudioParamSlider("Drive Threshold", String.format(Locale.US, "%.1f dB", th), th, -32f..0f, { setP("threshold", it.toDouble()) }, { emitAudio() })
-                                    }
-                                    "pitchshift" -> {
-                                        val st = numP("semitones", 0f)
-                                        StudioParamSlider("Semitones", String.format(Locale.US, "%+.0f st", st), st, -12f..12f, { setP("semitones", it.toInt().toDouble()) }, { emitAudio() })
-                                    }
+                                if (effectDef != null) {
+                                    StudioOfficialParamListEditor(
+                                        params = effectDef.params,
+                                        values = node.params,
+                                        onUpdate = { k, v -> fxNodes[idx] = fxNodes[idx].copy(params = fxNodes[idx].params + (k to v)) },
+                                        onCommit = { emitAudio() },
+                                    )
                                 }
                             }
                         }

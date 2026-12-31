@@ -496,10 +496,12 @@ fun PiStudioHost(
                         StudioPanel.Projects -> StudioProjectListPanel(
                             projects = state.projects,
                             currentProjectDir = proj.projectDir,
+                            currentComposition = comp,
                             onOpenProject = { PiStudioController.openProject(context, it) },
                             onCreateProject = { slug, title, w, h, fps, dur ->
                                 PiStudioController.createAndOpenProject(context, slug, title, w, h, fps, dur)
                             },
+                            onUpdateMetadata = { w, h, dur -> PiStudioController.updateCompositionMetadata(w, h, dur) },
                             onClose = { PiStudioController.closePanel() },
                         )
                         StudioPanel.StyleAndMask -> StudioStyleAndMaskPanel(
@@ -516,6 +518,7 @@ fun PiStudioHost(
                             composition = comp,
                             onSaveVariables = { PiStudioController.saveVariables(it) },
                             onDeclareVariable = { id, label, type, def -> PiStudioController.declareNewVariable(id, label, type, def) },
+                            onRemoveVariable = { PiStudioController.removeVariableDeclaration(it) },
                             onClose = { PiStudioController.closePanel() },
                         )
                         StudioPanel.Lint -> StudioLintPanel(
@@ -565,6 +568,8 @@ fun PiStudioHost(
                             onAddPresetAnimation = { m, p, d, e -> PiStudioController.addGsapAnimationForSelected(m, p, d, e) },
                             onUpdateAnimation = { id, dur, pos, ez -> PiStudioController.updateGsapAnimationById(id, dur, pos, ez) },
                             onAddKeyframeAtPlayhead = { anim, props, ez -> PiStudioController.addKeyframeAtPlayheadForAnimation(anim, props, ez) },
+                            onConvertToKeyframes = { PiStudioController.convertAnimationToKeyframes(it) },
+                            onToggleArcPath = { id, en -> PiStudioController.setAnimationArcPath(id, en) },
                             onRemoveAnimation = { PiStudioController.removeGsapAnimationById(it) },
                             onToggleRecordMotionPath = { PiStudioController.setRecordingMotionPath(it) },
                             onClose = { PiStudioController.closePanel() },
@@ -588,6 +593,7 @@ fun PiStudioHost(
                         StudioPanel.ColorAndVfx -> StudioColorAndVfxPanel(
                             selectedClip = state.primarySelectedClip,
                             composition = comp,
+                            registries = state.officialRegistries,
                             scopeHistogram = state.scopeHistogram,
                             projectLutFiles = state.projectLutFiles,
                             onRefreshScope = { PiStudioController.sampleScopeHistogram() },
@@ -597,8 +603,12 @@ fun PiStudioHost(
                         )
                         StudioPanel.AudioAndBeat -> StudioAudioAndBeatPanel(
                             selectedClip = state.primarySelectedClip,
+                            registries = state.officialRegistries,
                             audioReport = state.audioReport,
                             useWebAudioFx = state.useWebAudioFx,
+                            syncOffsetFrames = state.primarySelectedClip?.let { state.syncOffsets[it.hfId] } ?: 0,
+                            onMoveIntoSync = { state.primarySelectedClip?.let { PiStudioController.moveClipIntoSync(it) } },
+                            onSlipIntoSync = { state.primarySelectedClip?.let { PiStudioController.slipClipIntoSync(it) } },
                             onApplyAudio = { clip, vol, rate, fadeIn, fadeOut, duck, fx ->
                                 PiStudioController.applyAudioSettings(clip, vol, rate, fadeIn, fadeOut, duck, fx)
                             },

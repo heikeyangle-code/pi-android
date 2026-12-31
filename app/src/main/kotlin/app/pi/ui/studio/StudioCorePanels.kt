@@ -100,8 +100,10 @@ internal fun StudioPanelHeader(
 internal fun StudioProjectListPanel(
     projects: List<StudioProjectSummary>,
     currentProjectDir: File?,
+    currentComposition: StudioParsedComposition? = null,
     onOpenProject: (File) -> Unit,
     onCreateProject: (slug: String, title: String, w: Int, h: Int, fps: Int, durSec: Int) -> Unit,
+    onUpdateMetadata: (width: Int, height: Int, durationSec: Double) -> Unit = { _, _, _ -> },
     onClose: () -> Unit,
 ) {
     val palette = PiTheme.palette
@@ -133,6 +135,54 @@ internal fun StudioProjectListPanel(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (!showCreate && currentComposition != null) {
+                var editDur by remember(currentComposition.durationMs) {
+                    mutableFloatStateOf((currentComposition.durationMs / 1000f).coerceIn(1f, 180f))
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.cardBg)
+                        .border(0.6.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = tr("当前画布与总时长（${currentComposition.width}×${currentComposition.height}）", "Canvas & Duration (${currentComposition.width}×${currentComposition.height})"),
+                        color = palette.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            Triple("9:16", 1080, 1920),
+                            Triple("16:9", 1920, 1080),
+                            Triple("1:1", 1080, 1080),
+                            Triple("4:5", 1080, 1350),
+                        ).forEach { (lbl, w, h) ->
+                            StudioChipButton(
+                                label = lbl,
+                                selected = currentComposition.width == w && currentComposition.height == h,
+                            ) {
+                                onUpdateMetadata(w, h, editDur.toDouble())
+                            }
+                        }
+                    }
+                    StudioParamSlider(
+                        label = tr("总时长", "Duration"),
+                        valueText = String.format(Locale.US, "%.1fs", editDur),
+                        value = editDur,
+                        range = 1f..120f,
+                        onChange = { editDur = it },
+                        onCommit = { onUpdateMetadata(currentComposition.width, currentComposition.height, editDur.toDouble()) },
+                    )
+                }
+            }
+
             if (showCreate) {
                 Text(
                     text = tr("新建标准工程（videos/<名称>/）", "Create Standard Project (videos/<slug>/)"),
@@ -585,6 +635,7 @@ internal fun StudioVariablesPanel(
     composition: StudioParsedComposition?,
     onSaveVariables: (Map<String, String>) -> Unit,
     onDeclareVariable: (id: String, label: String, type: String, defaultValue: String) -> Unit,
+    onRemoveVariable: (id: String) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val palette = PiTheme.palette
@@ -701,13 +752,22 @@ internal fun StudioVariablesPanel(
                 )
             } else {
                 for (v in vars) {
-                    OutlinedTextField(
-                        value = draft[v.name].orEmpty(),
-                        onValueChange = { draft[v.name] = it },
-                        label = { Text("${v.label} (${v.type})") },
-                        singleLine = v.type != "multiline",
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = draft[v.name].orEmpty(),
+                            onValueChange = { draft[v.name] = it },
+                            label = { Text("${v.label} (${v.type})") },
+                            singleLine = v.type != "multiline",
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { onRemoveVariable(v.name) }, modifier = Modifier.size(32.dp)) {
+                            Icon(PiIcons.Delete, contentDescription = tr("删除", "Delete"), tint = palette.muted, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
                 Button(
                     onClick = { onSaveVariables(draft.toMap()) },

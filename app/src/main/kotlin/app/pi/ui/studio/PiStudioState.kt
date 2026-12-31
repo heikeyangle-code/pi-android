@@ -24,6 +24,7 @@ import app.pi.bridge.studio.editor.StudioExternalChangeConflict
 import app.pi.bridge.studio.editor.StudioGsapAnimationItem
 import app.pi.bridge.studio.editor.StudioHistoryEntry
 import app.pi.bridge.studio.editor.StudioLintIssueItem
+import app.pi.bridge.studio.editor.StudioOfficialRegistries
 import app.pi.bridge.studio.editor.StudioOverlayRect
 import app.pi.bridge.studio.editor.StudioParsedComposition
 import app.pi.bridge.studio.editor.StudioPreviewAudioEngine
@@ -144,6 +145,8 @@ data class PiStudioUiState(
     val catalogItems: List<StudioCatalogItem> = emptyList(),
     val sfxItems: List<StudioSfxItem> = emptyList(),
     val captionWords: List<StudioCaptionWord> = emptyList(),
+    val officialRegistries: StudioOfficialRegistries = StudioOfficialRegistries(),
+    val syncOffsets: Map<String, Int> = emptyMap(),
     val statusNotice: String? = null,
     val isBusy: Boolean = false,
 ) {
@@ -309,6 +312,16 @@ object PiStudioController {
                 _state.value.sfxItems
             }
             val gsapAnims = parsed?.scriptBody?.let { sourceBridge?.parseGsapAnimations(it) }.orEmpty()
+            val registries = if (_state.value.officialRegistries.isLoaded) {
+                _state.value.officialRegistries
+            } else {
+                sourceBridge?.getOfficialRegistries() ?: StudioOfficialRegistries()
+            }
+            val sdkQuery = if (parsed != null) {
+                sourceBridge?.querySession(parsed.rawHtml, parsed.fps)
+            } else {
+                null
+            }
             val captionWords = withContext(Dispatchers.IO) {
                 val capFile = File(resolvedDir, "compositions/captions.html")
                 if (capFile.isFile) {
@@ -384,6 +397,8 @@ object PiStudioController {
                     catalogItems = catalog,
                     sfxItems = sfx,
                     captionWords = captionWords,
+                    officialRegistries = registries,
+                    syncOffsets = sdkQuery?.syncOffsets.orEmpty(),
                     isBusy = false,
                 )
             }
@@ -439,6 +454,7 @@ object PiStudioController {
         StudioThumbWaveformCache.clearAll()
         StudioRegistryUnpacker.clearMemoryCaches()
         StudioAtomicFileStore.clearTracking()
+        clearOfficialPreviewRuntimeCache()
         _state.value = PiStudioUiState(mode = StudioMode.Closed)
     }
 
@@ -446,6 +462,7 @@ object PiStudioController {
         if (aggressive) {
             StudioThumbWaveformCache.clearAll()
             StudioRegistryUnpacker.clearMemoryCaches()
+            clearOfficialPreviewRuntimeCache()
         } else {
             StudioThumbWaveformCache.trimHalf()
         }
@@ -937,11 +954,46 @@ object PiStudioController {
         }
     }
 
+    fun updateCompositionMetadata(width: Int, height: Int, durationSec: Double) {
+        dispatchSdk(
+            label = "Update canvas metadata",
+            targetHfIds = emptyList(),
+            StudioSourceCoreBridge.sdkOp(
+                "setCompositionMetadata",
+                "width" to width.coerceIn(240, 3840),
+                "height" to height.coerceIn(240, 3840),
+                "duration" to durationSec.coerceIn(1.0, 600.0),
+            ),
+        )
+    }
+
+    fun moveClipIntoSync(clip: StudioTimelineClip) {
+        val comp = _state.value.composition ?: return
+        val target = StudioSourceCoreBridge.targetId(clip.hfId, clip.domId)
+        scope.launch {
+            val res = sourceBridge?.syncClipAction(comp.rawHtml, "moveIntoSync", target) ?: return@launch
+            if (res.ok && res.html != comp.rawHtml) {
+                commitHtmlChange("Move into sync", res.html, listOf(clip.hfId))
+            }
+        }
+    }
+
+    fun slipClipIntoSync(clip: StudioTimelineClip) {
+        val comp = _state.value.composition ?: return
+        val target = StudioSourceCoreBridge.targetId(clip.hfId, clip.domId)
+        scope.launch {
+            val res = sourceBridge?.syncClipAction(comp.rawHtml, "slipIntoSync", target) ?: return@launch
+            if (res.ok && res.html != comp.rawHtml) {
+                commitHtmlChange("Slip into sync", res.html, listOf(clip.hfId))
+            }
+        }
+    }
+
     fun updateElementText(hfId: String, domId: String, newText: String) {
         dispatchSdk(
             label = "Edit text",
             targetHfIds = listOf(hfId),
-            StudioSourceCoreBridge.opSetText(StudioSourceCoreBridge.targetId(hfId, domId), newText),
+            StudioSourceCoreBridge.sdkOp("setText", "target" to StudioSourceCoreBridge.targetId(hfId, domId), "value" to newText),
         )
     }
 
@@ -949,7 +1001,11 @@ object PiStudioController {
         dispatchSdk(
             label = label,
             targetHfIds = listOf(hfId),
-            StudioSourceCoreBridge.opSetStyle(StudioSourceCoreBridge.targetId(hfId, domId), styles),
+            StudioSourceCoreBridge.sdkOp(
+                "setStyle",
+                "target" to StudioSourceCoreBridge.targetId(hfId, domId),
+                "styles" to StudioSourceCoreBridge.jsonMap(styles),
+            ),
         )
     }
 
@@ -957,7 +1013,7 @@ object PiStudioController {
         val target = StudioSourceCoreBridge.targetId(hfId, domId)
         val ops = attrs.map { (k, v) ->
             val attrName = if (k.startsWith("data-") || k == "muted" || k == "src") k else "data-$k"
-            StudioSourceCoreBridge.opSetAttribute(target, attrName, v)
+            StudioSourceCoreBridge.sdkOp("setAttribute", "target" to target, "name" to attrName, "value" to v)
         }
         dispatchSdkList(label = label, targetHfIds = listOf(hfId), ops = ops)
     }
@@ -980,17 +1036,16 @@ object PiStudioController {
             val props = JSONObject()
                 .put("x", String.format(Locale.US, "+=%.1f", dxLogicalPx))
                 .put("y", String.format(Locale.US, "+=%.1f", dyLogicalPx))
+            val tween = JSONObject()
+                .put("method", "to")
+                .put("position", _state.value.playheadMs / 1000.0)
+                .put("duration", 0.35)
+                .put("ease", "power2.out")
+                .put("properties", props)
             dispatchSdk(
                 label = "Move GSAP layer",
                 targetHfIds = listOf(overlay.hfId),
-                StudioSourceCoreBridge.opAddGsapTween(
-                    target = target,
-                    method = "to",
-                    properties = props,
-                    durationSec = 0.35,
-                    ease = "power2.out",
-                    positionSec = _state.value.playheadMs / 1000.0,
-                ),
+                StudioSourceCoreBridge.sdkOp("addGsapTween", "target" to target, "tween" to tween),
             )
             return
         }
@@ -1018,13 +1073,14 @@ object PiStudioController {
         val moved = ordered.removeAt(idx)
         ordered.add(nextIdx, moved)
 
-        val entries = ordered.mapIndexed { i, clip ->
-            StudioSourceCoreBridge.targetId(clip.hfId, clip.domId) to ((i + 1) * 10)
+        val entries = JSONArray()
+        ordered.forEachIndexed { i, clip ->
+            entries.put(JSONObject().put("target", StudioSourceCoreBridge.targetId(clip.hfId, clip.domId)).put("zIndex", (i + 1) * 10))
         }
         dispatchSdk(
             label = "Reorder layer",
             targetHfIds = listOf(selected.hfId),
-            StudioSourceCoreBridge.opReorderElements(entries),
+            StudioSourceCoreBridge.sdkOp("reorderElements", "entries" to entries),
         )
     }
 
@@ -1048,47 +1104,62 @@ object PiStudioController {
 
     /** Moves clip timing via official SDK `setTiming` (automatically retimes GSAP tweens + linked partners). */
     fun moveClip(clip: StudioTimelineClip, newStartMs: Long, newTrackIndex: Int) {
-        val safeStartSec = newStartMs.coerceAtLeast(0L) / 1000.0
-        val safeTrack = newTrackIndex.coerceAtLeast(0)
         dispatchSdk(
             label = "Move ${clip.label}",
             targetHfIds = listOf(clip.hfId),
-            StudioSourceCoreBridge.opSetTiming(
-                target = StudioSourceCoreBridge.targetId(clip.hfId, clip.domId),
-                startSec = safeStartSec,
-                trackIndex = safeTrack,
-                linked = _state.value.linkedSelection,
+            StudioSourceCoreBridge.sdkOp(
+                "setTiming",
+                "target" to StudioSourceCoreBridge.targetId(clip.hfId, clip.domId),
+                "start" to newStartMs.coerceAtLeast(0L) / 1000.0,
+                "trackIndex" to newTrackIndex.coerceAtLeast(0),
+                "linked" to _state.value.linkedSelection,
             ),
         )
     }
 
+    /** Splits selected clip + any `data-link` partners cleanly (passing `playbackStart` & `playbackRate` matching upstream). */
     fun splitSelectedClipAtPlayhead() {
         val comp = _state.value.composition ?: return
         val clip = _state.value.primarySelectedClip ?: return
-        val splitSec = _state.value.playheadMs / 1000.0
-        val startSec = clip.startMs / 1000.0
-        val endSec = clip.endMs / 1000.0
-        if (splitSec <= startSec + 0.05 || splitSec >= endSec - 0.05) {
+        val tMs = _state.value.playheadMs
+        val splitSec = tMs / 1000.0
+        val members = if (_state.value.linkedSelection && clip.linkId.isNotBlank()) {
+            comp.clips.filter { it.linkId == clip.linkId && tMs > it.startMs + 50L && tMs < it.endMs - 50L }
+        } else {
+            listOf(clip).filter { tMs > it.startMs + 50L && tMs < it.endMs - 50L }
+        }
+        if (members.isEmpty()) {
             setNotice(tr("请将播放头移至片段内部再切分", "Move playhead inside the clip to split"))
             return
         }
         scope.launch {
-            val res = sourceBridge?.splitElement(
-                html = comp.rawHtml,
-                target = StudioSourceCoreBridge.targetByHfOrId(clip.hfId, clip.domId),
-                splitTimeSec = splitSec,
-                newId = "${clip.domId.ifBlank { "clip" }}-r",
-                fallbackStartSec = startSec,
-                fallbackDurationSec = clip.durationMs / 1000.0,
-                fallbackTrack = clip.trackIndex,
-            )
-            if (res != null && res.matched) {
-                val relinked = if (res.newId != null) {
-                    sourceBridge?.relinkSplitHalves(res.html, listOf(res.newId)) ?: res.html
-                } else {
-                    res.html
+            var html = comp.rawHtml
+            val rightIds = ArrayList<String>()
+            val skipped = LinkedHashSet<String>()
+            for (m in members) {
+                val res = sourceBridge?.splitElement(
+                    html = html,
+                    target = StudioSourceCoreBridge.targetByHfOrId(m.hfId, m.domId),
+                    splitTimeSec = splitSec,
+                    newId = "${m.domId.ifBlank { "clip" }}-r",
+                    fallbackStartSec = m.startMs / 1000.0,
+                    fallbackDurationSec = m.durationMs / 1000.0,
+                    fallbackTrack = m.trackIndex,
+                    playbackStartSec = m.mediaInMs / 1000.0,
+                    playbackRate = m.playbackRate,
+                )
+                if (res != null && res.matched) {
+                    html = res.html
+                    res.newId?.let(rightIds::add)
+                    skipped.addAll(res.skippedSelectors)
                 }
-                commitHtmlChange("Split ${clip.label}", relinked, listOfNotNull(clip.hfId, res.newId))
+            }
+            if (rightIds.isNotEmpty()) {
+                html = sourceBridge?.relinkSplitHalves(html, rightIds) ?: html
+                commitHtmlChange("Split ${clip.label}", html, listOf(clip.hfId) + rightIds)
+                if (skipped.isNotEmpty()) {
+                    setNotice(tr("部分非 ID 选择器动画未自动拆分：${skipped.joinToString()}", "Non-ID selector animations skipped: ${skipped.joinToString()}"))
+                }
             }
         }
     }
@@ -1113,6 +1184,8 @@ object PiStudioController {
                     fallbackStartSec = c.startMs / 1000.0,
                     fallbackDurationSec = c.durationMs / 1000.0,
                     fallbackTrack = c.trackIndex,
+                    playbackStartSec = c.mediaInMs / 1000.0,
+                    playbackRate = c.playbackRate,
                 )
                 if (res != null && res.matched) {
                     html = res.html
@@ -1131,15 +1204,15 @@ object PiStudioController {
         val comp = _state.value.composition ?: return
         val clip = _state.value.primarySelectedClip ?: return
         val ops = ArrayList<JSONObject>()
-        ops.add(StudioSourceCoreBridge.opRemoveElement(listOf(StudioSourceCoreBridge.targetId(clip.hfId, clip.domId))))
+        ops.add(StudioSourceCoreBridge.sdkOp("removeElement", "target" to StudioSourceCoreBridge.targetId(clip.hfId, clip.domId)))
         val later = comp.clips.filter { it.trackIndex == clip.trackIndex && it.startMs >= clip.endMs - 20L }
         for (c in later) {
-            val shiftedSec = (c.startMs - clip.durationMs).coerceAtLeast(0L) / 1000.0
             ops.add(
-                StudioSourceCoreBridge.opSetTiming(
-                    target = StudioSourceCoreBridge.targetId(c.hfId, c.domId),
-                    startSec = shiftedSec,
-                    linked = _state.value.linkedSelection,
+                StudioSourceCoreBridge.sdkOp(
+                    "setTiming",
+                    "target" to StudioSourceCoreBridge.targetId(c.hfId, c.domId),
+                    "start" to (c.startMs - clip.durationMs).coerceAtLeast(0L) / 1000.0,
+                    "linked" to _state.value.linkedSelection,
                 ),
             )
         }
@@ -1163,7 +1236,7 @@ object PiStudioController {
         dispatchSdk(
             label = "Delete selection",
             targetHfIds = emptyList(),
-            StudioSourceCoreBridge.opRemoveElement(targets),
+            StudioSourceCoreBridge.sdkOp("removeElement", "target" to if (targets.size == 1) targets[0] else JSONArray(targets)),
             onCommitted = { _state.update { it.copy(selectedHfIds = emptySet(), selectedOverlay = null) } },
         )
     }
@@ -1211,14 +1284,34 @@ object PiStudioController {
     }
 
     fun toggleSelectedClipLink() {
+        val comp = _state.value.composition ?: return
         val clip = _state.value.primarySelectedClip ?: return
-        val next = if (clip.linkId.isNotBlank()) null else "link-${System.currentTimeMillis() % 10000}"
-        patchElementAttributes(
-            hfId = clip.hfId,
-            domId = clip.domId,
-            label = if (next == null) "Unlink clip" else "Link clip",
-            attrs = mapOf("data-link" to next),
-        )
+        if (clip.linkId.isNotBlank()) {
+            // Official upstream semantics: Unlink clears data-link on the group while preserving
+            // data-sync-origin so @hyperframes/sdk syncOffset / moveIntoSync / slipIntoSync track drift.
+            val oldLink = clip.linkId
+            val members = comp.clips.filter { it.linkId == oldLink }.ifEmpty { listOf(clip) }
+            val ops = members.flatMap { m ->
+                val target = StudioSourceCoreBridge.targetId(m.hfId, m.domId)
+                listOf(
+                    StudioSourceCoreBridge.sdkOp("setAttribute", "target" to target, "name" to "data-link", "value" to null),
+                    StudioSourceCoreBridge.sdkOp("setAttribute", "target" to target, "name" to "data-sync-origin", "value" to oldLink),
+                )
+            }
+            dispatchSdkList(label = "Unlink clips", targetHfIds = members.map { it.hfId }, ops = ops)
+        } else {
+            val selected = comp.clips.filter { it.hfId in _state.value.selectedHfIds || it.domId in _state.value.selectedHfIds }
+                .ifEmpty { listOf(clip) }
+            val newLink = "link-${System.currentTimeMillis() % 100000}"
+            val ops = selected.flatMap { m ->
+                val target = StudioSourceCoreBridge.targetId(m.hfId, m.domId)
+                listOf(
+                    StudioSourceCoreBridge.sdkOp("setAttribute", "target" to target, "name" to "data-link", "value" to newLink),
+                    StudioSourceCoreBridge.sdkOp("setAttribute", "target" to target, "name" to "data-sync-origin", "value" to newLink),
+                )
+            }
+            dispatchSdkList(label = "Link clips", targetHfIds = selected.map { it.hfId }, ops = ops)
+        }
     }
 
     fun groupSelectedClips() {
@@ -1260,12 +1353,18 @@ object PiStudioController {
         }
     }
 
-    /** Extracts exact frame at playhead into official `assets/freeze/<id>-<ms>.png` and inserts via SDK `addElement`. */
+    /**
+     * Extracts exact frame at playhead into `assets/freeze/` and applies official upstream
+     * `applyFreezeFrameToHtml` (splits video + linked partner, inserts 2s still in gap,
+     * shifts subsequent clips & GSAP tweens, and grows root duration if needed).
+     */
     fun insertFreezeFrameAtPlayhead() {
         val ctx = appContext ?: return
         val proj = _state.value.project ?: return
         val comp = _state.value.composition ?: return
+        val tMs = _state.value.playheadMs
         val videoClip = _state.value.primarySelectedClip?.takeIf { it.kind == StudioClipKind.VIDEO && it.src.isNotBlank() }
+            ?: comp.clips.firstOrNull { it.kind == StudioClipKind.VIDEO && it.src.isNotBlank() && tMs > it.startMs && tMs < it.endMs }
             ?: comp.clips.firstOrNull { it.kind == StudioClipKind.VIDEO && it.src.isNotBlank() }
             ?: run {
                 setNotice(tr("当前工程没有可定格的视频片段", "No video clip available to freeze"))
@@ -1279,18 +1378,16 @@ object PiStudioController {
                     ?: runCatching { MediaPathResolver.resolveExistingFile(ctx, videoClip.src) }.getOrNull()
                     ?: return@withContext null
                 val freezeDir = File(proj.projectDir, "assets/freeze").apply { mkdirs() }
-                val tMs = (_state.value.playheadMs - videoClip.startMs + videoClip.mediaInMs).coerceAtLeast(0L)
-                val outName = "${videoClip.domId.ifBlank { "clip" }}-${tMs}ms.png"
+                val mediaMs = (videoClip.mediaInMs + ((tMs - videoClip.startMs) * videoClip.playbackRate).roundToLong()).coerceAtLeast(0L)
+                val outName = "${videoClip.domId.ifBlank { "clip" }}-${mediaMs}ms.png"
                 val outFile = File(freezeDir, outName)
                 val mmr = MediaMetadataRetriever()
                 try {
                     mmr.setDataSource(srcFile.absolutePath)
-                    val bmp = mmr.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                        ?: mmr.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    val bmp = mmr.getFrameAtTime(mediaMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: mmr.getFrameAtTime(mediaMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         ?: return@withContext null
-                    FileOutputStream(outFile).use { fos ->
-                        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
-                    }
+                    FileOutputStream(outFile).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
                     bmp.recycle()
                     "assets/freeze/$outName"
                 } catch (_: Throwable) {
@@ -1304,10 +1401,22 @@ object PiStudioController {
                 setNotice(tr("定格帧提取失败", "Failed to extract freeze frame"))
                 return@launch
             }
-            val startSec = formatSecAttr(_state.value.playheadMs / 1000.0)
+            val official = sourceBridge?.applyFreezeFrame(
+                html = comp.rawHtml,
+                target = StudioSourceCoreBridge.targetByHfOrId(videoClip.hfId, videoClip.domId),
+                playheadSec = tMs / 1000.0,
+                imageSrc = freezeRel,
+                holdSeconds = 2.0,
+            )
+            if (official != null) {
+                commitHtmlChange("Freeze frame", official.first, listOfNotNull(videoClip.hfId, official.second))
+                return@launch
+            }
+            // Fallback when playhead sits at clip boundary (not strictly inside): insert still via SDK addElement
+            val startSec = formatSecAttr(tMs / 1000.0)
             val id = "freeze-${System.currentTimeMillis() % 10000}"
-            val tag = """<img id="$id" class="clip" src="$freezeRel" data-start="$startSec" data-duration="2" data-track-index="${videoClip.trackIndex + 1}" style="position:absolute;left:0px;top:0px;width:${comp.width}px;height:${comp.height}px;object-fit:cover;z-index:20" />"""
-            dispatchSdk("Freeze frame", emptyList(), StudioSourceCoreBridge.opAddElement(tag))
+            val tag = """<img id="$id" class="clip" src="$freezeRel" data-start="$startSec" data-duration="2" data-track-index="${videoClip.trackIndex + 1}" data-timeline-label="Freeze" style="position:absolute;left:0px;top:0px;width:${comp.width}px;height:${comp.height}px;object-fit:cover;z-index:20" />"""
+            dispatchSdk("Freeze frame", emptyList(), StudioSourceCoreBridge.sdkOp("addElement", "parent" to StudioSourceCoreBridge.ROOT_TARGET, "index" to 999_999, "html" to tag))
         }
     }
 
@@ -1322,7 +1431,7 @@ object PiStudioController {
         val width = (comp.width * 0.8).toInt()
         val fontSize = (minOf(comp.width, comp.height) * 0.065).toInt().coerceIn(32, 92)
         val tag = """<div id="$id" class="clip" data-start="$startSec" data-duration="3" data-track-index="$nextTrack" style="position:absolute;left:${left}px;top:${top}px;width:${width}px;text-align:center;font-size:${fontSize}px;font-weight:700;color:#ffffff;z-index:30">${escapeHtml(initialText)}</div>"""
-        dispatchSdk("Add text layer", emptyList(), StudioSourceCoreBridge.opAddElement(tag))
+        dispatchSdk("Add text layer", emptyList(), StudioSourceCoreBridge.sdkOp("addElement", "parent" to StudioSourceCoreBridge.ROOT_TARGET, "index" to 999_999, "html" to tag))
     }
 
     /** Imports local gallery URIs directly in ONE atomic SDK batch + queues serial short-GOP proxies. */
@@ -1371,7 +1480,7 @@ object PiStudioController {
                             tag
                         }
                     }
-                    addOps.add(StudioSourceCoreBridge.opAddElement(elementHtml))
+                    addOps.add(StudioSourceCoreBridge.sdkOp("addElement", "parent" to StudioSourceCoreBridge.ROOT_TARGET, "index" to 999_999, "html" to elementHtml))
                     nextTrack++
                 }
             }
@@ -1380,7 +1489,7 @@ object PiStudioController {
         }
     }
 
-    // ---- Variables (Official SDK declareVariable + setVariableValue), Catalog/SFX, Captions, Color/VFX, Audio/Beat, MotionBlur, GSAP ----
+    // ---- Variables (Full SDK CRUD: declare / update / remove / setValue), Catalog/SFX, Captions, Color/VFX, Audio/Beat, MotionBlur, GSAP ----
 
     fun declareNewVariable(rawId: String, label: String, type: String, defaultValue: String) {
         val cleanId = rawId.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9_-]"), "_")
@@ -1389,11 +1498,47 @@ object PiStudioController {
             "color", "number", "boolean" -> type
             else -> "string"
         }
+        val decl = JSONObject()
+            .put("id", cleanId)
+            .put("type", sdkType)
+            .put("label", label.ifBlank { cleanId })
+            .put("default", coerceVarDefault(sdkType, defaultValue))
         dispatchSdk(
             label = "Declare variable $cleanId",
             targetHfIds = emptyList(),
-            StudioSourceCoreBridge.opDeclareVariable(cleanId, label.ifBlank { cleanId }, sdkType, defaultValue),
+            StudioSourceCoreBridge.sdkOp("declareVariable", "declaration" to decl),
         )
+    }
+
+    fun updateVariableDeclaration(id: String, label: String, type: String, defaultValue: String) {
+        val sdkType = when (type) {
+            "color", "number", "boolean" -> type
+            else -> "string"
+        }
+        val decl = JSONObject()
+            .put("id", id)
+            .put("type", sdkType)
+            .put("label", label.ifBlank { id })
+            .put("default", coerceVarDefault(sdkType, defaultValue))
+        dispatchSdk(
+            label = "Update variable $id",
+            targetHfIds = emptyList(),
+            StudioSourceCoreBridge.sdkOp("updateVariableDeclaration", "id" to id, "declaration" to decl),
+        )
+    }
+
+    fun removeVariableDeclaration(id: String) {
+        dispatchSdk(
+            label = "Remove variable $id",
+            targetHfIds = emptyList(),
+            StudioSourceCoreBridge.sdkOp("removeVariableDeclaration", "id" to id),
+        )
+    }
+
+    private fun coerceVarDefault(sdkType: String, raw: String): Any = when (sdkType) {
+        "number" -> raw.toDoubleOrNull() ?: 0.0
+        "boolean" -> raw.equals("true", ignoreCase = true) || raw == "1"
+        else -> raw
     }
 
     fun saveVariables(values: Map<String, String>) {
@@ -1404,17 +1549,19 @@ object PiStudioController {
                 StudioAtomicFileStore.writeRenderVariables(proj.projectDir, values)
             }
             val ops = ArrayList<JSONObject>()
-            val declaredIds = comp.variables.map { it.name }.toSet()
+            val declaredMap = comp.variables.associateBy { it.name }
             for ((k, v) in values) {
-                if (k in declaredIds) {
-                    ops.add(StudioSourceCoreBridge.opSetVariableValue(k, v))
+                val decl = declaredMap[k]
+                if (decl != null) {
+                    ops.add(StudioSourceCoreBridge.sdkOp("setVariableValue", "id" to k, "value" to coerceVarDefault(decl.type, v)))
                 }
             }
             ops.add(
-                StudioSourceCoreBridge.opSetAttribute(
-                    target = StudioSourceCoreBridge.ROOT_TARGET,
-                    fullAttrName = "data-variable-values",
-                    value = JSONObject(values).toString(),
+                StudioSourceCoreBridge.sdkOp(
+                    "setAttribute",
+                    "target" to StudioSourceCoreBridge.ROOT_TARGET,
+                    "name" to "data-variable-values",
+                    "value" to JSONObject(values).toString(),
                 ),
             )
             val res = sourceBridge?.dispatchOps(comp.rawHtml, JSONArray(ops))
@@ -1446,7 +1593,7 @@ object PiStudioController {
                 val id = "comp-${item.name.take(18)}-${System.currentTimeMillis() % 1000}"
                 val nextTrack = (comp.clips.maxOfOrNull { it.trackIndex } ?: 0) + 1
                 val tag = """<div id="$id" class="clip" data-composition-src="${result.entryRelativePath}" data-start="$startSec" data-duration="$durSec" data-track-index="$nextTrack" style="position:absolute;left:0px;top:0px;width:${comp.width}px;height:${comp.height}px;z-index:25"></div>"""
-                dispatchSdk("Add ${item.title}", emptyList(), StudioSourceCoreBridge.opAddElement(tag))
+                dispatchSdk("Add ${item.title}", emptyList(), StudioSourceCoreBridge.sdkOp("addElement", "parent" to StudioSourceCoreBridge.ROOT_TARGET, "index" to 999_999, "html" to tag))
             } else {
                 setNotice(tr("已安装到 ${result.entryRelativePath}", "Installed to ${result.entryRelativePath}"))
             }
@@ -1469,7 +1616,7 @@ object PiStudioController {
             val id = "sfx-${sfx.name}-${System.currentTimeMillis() % 1000}"
             val nextTrack = (comp.clips.maxOfOrNull { it.trackIndex } ?: 0) + 1
             val tag = """<audio id="$id" class="clip" src="$relPath" data-start="$startSec" data-duration="2" data-track-index="$nextTrack"></audio>"""
-            dispatchSdk("Add SFX ${sfx.label}", emptyList(), StudioSourceCoreBridge.opAddElement(tag))
+            dispatchSdk("Add SFX ${sfx.label}", emptyList(), StudioSourceCoreBridge.sdkOp("addElement", "parent" to StudioSourceCoreBridge.ROOT_TARGET, "index" to 999_999, "html" to tag))
         }
     }
 
@@ -1527,7 +1674,7 @@ object PiStudioController {
             if (!alreadyMounted) {
                 val nextTrack = (comp.clips.maxOfOrNull { it.trackIndex } ?: 0) + 1
                 val mount = """<div id="captions-layer" class="clip" data-composition-src="compositions/captions.html" data-start="0" data-duration="${formatSecAttr(comp.durationMs / 1000.0)}" data-track-index="$nextTrack" style="position:absolute;inset:0;z-index:40"></div>"""
-                dispatchSdk("Generate captions", emptyList(), StudioSourceCoreBridge.opAddElement(mount))
+                dispatchSdk("Generate captions", emptyList(), StudioSourceCoreBridge.sdkOp("addElement", "parent" to StudioSourceCoreBridge.ROOT_TARGET, "index" to 999_999, "html" to mount))
             } else {
                 _state.update { it.copy(reloadVersion = it.reloadVersion + 1) }
                 setNotice(tr("字幕已更新", "Captions updated"))
@@ -1540,7 +1687,7 @@ object PiStudioController {
         dispatchSdk(
             label = "Update color grading",
             targetHfIds = listOfNotNull(targetClip?.hfId),
-            StudioSourceCoreBridge.opSetAttribute(target, "data-color-grading", gradingJson?.toString()),
+            StudioSourceCoreBridge.sdkOp("setAttribute", "target" to target, "name" to "data-color-grading", "value" to gradingJson?.toString()),
             onCommitted = { mainHandler.postDelayed({ sampleScopeHistogram() }, 240L) },
         )
     }
@@ -1550,7 +1697,7 @@ object PiStudioController {
         dispatchSdk(
             label = "Update VFX chain",
             targetHfIds = listOfNotNull(targetClip?.hfId),
-            StudioSourceCoreBridge.opSetAttribute(target, "data-vfx-chain", vfxChainObj?.toString()),
+            StudioSourceCoreBridge.sdkOp("setAttribute", "target" to target, "name" to "data-vfx-chain", "value" to vfxChainObj?.toString()),
             onCommitted = { mainHandler.postDelayed({ sampleScopeHistogram() }, 240L) },
         )
     }
@@ -1609,6 +1756,7 @@ object PiStudioController {
             var curTarget = StudioSourceCoreBridge.targetByHfOrId(clip.hfId, clip.domId)
             var curStart = clip.startMs / 1000.0
             var curEnd = clip.endMs / 1000.0
+            var curMediaStart = clip.mediaInMs / 1000.0
             var splitCount = 0
             for (beatMs in beats) {
                 val beatSec = beatMs / 1000.0
@@ -1622,10 +1770,13 @@ object PiStudioController {
                     fallbackStartSec = curStart,
                     fallbackDurationSec = (curEnd - curStart).coerceAtLeast(0.2),
                     fallbackTrack = clip.trackIndex,
+                    playbackStartSec = curMediaStart,
+                    playbackRate = clip.playbackRate,
                 ) ?: break
                 if (!res.matched || res.refusal != null) break
                 html = res.html
                 splitCount++
+                curMediaStart += (beatSec - curStart) * clip.playbackRate
                 curStart = beatSec
                 curTarget = JSONObject().put("id", res.newId ?: newId)
             }
@@ -1646,10 +1797,10 @@ object PiStudioController {
         dispatchSdk(
             label = "Update motion blur",
             targetHfIds = emptyList(),
-            StudioSourceCoreBridge.opSetAttribute(root, "data-motion-blur", if (enabled) "on" else "off"),
-            StudioSourceCoreBridge.opSetAttribute(root, "data-motion-blur-shutter", String.format(Locale.US, "%.2f", shutter)),
-            StudioSourceCoreBridge.opSetAttribute(root, "data-motion-blur-samples", samples.coerceIn(2, 32).toString()),
-            StudioSourceCoreBridge.opSetAttribute(root, "data-motion-blur-working-space", workingSpace),
+            StudioSourceCoreBridge.sdkOp("setAttribute", "target" to root, "name" to "data-motion-blur", "value" to if (enabled) "on" else "off"),
+            StudioSourceCoreBridge.sdkOp("setAttribute", "target" to root, "name" to "data-motion-blur-shutter", "value" to String.format(Locale.US, "%.2f", shutter)),
+            StudioSourceCoreBridge.sdkOp("setAttribute", "target" to root, "name" to "data-motion-blur-samples", "value" to samples.coerceIn(2, 32).toString()),
+            StudioSourceCoreBridge.sdkOp("setAttribute", "target" to root, "name" to "data-motion-blur-working-space", "value" to workingSpace),
         )
     }
 
@@ -1665,17 +1816,16 @@ object PiStudioController {
 
     fun addGsapAnimationForSelected(method: String, props: JSONObject, durationSec: Double, ease: String) {
         val clip = _state.value.primarySelectedClip ?: return
+        val tween = JSONObject()
+            .put("method", method)
+            .put("position", _state.value.playheadMs / 1000.0)
+            .put("duration", durationSec)
+            .put("ease", ease)
+            .put("properties", props)
         dispatchSdk(
             label = "Add animation",
             targetHfIds = listOf(clip.hfId),
-            StudioSourceCoreBridge.opAddGsapTween(
-                target = StudioSourceCoreBridge.targetId(clip.hfId, clip.domId),
-                method = method,
-                properties = props,
-                durationSec = durationSec,
-                ease = ease,
-                positionSec = _state.value.playheadMs / 1000.0,
-            ),
+            StudioSourceCoreBridge.sdkOp("addGsapTween", "target" to StudioSourceCoreBridge.targetId(clip.hfId, clip.domId), "tween" to tween),
         )
     }
 
@@ -1685,10 +1835,15 @@ object PiStudioController {
         positionSec: Double? = null,
         ease: String? = null,
     ) {
+        val props = JSONObject().apply {
+            if (durationSec != null && durationSec.isFinite() && durationSec > 0.0) put("duration", durationSec)
+            if (positionSec != null && positionSec.isFinite() && positionSec >= 0.0) put("position", positionSec)
+            if (!ease.isNullOrBlank()) put("ease", ease)
+        }
         dispatchSdk(
             label = "Edit animation",
             targetHfIds = emptyList(),
-            StudioSourceCoreBridge.opSetGsapTween(animationId, durationSec, positionSec, ease),
+            StudioSourceCoreBridge.sdkOp("setGsapTween", "animationId" to animationId, "properties" to props),
         )
     }
 
@@ -1699,7 +1854,27 @@ object PiStudioController {
         dispatchSdk(
             label = "Add keyframe",
             targetHfIds = emptyList(),
-            StudioSourceCoreBridge.opAddGsapKeyframe(animation.id, pct, props),
+            StudioSourceCoreBridge.sdkOp("addGsapKeyframe", "animationId" to animation.id, "position" to pct, "value" to props),
+        )
+    }
+
+    fun convertAnimationToKeyframes(animationId: String) {
+        dispatchSdk(
+            label = "Convert to keyframes",
+            targetHfIds = emptyList(),
+            StudioSourceCoreBridge.sdkOp("convertToKeyframes", "animationId" to animationId),
+        )
+    }
+
+    fun setAnimationArcPath(animationId: String, enabled: Boolean, autoRotate: Boolean = false) {
+        val cfg = JSONObject()
+            .put("enabled", enabled)
+            .put("autoRotate", autoRotate)
+            .put("segments", JSONArray().put(JSONObject().put("curviness", 1.25)))
+        dispatchSdk(
+            label = if (enabled) "Enable curved arc path" else "Disable arc path",
+            targetHfIds = emptyList(),
+            StudioSourceCoreBridge.sdkOp("setArcPath", "animationId" to animationId, "config" to cfg),
         )
     }
 
@@ -1707,7 +1882,7 @@ object PiStudioController {
         dispatchSdk(
             label = "Remove animation",
             targetHfIds = emptyList(),
-            StudioSourceCoreBridge.opRemoveGsapTween(animationId),
+            StudioSourceCoreBridge.sdkOp("removeGsapTween", "animationId" to animationId),
         )
     }
 
@@ -1749,7 +1924,13 @@ object PiStudioController {
             dispatchSdk(
                 label = "Record motion path",
                 targetHfIds = listOf(clip.hfId),
-                StudioSourceCoreBridge.opAddWithKeyframes(selector, startSec, safeDur, kfs),
+                StudioSourceCoreBridge.sdkOp(
+                    "addWithKeyframes",
+                    "targetSelector" to selector,
+                    "position" to startSec,
+                    "duration" to safeDur,
+                    "keyframes" to kfs,
+                ),
             )
         }
     }
@@ -2177,6 +2358,7 @@ object PiStudioController {
             StudioTimelineParser.parseCompositionFile(projectDir, rel)
         } ?: return
         val gsapAnims = sourceBridge?.parseGsapAnimations(parsed.scriptBody).orEmpty()
+        val sdkQuery = sourceBridge?.querySession(parsed.rawHtml, parsed.fps)
         proxyTranscoder?.let { enqueueProxiesForComposition(projectDir, parsed, it) }
         audioEngine?.configureForComposition(projectDir, parsed, _state.value.forceFxAudition)
 
@@ -2189,6 +2371,7 @@ object PiStudioController {
                 canRedo = projectHistory?.canRedo() ?: false,
                 historyEntries = projectHistory?.listEntries().orEmpty(),
                 gsapAnimations = gsapAnims,
+                syncOffsets = sdkQuery?.syncOffsets.orEmpty(),
                 muteWebViewMedia = audioEngine?.shouldMuteWebViewMedia ?: true,
                 useWebAudioFx = audioEngine?.useWebAudioFxMode ?: false,
                 statusNotice = notice ?: it.statusNotice,

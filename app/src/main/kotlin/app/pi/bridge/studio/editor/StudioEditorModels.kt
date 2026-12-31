@@ -263,3 +263,71 @@ data class StudioExportJobState(
     val outputPath: String? = null,
     val error: String? = null,
 )
+
+@Immutable
+data class StudioOfficialParamOption(
+    val value: String,
+    val label: String,
+    val isNumeric: Boolean = false,
+)
+
+@Immutable
+data class StudioOfficialParamSpec(
+    val kind: String, // "number" | "enum" | "bool" | "ref"
+    val key: String,
+    val label: String,
+    val unit: String = "",
+    val min: Float = 0f,
+    val max: Float = 1f,
+    val step: Float = 0.01f,
+    val defaultNumber: Double = 0.0,
+    val defaultString: String = "",
+    val defaultBool: Boolean = false,
+    val scale: String = "linear",
+    val options: List<StudioOfficialParamOption> = emptyList(),
+    val optional: Boolean = false,
+)
+
+@Immutable
+data class StudioOfficialColorPreset(
+    val id: String,
+    val label: String,
+)
+
+@Immutable
+data class StudioOfficialColorPalette(
+    val id: String,
+    val label: String,
+    val group: String,
+    val colors: List<String>,
+)
+
+@Immutable
+data class StudioOfficialEffectDef(
+    val id: String,
+    val label: String,
+    val group: String = "",
+    val description: String = "",
+    val params: List<StudioOfficialParamSpec> = emptyList(),
+)
+
+@Immutable
+data class StudioOfficialAudioPreset(
+    val id: String,
+    val family: String,
+    val label: String,
+    val description: String,
+    val nodesJson: String,
+)
+
+@Immutable
+data class StudioOfficialRegistries(
+    val colorPresets: List<StudioOfficialColorPreset> = emptyList(),
+    val colorPalettes: List<StudioOfficialColorPalette> = emptyList(),
+    val vfxEffects: List<StudioOfficialEffectDef> = emptyList(),
+    val audioFxEffects: List<StudioOfficialEffectDef> = emptyList(),
+    val audioFxPresets: List<StudioOfficialAudioPreset> = emptyList(),
+) {
+    val isLoaded: Boolean get() = colorPresets.isNotEmpty() || audioFxEffects.isNotEmpty()
+}
+
