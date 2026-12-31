@@ -204,11 +204,11 @@ object StudioTimelineParser {
         var topPct = 0f; var rightPct = 0f; var bottomPct = 0f; var leftPct = 0f
         Regex("""inset\(\s*([\d.]+)%\s*(?:([\d.]+)%)?\s*(?:([\d.]+)%)?\s*(?:([\d.]+)%)?""", RegexOption.IGNORE_CASE)
             .find(clipPath)?.let { m ->
-                val v1 = m.groupValues[1].toFloatOrNull() ?: 0f
-                val v2 = m.groupValues[2].toFloatOrNull() ?: v1
-                val v3 = m.groupValues[3].toFloatOrNull() ?: v1
-                val v4 = m.groupValues[4].toFloatOrNull() ?: v2
-                topPct = v1; rightPct = v2; bottomPct = v3; leftPct = v4
+                val top = m.groupValues[1].toFloatOrNull() ?: 0f
+                val right = m.groupValues[2].toFloatOrNull() ?: top
+                val bottom = m.groupValues[3].toFloatOrNull() ?: top
+                val left = m.groupValues[4].toFloatOrNull() ?: right
+                topPct = top; rightPct = right; bottomPct = bottom; leftPct = left
             }
         val tf = map["transform"].orEmpty()
         val rotX = Regex("""rotateX\(\s*(-?[\d.]+)deg""", RegexOption.IGNORE_CASE).find(tf)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
@@ -384,12 +384,12 @@ object StudioTimelineParser {
                     val arr = JSONArray(schemaRaw)
                     for (i in 0 until arr.length()) {
                         val v = arr.optJSONObject(i) ?: continue
-                        val k = v.optString("name", "").trim()
+                        val k = v.optString("id", "").ifBlank { v.optString("name", "") }.trim()
                         if (k.isEmpty()) continue
                         val def = v.opt("default")?.toString().orEmpty()
                         byName[k] = StudioVariableDecl(
                             name = k,
-                            type = v.optString("type", "text"),
+                            type = v.optString("type", "string"),
                             label = v.optString("label", k).ifBlank { k },
                             defaultValue = def,
                             currentValue = def,
@@ -412,6 +412,21 @@ object StudioTimelineParser {
             if (k.isNotEmpty() && k !in byName) {
                 val cur = el.attr("src").trim()
                 byName[k] = StudioVariableDecl(name = k, type = "media", label = k, defaultValue = cur, currentValue = cur)
+            }
+        }
+
+        // 2.5. Apply inline CSS custom properties (`--<id>: value`) written by `@hyperframes/sdk` `setVariableValue`
+        val rootStyle = compRoot.attr("style")
+        if (rootStyle.isNotBlank()) {
+            for (decl in rootStyle.split(';')) {
+                val colon = decl.indexOf(':')
+                if (colon <= 2) continue
+                val prop = decl.substring(0, colon).trim()
+                if (!prop.startsWith("--")) continue
+                val key = prop.removePrefix("--").trim()
+                val existing = byName[key] ?: continue
+                val valStr = decl.substring(colon + 1).trim()
+                byName[key] = existing.copy(currentValue = valStr)
             }
         }
 

@@ -12,80 +12,71 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Headless V8 bridge executing upstream HyperFrames v0.10.82 pure-JS source mutations
- * (`app/src/main/assets/studio-editor/hf-studio-core.js`).
+ * Headless V8 bridge powered by the official upstream `@hyperframes/sdk` (`openComposition` +
+ * `dispatch(EditOp)` inside `app/src/main/assets/studio-editor/hf-studio-core.js`).
  *
- * Architecture:
- *  - Uses `androidx.javascriptengine` (`JavaScriptIsolate`, ~8 MB RAM, zero GPU/DOM) lazily
- *    initialized ONLY while Studio is open.
- *  - Reads plain `.js` asset off the main thread (`Dispatchers.IO`) — avoids the AGP `.gz`
- *    silent gunzip/rename trap completely.
- *  - `hf-studio-core.js` ships with its own minimal bare-V8 polyfill (`atob`/`btoa`/
- *    `TextEncoder`/`TextDecoder`/`structuredClone`) verified by `tools/test-hf-studio-core.mjs`.
- *  - Automatically falls back to a caller-supplied preview WebView evaluator ONLY on older
- *    Android WebView builds where `JavaScriptSandbox.isSupported()` returns false (never spawns
- *    a second WebView).
+ * First-principles design:
+ *  - Runs in `androidx.javascriptengine` (`JavaScriptIsolate`, ~8 MB RAM, zero DOM/GPU) lazily
+ *    started ONLY while Studio is open, and torn down immediately on `close()`.
+ *  - Keeps a live stateful `@hyperframes/sdk` `Composition` session (`history: false`, since
+ *    Kotlin `StudioProjectHistory` owns persistent `<hostHome>/.cache/hyperframes/history/`)
+ *    that auto-resyncs seamlessly whenever disk HTML changes externally (AI edit / Undo / Redo).
+ *  - All DOM, CSS, attribute, timing (with `data-link` + GSAP auto-retime), layer order,
+ *    element add/remove (with GSAP cascade cleanup), variable, and GSAP keyframe mutations
+ *    flow through ONE unified atomic `dispatchOps(html, ops)` transaction.
+ *  - Alongside SDK, keeps only the 5 Studio-specific helpers that live outside `@hyperframes/sdk`
+ *    (`split`/`relink`/`trim`/`duplicate`/`wrap`/`unwrap`, `parseGsapScriptAcorn`,
+ *    `fitGestureMotionPath`, and `buildAndGenerateCaptionHtml`/`extractTranscript`).
  */
 class StudioSourceCoreBridge(
     private val appContext: Context,
-    private val fallbackWebViewEvaluator: (suspend (String) -> String?)? = null,
+    private val fallbackWebViewEvaluator: (suspend (expr: String, isAsyncPromise: Boolean) -> String?)? = null,
 ) {
     private val mutex = Mutex()
     private var sandbox: JavaScriptSandbox? = null
     private var isolate: JavaScriptIsolate? = null
     private var bundleSourceCache: String? = null
-    private var fallbackBooted: Boolean = false
 
-    suspend fun ensureHfIds(html: String): String {
-        val expr = "JSON.stringify(__piHfStudioCore.ensureHfIds(${JSONObject.quote(html)}))"
-        val raw = evalJson(expr) ?: return html
-        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(html)
+    data class SdkDispatchResult(
+        val ok: Boolean,
+        val html: String,
+        val error: String? = null,
+    )
+
+    /** Opens/syncs the official `@hyperframes/sdk` session and stamps stable `data-hf-id`s. */
+    suspend fun openSession(html: String): String {
+        val expr = "__piHfStudioCore.openSdkSession(${JSONObject.quote(html)}).then(JSON.stringify)"
+        val raw = evalJson(expr, isAsyncPromise = true) ?: return html
+        return runCatching { JSONObject(raw).optString("html", html) }.getOrDefault(html)
     }
 
-    data class PatchResult(val html: String, val matched: Boolean, val elementId: String? = null)
-
-    suspend fun patchElement(
-        html: String,
-        target: JSONObject,
-        operations: JSONArray,
-    ): PatchResult {
-        val expr = "JSON.stringify(__piHfStudioCore.patchElementInHtml(" +
-            "${JSONObject.quote(html)}, $target, $operations))"
-        val raw = evalJson(expr) ?: return PatchResult(html, false)
+    /** Executes an atomic `comp.batch(...)` of official `@hyperframes/sdk` `EditOp`s. */
+    suspend fun dispatchOps(html: String, ops: JSONArray): SdkDispatchResult {
+        if (ops.length() == 0) return SdkDispatchResult(true, html)
+        val expr = "__piHfStudioCore.dispatchSdkOps(${JSONObject.quote(html)}, $ops).then(JSON.stringify)"
+        val raw = evalJson(expr, isAsyncPromise = true) ?: return SdkDispatchResult(false, html, "bridge_unavailable")
         return runCatching {
             val obj = JSONObject(raw)
-            PatchResult(
+            SdkDispatchResult(
+                ok = obj.optBoolean("ok", false),
                 html = obj.optString("html", html),
-                matched = obj.optBoolean("matched", false),
-                elementId = obj.optString("elementId", "").takeIf { it.isNotBlank() },
+                error = obj.optString("error", "").takeIf { it.isNotBlank() },
             )
-        }.getOrDefault(PatchResult(html, false))
+        }.getOrDefault(SdkDispatchResult(false, html, "parse_error"))
     }
 
-    /**
-     * Reorders layer `z-index` values using upstream `patchLayerOrderInHtml` fast path when
-     * `patches.length >= 3` and seamlessly falls back to sequential `patchElementInHtml` for 2 layers.
-     */
-    suspend fun reorderLayers(
-        html: String,
-        patches: JSONArray,
-    ): Pair<String, Boolean> {
-        val expr = "JSON.stringify(__piHfStudioCore.reorderLayersInHtml(" +
-            "${JSONObject.quote(html)}, $patches))"
-        val raw = evalJson(expr) ?: return html to false
-        return runCatching {
-            val obj = JSONObject(raw)
-            val outHtml = obj.optString("html", html)
-            val matchedArr = obj.optJSONArray("matched")
-            var anyMatched = false
-            if (matchedArr != null) {
-                for (i in 0 until matchedArr.length()) {
-                    if (matchedArr.optBoolean(i, false)) anyMatched = true
-                }
-            }
-            outHtml to anyMatched
-        }.getOrDefault(html to false)
+    /** Fits touch-recorded motion path samples (`rdpSimplify` + `velocityEaseFitter`) into SDK `KeyframeSpec[]`. */
+    suspend fun fitGestureMotionPath(
+        samples: JSONArray,
+        totalDurationSec: Double,
+        epsilon: Double = 4.0,
+    ): JSONArray? {
+        val expr = "JSON.stringify(__piHfStudioCore.fitGestureMotionPath($samples, $totalDurationSec, $epsilon))"
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return null
+        return runCatching { JSONArray(raw) }.getOrNull()
     }
+
+    // ---- Studio-specific structural helpers outside @hyperframes/sdk ----
 
     data class SplitResult(
         val html: String,
@@ -115,7 +106,7 @@ class StudioSourceCoreBridge(
         val newIdArg = if (newId != null) JSONObject.quote(newId) else "null"
         val expr = "JSON.stringify(__piHfStudioCore.splitElementInHtml(" +
             "${JSONObject.quote(html)}, $target, $splitTimeSec, $newIdArg, $fallbackArg))"
-        val raw = evalJson(expr) ?: return SplitResult(html, false)
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return SplitResult(html, false)
         return runCatching {
             val obj = JSONObject(raw)
             SplitResult(
@@ -131,7 +122,7 @@ class StudioSourceCoreBridge(
         if (rightHalfIds.isEmpty()) return html
         val expr = "JSON.stringify(__piHfStudioCore.relinkSplitHalvesInHtml(" +
             "${JSONObject.quote(html)}, ${JSONArray(rightHalfIds)}))"
-        val raw = evalJson(expr) ?: return html
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return html
         return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(html)
     }
 
@@ -146,7 +137,7 @@ class StudioSourceCoreBridge(
         val toObj = JSONObject().put("start", toStartSec).put("duration", toDurationSec)
         val expr = "JSON.stringify(__piHfStudioCore.trimElementInHtml(" +
             "${JSONObject.quote(html)}, $target, $fromObj, $toObj))"
-        val raw = evalJson(expr) ?: return html to "bridge_error"
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return html to "bridge_error"
         return runCatching {
             val obj = JSONObject(raw)
             val refusal = obj.optString("refusal", "").takeIf { it.isNotBlank() }
@@ -163,7 +154,7 @@ class StudioSourceCoreBridge(
     ): SplitResult {
         val expr = "JSON.stringify(__piHfStudioCore.duplicateElementInHtml(" +
             "${JSONObject.quote(html)}, $target, ${JSONObject.quote(newId)}, $atSec, $fallbackDurationSec))"
-        val raw = evalJson(expr) ?: return SplitResult(html, false)
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return SplitResult(html, false)
         return runCatching {
             val obj = JSONObject(raw)
             SplitResult(
@@ -172,14 +163,6 @@ class StudioSourceCoreBridge(
                 newId = obj.optString("newId", "").takeIf { it.isNotBlank() },
             )
         }.getOrDefault(SplitResult(html, false))
-    }
-
-    /** Calls upstream `removeElementsFromHtml` (which returns the mutated HTML string directly). */
-    suspend fun removeElements(html: String, targets: JSONArray): String {
-        val expr = "JSON.stringify(__piHfStudioCore.removeElementsFromHtml(" +
-            "${JSONObject.quote(html)}, $targets))"
-        val raw = evalJson(expr) ?: return html
-        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(html)
     }
 
     suspend fun wrapElements(
@@ -191,7 +174,7 @@ class StudioSourceCoreBridge(
     ): Pair<String, Boolean> {
         val expr = "JSON.stringify(__piHfStudioCore.wrapElementsInHtml(" +
             "${JSONObject.quote(html)}, $targets, ${JSONObject.quote(groupId)}, $bbox, $rebases))"
-        val raw = evalJson(expr) ?: return html to false
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return html to false
         return runCatching {
             val obj = JSONObject(raw)
             obj.optString("html", html) to obj.optBoolean("matched", false)
@@ -201,19 +184,19 @@ class StudioSourceCoreBridge(
     suspend fun unwrapElements(html: String, groupTarget: JSONObject): Pair<String, Boolean> {
         val expr = "JSON.stringify(__piHfStudioCore.unwrapElementsFromHtml(" +
             "${JSONObject.quote(html)}, $groupTarget))"
-        val raw = evalJson(expr) ?: return html to false
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return html to false
         return runCatching {
             val obj = JSONObject(raw)
             obj.optString("html", html) to obj.optBoolean("unwrapped", false)
         }.getOrDefault(html to false)
     }
 
-    // ---- GSAP AST parsing, keyframe editing & gesture motion path ----
+    // ---- Read-only GSAP AST parser & Upstream Caption Generator ----
 
     suspend fun parseGsapAnimations(script: String): List<StudioGsapAnimationItem> {
         if (script.isBlank()) return emptyList()
         val expr = "JSON.stringify(__piHfStudioCore.parseGsapScriptAcorn(${JSONObject.quote(script)}))"
-        val raw = evalJson(expr) ?: return emptyList()
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return emptyList()
         return runCatching {
             val parsed = JSONObject(raw)
             val arr = parsed.optJSONArray("animations") ?: return emptyList()
@@ -243,136 +226,6 @@ class StudioSourceCoreBridge(
             }
         }.getOrDefault(emptyList())
     }
-
-    suspend fun addGsapAnimation(
-        script: String,
-        targetSelector: String,
-        method: String,
-        properties: JSONObject,
-        durationSec: Double,
-        ease: String,
-        positionSec: Double,
-    ): String {
-        val animObj = JSONObject().apply {
-            put("targetSelector", targetSelector)
-            put("method", method)
-            put("properties", properties)
-            put("duration", durationSec)
-            put("ease", ease)
-            put("position", positionSec)
-        }
-        val expr = "JSON.stringify(__piHfStudioCore.addAnimationToScript(" +
-            "${JSONObject.quote(script)}, $animObj))"
-        val raw = evalJson(expr) ?: return script
-        return runCatching { JSONObject(raw).optString("script", script) }.getOrDefault(script)
-    }
-
-    suspend fun removeGsapAnimation(script: String, animationId: String): String {
-        val expr = "JSON.stringify(__piHfStudioCore.removeAnimationFromScript(" +
-            "${JSONObject.quote(script)}, ${JSONObject.quote(animationId)}))"
-        val raw = evalJson(expr) ?: return script
-        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
-    }
-
-    suspend fun updateGsapAnimation(
-        script: String,
-        animationId: String,
-        durationSec: Double? = null,
-        positionSec: Double? = null,
-        ease: String? = null,
-        properties: JSONObject? = null,
-    ): String {
-        val updates = JSONObject().apply {
-            if (durationSec != null && durationSec.isFinite() && durationSec > 0.0) put("duration", durationSec)
-            if (positionSec != null && positionSec.isFinite() && positionSec >= 0.0) put("position", positionSec)
-            if (!ease.isNullOrBlank()) put("ease", ease)
-            if (properties != null) put("properties", properties)
-        }
-        if (updates.length() == 0) return script
-        val expr = "JSON.stringify(__piHfStudioCore.updateAnimationInScript(" +
-            "${JSONObject.quote(script)}, ${JSONObject.quote(animationId)}, $updates))"
-        val raw = evalJson(expr) ?: return script
-        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
-    }
-
-    suspend fun addGsapKeyframe(
-        script: String,
-        animationId: String,
-        percentage: Double,
-        properties: JSONObject,
-        ease: String? = null,
-    ): String {
-        val easeArg = if (ease != null) JSONObject.quote(ease) else "undefined"
-        val expr = "JSON.stringify(__piHfStudioCore.addKeyframeToScript(" +
-            "${JSONObject.quote(script)}, ${JSONObject.quote(animationId)}, $percentage, $properties, $easeArg))"
-        val raw = evalJson(expr) ?: return script
-        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
-    }
-
-    suspend fun removeGsapKeyframe(
-        script: String,
-        animationId: String,
-        percentage: Double,
-    ): String {
-        val expr = "JSON.stringify(__piHfStudioCore.removeKeyframeFromScript(" +
-            "${JSONObject.quote(script)}, ${JSONObject.quote(animationId)}, $percentage))"
-        val raw = evalJson(expr) ?: return script
-        return runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(script)
-    }
-
-    suspend fun addMotionPath(
-        script: String,
-        targetSelector: String,
-        positionSec: Double,
-        durationSec: Double,
-        endX: Double,
-        endY: Double,
-        ease: String = "power1.inOut",
-    ): String {
-        val pt = JSONObject().put("x", endX).put("y", endY)
-        val expr = "JSON.stringify(__piHfStudioCore.addMotionPathToScript(" +
-            "${JSONObject.quote(script)}, ${JSONObject.quote(targetSelector)}, $positionSec, $durationSec, $pt, ${JSONObject.quote(ease)}))"
-        val raw = evalJson(expr) ?: return script
-        return runCatching { JSONObject(raw).optString("script", script) }.getOrDefault(script)
-    }
-
-    /**
-     * Fits touch-recorded motion samples via upstream `simplifyGestureSamples` + `fitEasesFromVelocity`,
-     * then writes a multi-keyframe GSAP animation via `addAnimationWithKeyframesToScript`.
-     */
-    suspend fun recordMotionPathToScript(
-        script: String,
-        targetSelector: String,
-        startSec: Double,
-        totalDurationSec: Double,
-        samples: JSONArray,
-        epsilon: Double = 4.0,
-    ): String {
-        val expr = """
-            (function(){
-              var kfs = __piHfStudioCore.fitGestureMotionPath($samples, $totalDurationSec, $epsilon);
-              if (!Array.isArray(kfs) || kfs.length < 2) return JSON.stringify({ script: ${JSONObject.quote(script)} });
-              var kfMap = {};
-              for (var i = 0; i < kfs.length; i++) {
-                var entry = Object.assign({}, kfs[i].properties);
-                if (kfs[i].ease) entry.ease = kfs[i].ease;
-                kfMap[String(kfs[i].percentage) + "%"] = entry;
-              }
-              var res = __piHfStudioCore.addAnimationWithKeyframesToScript(
-                ${JSONObject.quote(script)},
-                ${JSONObject.quote(targetSelector)},
-                $startSec,
-                $totalDurationSec,
-                kfMap
-              );
-              return JSON.stringify(typeof res === "string" ? { script: res } : (res || { script: ${JSONObject.quote(script)} }));
-            })()
-        """.trimIndent()
-        val raw = evalJson(expr) ?: return script
-        return runCatching { JSONObject(raw).optString("script", script) }.getOrDefault(script)
-    }
-
-    // ---- Upstream Caption Generator & Transcript Extractor ----
 
     suspend fun generateCaptionCompositionHtml(
         words: List<StudioCaptionWord>,
@@ -404,13 +257,13 @@ class StudioSourceCoreBridge(
             if (containerOverride != null) put("containerOverride", containerOverride)
         }
         val expr = "JSON.stringify(__piHfStudioCore.buildAndGenerateCaptionHtml($opts))"
-        val raw = evalJson(expr) ?: return null
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return null
         return runCatching { JSONArray("[$raw]").getString(0) }.getOrNull()
     }
 
     suspend fun extractCaptionWords(captionHtml: String): List<StudioCaptionWord> {
         val expr = "JSON.stringify(__piHfStudioCore.extractTranscript(${JSONObject.quote(captionHtml)}))"
-        val raw = evalJson(expr) ?: return emptyList()
+        val raw = evalJson(expr, isAsyncPromise = false) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -429,14 +282,14 @@ class StudioSourceCoreBridge(
     }
 
     suspend fun close() = mutex.withLock {
+        runCatching { isolate?.evaluateJavaScriptAsync("__piHfStudioCore.closeSdkSession()")?.get(2L, TimeUnit.SECONDS) }
         runCatching { isolate?.close() }
         runCatching { sandbox?.close() }
         isolate = null
         sandbox = null
-        fallbackBooted = false
     }
 
-    private suspend fun evalJson(expression: String): String? = withContext(Dispatchers.IO) {
+    private suspend fun evalJson(expression: String, isAsyncPromise: Boolean): String? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val iso = ensureIsolateLocked()
             if (iso != null) {
@@ -445,14 +298,14 @@ class StudioSourceCoreBridge(
                 }.getOrNull()
             }
             val fb = fallbackWebViewEvaluator ?: return@withLock null
-            if (!fallbackBooted) {
+            val alive = fb("typeof globalThis.__piHfStudioCore==='object'?'1':'0'", false)
+                ?.let { unwrapWebViewJsString(it) } == "1"
+            if (!alive) {
                 val bundle = loadBundleSourceLocked() ?: return@withLock null
-                fb(bundle)
-                fallbackBooted = true
+                fb(bundle, false)
             }
-            val wrapped = fb(expression) ?: return@withLock null
-            // Android WebView.evaluateJavascript wraps returned strings in an extra JSON string layer
-            return@withLock unwrapWebViewJsString(wrapped)
+            val wrapped = fb(expression, isAsyncPromise) ?: return@withLock null
+            return@withLock if (isAsyncPromise) wrapped else unwrapWebViewJsString(wrapped)
         }
     }
 
@@ -462,6 +315,10 @@ class StudioSourceCoreBridge(
         val bundle = loadBundleSourceLocked() ?: return null
         return runCatching {
             val sb = JavaScriptSandbox.createConnectedInstanceAsync(appContext).get(10L, TimeUnit.SECONDS)
+            if (!sb.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) {
+                runCatching { sb.close() }
+                return null
+            }
             val iso = sb.createIsolate()
             iso.evaluateJavaScriptAsync(bundle).get(15L, TimeUnit.SECONDS)
             sandbox = sb
@@ -480,8 +337,8 @@ class StudioSourceCoreBridge(
     }
 
     companion object {
-        /** Plain UTF-8 JS asset outside `pi-media-v2/` (never `.gz` — avoids AGP silent rename). */
         const val ASSET_PATH = "studio-editor/hf-studio-core.js"
+        const val ROOT_TARGET = "__root__"
 
         internal fun unwrapWebViewJsString(raw: String): String? {
             val trimmed = raw.trim()
@@ -492,9 +349,140 @@ class StudioSourceCoreBridge(
             return trimmed
         }
 
+        fun targetId(hfId: String, domId: String = ""): String = when {
+            hfId.isNotBlank() && !hfId.startsWith("el-") -> hfId
+            domId.isNotBlank() -> domId
+            else -> hfId
+        }
+
         fun targetByHfOrId(hfId: String, domId: String = ""): JSONObject = JSONObject().apply {
             if (hfId.isNotBlank() && !hfId.startsWith("el-")) put("hfId", hfId)
             if (domId.isNotBlank()) put("id", domId)
         }
+
+        // Typed `@hyperframes/sdk` EditOp builders
+
+        fun opSetText(target: String, value: String): JSONObject =
+            JSONObject().put("type", "setText").put("target", target).put("value", value)
+
+        fun opSetStyle(target: String, styles: Map<String, String?>): JSONObject =
+            JSONObject().put("type", "setStyle").put("target", target).put(
+                "styles",
+                JSONObject().apply {
+                    for ((k, v) in styles) put(k, v ?: JSONObject.NULL)
+                },
+            )
+
+        fun opSetAttribute(target: String, fullAttrName: String, value: String?): JSONObject =
+            JSONObject()
+                .put("type", "setAttribute")
+                .put("target", target)
+                .put("name", fullAttrName)
+                .put("value", value ?: JSONObject.NULL)
+
+        fun opSetTiming(
+            target: String,
+            startSec: Double? = null,
+            durationSec: Double? = null,
+            trackIndex: Int? = null,
+            linked: Boolean = true,
+        ): JSONObject = JSONObject().apply {
+            put("type", "setTiming")
+            put("target", target)
+            if (startSec != null) put("start", startSec)
+            if (durationSec != null) put("duration", durationSec)
+            if (trackIndex != null) put("trackIndex", trackIndex)
+            put("linked", linked)
+        }
+
+        fun opReorderElements(entries: List<Pair<String, Int>>): JSONObject =
+            JSONObject().put("type", "reorderElements").put(
+                "entries",
+                JSONArray().apply {
+                    for ((t, z) in entries) put(JSONObject().put("target", t).put("zIndex", z))
+                },
+            )
+
+        fun opAddElement(htmlFragment: String, parent: String = ROOT_TARGET, index: Int = 999_999): JSONObject =
+            JSONObject()
+                .put("type", "addElement")
+                .put("parent", parent)
+                .put("index", index)
+                .put("html", htmlFragment)
+
+        fun opRemoveElement(targets: List<String>): JSONObject =
+            JSONObject().put("type", "removeElement").put("target", if (targets.size == 1) targets[0] else JSONArray(targets))
+
+        fun opDeclareVariable(id: String, label: String, type: String, defaultValue: String): JSONObject =
+            JSONObject().put("type", "declareVariable").put(
+                "declaration",
+                JSONObject()
+                    .put("id", id)
+                    .put("type", type)
+                    .put("label", label)
+                    .put("default", defaultValue),
+            )
+
+        fun opSetVariableValue(id: String, value: String): JSONObject =
+            JSONObject().put("type", "setVariableValue").put("id", id).put("value", value)
+
+        fun opAddGsapTween(
+            target: String,
+            method: String,
+            properties: JSONObject,
+            durationSec: Double,
+            ease: String,
+            positionSec: Double,
+        ): JSONObject = JSONObject()
+            .put("type", "addGsapTween")
+            .put("target", target)
+            .put(
+                "tween",
+                JSONObject()
+                    .put("method", method)
+                    .put("position", positionSec)
+                    .put("duration", durationSec)
+                    .put("ease", ease)
+                    .put("properties", properties),
+            )
+
+        fun opSetGsapTween(
+            animationId: String,
+            durationSec: Double? = null,
+            positionSec: Double? = null,
+            ease: String? = null,
+        ): JSONObject = JSONObject()
+            .put("type", "setGsapTween")
+            .put("animationId", animationId)
+            .put(
+                "properties",
+                JSONObject().apply {
+                    if (durationSec != null && durationSec.isFinite() && durationSec > 0.0) put("duration", durationSec)
+                    if (positionSec != null && positionSec.isFinite() && positionSec >= 0.0) put("position", positionSec)
+                    if (!ease.isNullOrBlank()) put("ease", ease)
+                },
+            )
+
+        fun opAddGsapKeyframe(animationId: String, positionPct: Double, value: JSONObject): JSONObject =
+            JSONObject()
+                .put("type", "addGsapKeyframe")
+                .put("animationId", animationId)
+                .put("position", positionPct)
+                .put("value", value)
+
+        fun opRemoveGsapTween(animationId: String): JSONObject =
+            JSONObject().put("type", "removeGsapTween").put("animationId", animationId)
+
+        fun opAddWithKeyframes(
+            targetSelector: String,
+            positionSec: Double,
+            durationSec: Double,
+            keyframes: JSONArray,
+        ): JSONObject = JSONObject()
+            .put("type", "addWithKeyframes")
+            .put("targetSelector", targetSelector)
+            .put("position", positionSec)
+            .put("duration", durationSec)
+            .put("keyframes", keyframes)
     }
 }

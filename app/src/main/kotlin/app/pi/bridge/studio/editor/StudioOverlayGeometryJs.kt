@@ -94,9 +94,9 @@ internal object StudioOverlayGeometryJs {
       return null;
     }
     if (s.endsWith("ms")) { var v = parseFloat(s.slice(0, -2)); return isFinite(v) ? v / 1000 : null; }
-    if (s.endsWith("s")) { var v2 = parseFloat(s.slice(0, -1)); return isFinite(v2) ? v2 : null; }
-    var v3 = parseFloat(s);
-    return isFinite(v3) ? v3 : null;
+    if (s.endsWith("s")) { var secVal = parseFloat(s.slice(0, -1)); return isFinite(secVal) ? secVal : null; }
+    var numVal = parseFloat(s);
+    return isFinite(numVal) ? numVal : null;
   }
 
   function clipWindowSec(el) {

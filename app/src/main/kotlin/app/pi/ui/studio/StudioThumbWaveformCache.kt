@@ -126,7 +126,7 @@ internal object StudioThumbWaveformCache {
         thumbCache.get(memKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 
         val cacheDir = File(context.applicationContext.cacheDir, "hyperframes/catalog-thumbs").apply { mkdirs() }
-        val fileName = "${app.pi.bridge.studio.editor.StudioAtomicFileStore.sha256Hex(url).take(24)}.img"
+        val fileName = "${app.pi.bridge.studio.editor.StudioAtomicFileStore.sha256Text(url).take(24)}.img"
         val diskFile = File(cacheDir, fileName)
 
         val bytes = if (diskFile.isFile && diskFile.length() in 64L..(2 * 1024 * 1024L)) {

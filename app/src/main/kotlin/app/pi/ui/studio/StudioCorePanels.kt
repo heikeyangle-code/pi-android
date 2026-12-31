@@ -185,7 +185,7 @@ internal fun StudioProjectListPanel(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
-                        contentColor = contrastOn(palette.accent),
+                        contentColor = palette.contrastOn(palette.accent),
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -316,7 +316,7 @@ internal fun StudioStyleAndMaskPanel(
                         )
                         Button(
                             onClick = { onUpdateText(clip.hfId, clip.domId, textVal) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = contrastOn(palette.accent)),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.contrastOn(palette.accent)),
                         ) {
                             Text(tr("应用", "Apply"), fontSize = 12.sp)
                         }
@@ -584,6 +584,7 @@ internal fun StudioStyleAndMaskPanel(
 internal fun StudioVariablesPanel(
     composition: StudioParsedComposition?,
     onSaveVariables: (Map<String, String>) -> Unit,
+    onDeclareVariable: (id: String, label: String, type: String, defaultValue: String) -> Unit,
     onClose: () -> Unit,
 ) {
     val palette = PiTheme.palette
@@ -593,15 +594,30 @@ internal fun StudioVariablesPanel(
             for (v in vars) put(v.name, v.currentValue)
         }
     }
+    var showAddForm by remember { mutableStateOf(false) }
+    var newId by remember { mutableStateOf("") }
+    var newLabel by remember { mutableStateOf("") }
+    var newType by remember { mutableStateOf("string") }
+    var newDefault by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioPanelHeader(
             title = tr("模板变量", "Variables"),
             onClose = onClose,
             trailing = {
-                if (vars.isNotEmpty()) {
-                    TextButton(onClick = { onSaveVariables(draft.toMap()) }) {
-                        Text(tr("保存", "Save"), color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showAddForm = !showAddForm }) {
+                        Text(
+                            text = if (showAddForm) tr("收起", "Close") else tr("+ 新建", "+ New"),
+                            color = palette.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (vars.isNotEmpty()) {
+                        TextButton(onClick = { onSaveVariables(draft.toMap()) }) {
+                            Text(tr("保存", "Save"), color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             },
@@ -613,9 +629,73 @@ internal fun StudioVariablesPanel(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (showAddForm) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.cardBg)
+                        .border(0.6.dp, palette.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(tr("声明新变量槽位", "Declare Variable"), color = palette.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = newId,
+                        onValueChange = { newId = it },
+                        label = { Text(tr("变量 ID（如 headline）", "Variable ID (e.g. headline)")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newLabel,
+                        onValueChange = { newLabel = it },
+                        label = { Text(tr("显示名称", "Label")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for ((key, title) in listOf(
+                            "string" to tr("文本", "Text"),
+                            "color" to tr("颜色", "Color"),
+                            "number" to tr("数值", "Number"),
+                            "boolean" to tr("开关", "Boolean"),
+                        )) {
+                            StudioChipButton(title, newType == key) { newType = key }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newDefault,
+                        onValueChange = { newDefault = it },
+                        label = { Text(tr("默认值", "Default Value")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            if (newId.isNotBlank()) {
+                                onDeclareVariable(newId, newLabel, newType, newDefault)
+                                newId = ""
+                                newLabel = ""
+                                newDefault = ""
+                                showAddForm = false
+                            }
+                        },
+                        enabled = newId.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.contrastOn(palette.accent)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(tr("添加到工程变量", "Add Variable"), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
             if (vars.isEmpty()) {
                 Text(
-                    text = tr("当前工程未声明 data-composition-variables 或 data-var-text 变量槽位。", "No declared variables in this composition."),
+                    text = tr("当前工程未声明 data-composition-variables 或 data-var-text 变量槽位，可点右上角「+ 新建」添加。", "No declared variables yet. Tap \"+ New\" above to add one."),
                     color = palette.muted,
                     fontSize = 12.sp,
                 )
@@ -631,7 +711,7 @@ internal fun StudioVariablesPanel(
                 }
                 Button(
                     onClick = { onSaveVariables(draft.toMap()) },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = contrastOn(palette.accent)),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.contrastOn(palette.accent)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(tr("应用变量到预览与导出", "Apply Variables"), fontWeight = FontWeight.SemiBold)
@@ -790,7 +870,7 @@ internal fun StudioExportAndRendersPanel(
                     }
                     Button(
                         onClick = { onStartExport(quality, saveToGallery) },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = contrastOn(palette.accent)),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.contrastOn(palette.accent)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(tr("开始硬件导出 MP4", "Export MP4"), fontWeight = FontWeight.SemiBold)
@@ -930,7 +1010,7 @@ internal fun StudioAskAiPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onSubmitToAi(prompt.trim(), true) },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = contrastOn(palette.accent)),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.contrastOn(palette.accent)),
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(tr("发给 AI 并切到对话", "Send to AI & Chat"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -948,7 +1028,7 @@ internal fun StudioChipButton(
 ) {
     val palette = PiTheme.palette
     val bg = if (selected) palette.accent else palette.cardBg
-    val fg = if (selected) contrastOn(palette.accent) else palette.text
+    val fg = if (selected) palette.contrastOn(palette.accent) else palette.text
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -998,7 +1078,7 @@ internal fun StudioSegmentedTabs(
             ) {
                 Text(
                     text = label,
-                    color = if (active) contrastOn(palette.accent) else palette.muted,
+                    color = if (active) palette.contrastOn(palette.accent) else palette.muted,
                     fontSize = 11.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,

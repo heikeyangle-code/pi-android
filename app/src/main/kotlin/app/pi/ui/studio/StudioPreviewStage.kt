@@ -109,6 +109,11 @@ internal fun StudioPreviewStage(
             fun onReady(durationMs: Long) {
                 // Initial seek already applied inside JS boot
             }
+
+            @JavascriptInterface
+            fun onSdkAsync(reqId: String, payload: String) {
+                PiStudioController.onFallbackAsyncResult(reqId, payload)
+            }
         }
     }
 

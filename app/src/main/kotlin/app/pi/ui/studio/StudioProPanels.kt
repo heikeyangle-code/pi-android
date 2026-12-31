@@ -180,7 +180,7 @@ internal fun StudioGsapAndMotionPathPanel(
                     onClick = { onToggleRecordMotionPath(!recordingMotionPath) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (recordingMotionPath) palette.error else palette.accent,
-                        contentColor = if (recordingMotionPath) Color.White else contrastOn(palette.accent),
+                        contentColor = if (recordingMotionPath) Color.White else palette.contrastOn(palette.accent),
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -663,7 +663,7 @@ internal fun StudioCaptionsPanel(
                         onApplyCaptions(words, fontSize.toInt(), textHex, activeHex, animPreset, wordsPerGroup, vPos, bgPill, fontWeight)
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = contrastOn(palette.accent)),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.contrastOn(palette.accent)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(tr("应用标准字幕合成 (captions.html)", "Apply Captions (captions.html)"), fontWeight = FontWeight.SemiBold)
@@ -673,7 +673,7 @@ internal fun StudioCaptionsPanel(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 4. 1:1 Upstream Color Grading (`HfColorGrading` v2) + Live Pixel Histogram
+// 4. 1:1 Upstream Color Grading (`HfColorGrading`) + Live Pixel Histogram
 //    + Touch Color Wheels + Interactive Tone Curves + Multi-Node WebGL2 VFX
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -800,7 +800,7 @@ internal fun StudioColorAndVfxPanel(
     var glitch by remember(scopeKey, rawGrading) { mutableFloatStateOf(initEffects.optDouble("digitalGlitch", 0.0).toFloat()) }
     var crt by remember(scopeKey, rawGrading) { mutableFloatStateOf(initEffects.optDouble("crtCurvature", 0.0).toFloat()) }
 
-    // Parse existing `data-vfx-chain` (`HfVfxChain` v1: `{ version: 1, nodes: [...] }`)
+    // Parse existing `data-vfx-chain` (`HfVfxChain` JSON)
     val vfxNodes = remember(scopeKey, rawVfx) {
         mutableStateListOf<VfxNodeState>().apply {
             runCatching {
@@ -1172,7 +1172,7 @@ internal fun StudioColorAndVfxPanel(
                 }
 
                 else -> {
-                    // Official `HfVfxChain` v1 (`data-vfx-chain`) Multi-Node Editor
+                    // Official `HfVfxChain` (`data-vfx-chain`) Multi-Node Editor
                     Text(tr("添加官方 WebGL2 VFX 节点", "Add Official WebGL2 VFX Node"), color = palette.muted, fontSize = 11.sp)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1477,7 +1477,7 @@ private fun InteractiveToneCurveCanvas(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 5. 1:1 Upstream Audio FX Rack (`HfAudioFxChain` v1), Presets & Beat Editing
+// 5. 1:1 Upstream Audio FX Rack (`HfAudioFxChain`), Presets & Beat Editing
 // ─────────────────────────────────────────────────────────────────────────────
 
 private data class AudioFxNodeState(
@@ -1571,7 +1571,7 @@ internal fun StudioAudioAndBeatPanel(
     var fadeOut by remember(clipKey, selectedClip?.fadeOutSec) { mutableFloatStateOf((selectedClip?.fadeOutSec ?: 0.0).toFloat()) }
     var autoDuck by remember(clipKey, selectedClip?.autoDuck) { mutableStateOf(selectedClip?.autoDuck == true) }
 
-    // Real readback of existing upstream `HfAudioFxChain` v1 (`{ version: 1, nodes: [...] }`)
+    // Real readback of existing upstream `HfAudioFxChain` JSON
     val fxNodes = remember(clipKey, rawFx) {
         mutableStateListOf<AudioFxNodeState>().apply {
             runCatching {

@@ -102,13 +102,13 @@ class StudioEditorCoreTest {
         try {
             StudioAtomicFileStore.clearTracking()
             val file = File(dir, "index.html")
-            val h1 = StudioAtomicFileStore.writeTextAtomic(file, "<html>v1</html>")
+            val h1 = StudioAtomicFileStore.writeTextAtomic(file, "<html>rev-a</html>")
             // Own write echo is consumed and ignored
             assertTrue(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h1))
             // Duplicate event with identical content on disk is also ignored (no-op)
             assertTrue(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h1))
             // External (AI) edit produces a new SHA-256 -> MUST trigger sync immediately!
-            val h2 = StudioAtomicFileStore.sha256Text("<html>v2-from-ai</html>")
+            val h2 = StudioAtomicFileStore.sha256Text("<html>rev-b-from-ai</html>")
             assertFalse(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h2))
             // Second notification for the same external SHA-256 is now baseline -> no-op
             assertTrue(StudioAtomicFileStore.isOwnWriteOrNoOp(file, h2))
@@ -132,11 +132,11 @@ class StudioEditorCoreTest {
         val histRoot = createTempDirectory("pi-studio-hist-root-").toFile()
         try {
             val indexFile = File(proj, "index.html")
-            val v0 = "<html><body>v0</body></html>"
-            val v1 = "<html><body>v1-manual</body></html>"
-            val v2 = "<html><body>v2-ai</body></html>"
-            val v3 = "<html><body>v3-manual-2</body></html>"
-            indexFile.writeText(v0)
+            val baseHtml = "<html><body>base</body></html>"
+            val manualOne = "<html><body>manual-edit-1</body></html>"
+            val aiEdit = "<html><body>ai-edit</body></html>"
+            val manualTwo = "<html><body>manual-edit-2</body></html>"
+            indexFile.writeText(baseHtml)
 
             val history = StudioProjectHistory(proj, histRoot)
             val idFile = File(proj, ".hyperframes/history-id")
@@ -146,26 +146,26 @@ class StudioEditorCoreTest {
             assertTrue(File(histRoot, "${history.getHistoryId()}/log.jsonl").isFile)
 
             // Record manual edit -> AI edit -> manual edit
-            StudioAtomicFileStore.writeTextAtomic(indexFile, v1)
-            assertNotNull(history.recordPersonStep("Trim intro", "index.html", v0, v1, listOf("hf_1")))
-            StudioAtomicFileStore.writeTextAtomic(indexFile, v2)
-            assertNotNull(history.recordExternalAgentChange("index.html", v1, v2, "AI added captions"))
-            StudioAtomicFileStore.writeTextAtomic(indexFile, v3)
-            assertNotNull(history.recordPersonStep("Nudge title", "index.html", v2, v3, listOf("hf_2")))
+            StudioAtomicFileStore.writeTextAtomic(indexFile, manualOne)
+            assertNotNull(history.recordPersonStep("Trim intro", "index.html", baseHtml, manualOne, listOf("hf_1")))
+            StudioAtomicFileStore.writeTextAtomic(indexFile, aiEdit)
+            assertNotNull(history.recordExternalAgentChange("index.html", manualOne, aiEdit, "AI added captions"))
+            StudioAtomicFileStore.writeTextAtomic(indexFile, manualTwo)
+            assertNotNull(history.recordPersonStep("Nudge title", "index.html", aiEdit, manualTwo, listOf("hf_2")))
 
             // Recent person summary should only include edits AFTER last agent turn
             assertEquals("Nudge title", history.recentPersonSummary())
             assertTrue(history.canUndo())
             assertFalse(history.canRedo())
 
-            // Undo restores v2
+            // Undo restores aiEdit
             assertNotNull(history.undo())
-            assertEquals(v2, indexFile.readText())
+            assertEquals(aiEdit, indexFile.readText())
             assertTrue(history.canRedo())
 
-            // Redo restores v3
+            // Redo restores manualTwo
             assertNotNull(history.redo())
-            assertEquals(v3, indexFile.readText())
+            assertEquals(manualTwo, indexFile.readText())
 
             // Verify log.jsonl records follow upstream {type: "baseline"|"entry"} schema
             val lines = File(histRoot, "${history.getHistoryId()}/log.jsonl").readLines().filter { it.isNotBlank() }
@@ -185,7 +185,8 @@ class StudioEditorCoreTest {
             <body>
               <div id="root" data-composition-id="main" data-duration="00:12.5" data-fps="60"
                    data-motion-blur="on" data-motion-blur-shutter="0.4" data-motion-blur-samples="12"
-                   data-composition-variables='{"headline":{"type":"text","label":"Headline","default":"Hi"}}'>
+                   style="--accent: #ff0066"
+                   data-composition-variables='[{"id":"headline","type":"string","label":"Headline","default":"Hi"},{"id":"accent","type":"color","label":"Accent","default":"#38bdf8"}]'>
                 <video id="bg" class="clip" src="assets/videos/a.mp4" data-start="0" data-duration="10s" data-in="500ms" data-track-index="0" style="z-index:1"></video>
                 <div id="scene-wrap" data-start="2s" data-duration="6s" data-track-index="1">
                   <h1 id="title" class="clip" data-start="500ms" data-duration="4s" data-track-index="2" data-var-text="headline" style="z-index:5">Hello</h1>
@@ -226,6 +227,7 @@ class StudioEditorCoreTest {
         assertEquals("compositions/scene-01.html", sub.subCompositionSrc)
 
         assertEquals("Override", comp.variables.first { it.name == "headline" }.currentValue)
+        assertEquals("#ff0066", comp.variables.first { it.name == "accent" }.currentValue)
 
         val slides = StudioTimelineParser.parseSlideshowSlides(comp.slideshowJson)
         assertEquals(1, slides.size)
@@ -273,10 +275,10 @@ class StudioEditorCoreTest {
             <!doctype html><html><body>
               <div id="root" data-composition-id="main" data-duration="5s" data-fps="30"
                    data-color-grading='{"enabled":true,"preset":"warm-daylight","adjust":{"exposure":0.2}}'>
-                <video id="v1" class="clip" src="assets/videos/a.mp4" data-start="0" data-duration="5s"
+                <video id="clip-vid" class="clip" src="assets/videos/a.mp4" data-start="0" data-duration="5s"
                        data-volume="1.5" data-fade-in="500ms" data-fade-out="1s" data-auto-duck="true"
-                       data-vfx-chain='{"version":1,"nodes":[{"id":"v1","type":"wave-warp","enabled":true,"params":{"height":12}}]}'
-                       data-fx-chain='{"version":1,"nodes":[{"id":"f1","type":"highpass","enabled":true,"params":{"frequency":100}}]}'
+                       data-vfx-chain='{"version":1,"nodes":[{"id":"fx-wave","type":"wave-warp","enabled":true,"params":{"height":12}}]}'
+                       data-fx-chain='{"version":1,"nodes":[{"id":"fx-hp","type":"highpass","enabled":true,"params":{"frequency":100}}]}'
                        style="color:#38bdf8;font-size:72px;font-weight:800;opacity:0.85;border-radius:16px;mix-blend-mode:screen;clip-path:inset(5% 10% 15% 20%);transform:perspective(800px) rotateX(12deg) rotateY(-18deg)"></video>
               </div>
             </body></html>
@@ -284,15 +286,15 @@ class StudioEditorCoreTest {
 
         val comp = StudioTimelineParser.parseCompositionHtml(html, "index.html")
         assertTrue(comp.rootColorGradingJson.contains("warm-daylight"))
-        val v1 = comp.clips.first { it.domId == "v1" }
-        assertEquals(1.5, v1.volume, 0.01)
-        assertEquals(0.5, v1.fadeInSec, 0.01)
-        assertEquals(1.0, v1.fadeOutSec, 0.01)
-        assertTrue(v1.autoDuck)
-        assertTrue(v1.vfxChainJson.contains("wave-warp"))
-        assertTrue(v1.audioFxChainJson.contains("highpass"))
+        val videoClip = comp.clips.first { it.domId == "clip-vid" }
+        assertEquals(1.5, videoClip.volume, 0.01)
+        assertEquals(0.5, videoClip.fadeInSec, 0.01)
+        assertEquals(1.0, videoClip.fadeOutSec, 0.01)
+        assertTrue(videoClip.autoDuck)
+        assertTrue(videoClip.vfxChainJson.contains("wave-warp"))
+        assertTrue(videoClip.audioFxChainJson.contains("highpass"))
 
-        val st = StudioTimelineParser.parseInlineStyleSnapshot(v1.inlineStyle)
+        val st = StudioTimelineParser.parseInlineStyleSnapshot(videoClip.inlineStyle)
         assertEquals("#38bdf8", st.colorHex)
         assertEquals(72f, st.fontSizePx, 0.01f)
         assertEquals(800, st.fontWeight)

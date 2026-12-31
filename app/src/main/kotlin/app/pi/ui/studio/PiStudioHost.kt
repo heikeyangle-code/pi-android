@@ -333,7 +333,7 @@ fun PiStudioHost(
                     ) {
                         Text(
                             text = if (state.exportJob.isRunning) "${state.exportJob.progress}%" else tr("导出", "Export"),
-                            color = contrastOn(palette.accent),
+                            color = palette.contrastOn(palette.accent),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -515,6 +515,7 @@ fun PiStudioHost(
                         StudioPanel.Variables -> StudioVariablesPanel(
                             composition = comp,
                             onSaveVariables = { PiStudioController.saveVariables(it) },
+                            onDeclareVariable = { id, label, type, def -> PiStudioController.declareNewVariable(id, label, type, def) },
                             onClose = { PiStudioController.closePanel() },
                         )
                         StudioPanel.Lint -> StudioLintPanel(
@@ -973,7 +974,7 @@ private fun StageHudPill(
     ) {
         Text(
             text = text,
-            color = if (active) contrastOn(palette.accent) else Color.White,
+            color = if (active) palette.contrastOn(palette.accent) else Color.White,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
         )

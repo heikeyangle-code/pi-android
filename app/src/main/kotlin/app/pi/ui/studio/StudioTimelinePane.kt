@@ -327,7 +327,7 @@ private fun TimelineClipBlock(
         StudioClipKind.ELEMENT -> Color(0xFF2B2F3A)
     }
     val fillColor = if (clip.hidden) baseColor.copy(alpha = 0.35f) else baseColor
-    val fgColor = contrastOn(fillColor)
+    val fgColor = palette.contrastOn(fillColor)
 
     // Lazy video thumbnail filmstrip (off main thread, <= 24MB LRU)
     var thumbs by remember(clip.hfId, clip.src, clip.mediaInMs, clip.durationMs) { mutableStateOf<List<Bitmap>>(emptyList()) }
