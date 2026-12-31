@@ -20,6 +20,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,7 +93,7 @@ function packDirectory(rootDir) {
 	};
 }
 
-function main() {
+async function main() {
 	const { upstream, skipCoreBuild } = parseArgs(process.argv.slice(2));
 	if (!existsSync(join(upstream, "packages/studio/package.json"))) {
 		throw new Error(`Upstream hyperframes repo not found at: ${upstream}`);
@@ -104,12 +105,14 @@ function main() {
 	const viteBin = join(upstream, "node_modules/.bin/vite");
 
 	if (!skipCoreBuild) {
-		console.log("[studio-mobile] Building upstream core workspace packages...");
-		execFileSync("bun", ["run", "build:core"], { cwd: upstream, stdio: "inherit" });
-		execFileSync("bun", ["run", "--cwd", "packages/core", "build:fonts"], {
-			cwd: upstream,
-			stdio: "inherit",
-		});
+		const fontDataGen = join(upstream, "packages/core/src/fonts/fontData.generated.ts");
+		if (!existsSync(fontDataGen)) {
+			console.log("[studio-mobile] Generating upstream core font data...");
+			execFileSync("node", ["scripts/build-fonts.mjs"], {
+				cwd: join(upstream, "packages/core"),
+				stdio: "inherit",
+			});
+		}
 	}
 
 	// ---- 1. Build Official Studio SPA with MobileDock + mobileBootstrap (ZERO edits to upstream!) ----
@@ -121,6 +124,7 @@ function main() {
 	const dockAbs = resolve(studioDir, "src/components/dock/Dock.tsx");
 	const mobileDockAbs = resolve(SCRIPT_DIR, "MobileDock.tsx");
 	const mobileBootstrapAbs = resolve(SCRIPT_DIR, "mobileBootstrap.ts");
+	const mobileStubsAbs = resolve(SCRIPT_DIR, "mobileStubs.tsx");
 	const studioSrcAbs = resolve(studioDir, "src");
 
 	const studioPkg = JSON.parse(readFileSync(join(studioDir, "package.json"), "utf8"));
@@ -135,6 +139,7 @@ const STUDIO_DIR = ${JSON.stringify(studioDir)};
 const UPSTREAM_DOCK = ${JSON.stringify(dockAbs)};
 const MOBILE_DOCK = ${JSON.stringify(mobileDockAbs)};
 const MOBILE_BOOTSTRAP = ${JSON.stringify(mobileBootstrapAbs)};
+const MOBILE_STUBS = ${JSON.stringify(mobileStubsAbs)};
 const STUDIO_SRC = ${JSON.stringify(studioSrcAbs)};
 
 function piMobileStudioPlugin() {
@@ -158,6 +163,28 @@ function piMobileStudioPlugin() {
         }
       }
       if (source === UPSTREAM_DOCK) return MOBILE_DOCK;
+      if (importer && !importer.includes("tools/studio-mobile")) {
+        const norm = source.replace(/\.(tsx?|jsx?)$/, "");
+        if (
+          norm.endsWith("/StudioFeedbackCard") ||
+          norm === "./StudioFeedbackCard" ||
+          norm === "./feedback/StudioFeedbackCard" ||
+          norm.endsWith("/CatalogDesktopUpsell") ||
+          norm === "./CatalogDesktopUpsell" ||
+          norm === "../desktop-card/CatalogDesktopUpsell" ||
+          norm.endsWith("/DesktopAppCard") ||
+          norm === "./DesktopAppCard" ||
+          norm === "./desktop-card/DesktopAppCard" ||
+          norm.endsWith("/OpenInDesktopButton") ||
+          norm === "./OpenInDesktopButton" ||
+          norm === "../OpenInDesktopButton" ||
+          norm.endsWith("/useRemoveBackground") ||
+          norm === "../hooks/useRemoveBackground" ||
+          norm === "./useRemoveBackground"
+        ) {
+          return MOBILE_STUBS;
+        }
+      }
       return null;
     },
     transform(code, id) {
@@ -199,6 +226,9 @@ export default defineConfig({
     sourcemap: false,
     target: "es2020",
     chunkSizeWarningLimit: 6000,
+    minify: false,
+    cssMinify: false,
+    reportCompressedSize: false,
   },
 });
 `;
@@ -207,12 +237,22 @@ export default defineConfig({
 		execFileSync(viteBin, ["build", "--config", viteConfigPath], {
 			cwd: studioDir,
 			stdio: "inherit",
-			env: { ...process.env, NODE_ENV: "production" },
+			env: { ...process.env, NODE_ENV: "production", RAYON_NUM_THREADS: "1", TOKIO_WORKER_THREADS: "1", UV_THREADPOOL_SIZE: "2" },
 		});
 	} finally {
 		rmSync(viteConfigPath, { force: true });
 	}
 
+	// Fast, single-process esbuild minification of emitted JS/CSS assets
+	const assetsDir = join(mobileOutDir, "assets");
+	if (existsSync(assetsDir)) {
+		for (const name of readdirSync(assetsDir)) {
+			const full = join(assetsDir, name);
+			if (name.endsWith(".js") || name.endsWith(".css")) {
+				execFileSync(esbuildBin, [full, "--minify", "--target=es2020", "--legal-comments=none", "--allow-overwrite", `--outfile=${full}`], { cwd: upstream, stdio: "inherit" });
+			}
+		}
+	}
 	const { packed, fileCount, rawBytes } = packDirectory(mobileOutDir);
 	const packedBr = brotli11(packed);
 	const packOut = join(OUT_DIR, "studio-app.pack.br");
@@ -226,24 +266,37 @@ export default defineConfig({
 	console.log("[studio-mobile] Bundling standalone Node 22 studio-server.bundle.mjs.br...");
 	const serverTmpOut = join(upstream, ".pi-studio-server.bundle.mjs");
 	const serverEntryCopy = join(upstream, ".pi-server-entry.ts");
+	const inProcRunnerCopy = join(upstream, "packages/studio-server/src/helpers/.pi-inprocess-build.ts");
 	writeFileSync(serverEntryCopy, readFileSync(join(SCRIPT_DIR, "serverEntry.ts"), "utf8"), "utf8");
+	writeFileSync(inProcRunnerCopy, readFileSync(join(SCRIPT_DIR, "inProcessSubCompositionBuild.ts"), "utf8"), "utf8");
+	const esbuildApi = createRequire(join(upstream, "package.json"))("esbuild");
 	try {
-		execFileSync(
-			esbuildBin,
-			[
-				serverEntryCopy,
-				"--bundle",
-				"--platform=node",
-				"--format=esm",
-				"--target=node22",
-				"--external:sharp",
-				"--legal-comments=none",
-				"--minify",
-				'--banner:js=import { createRequire as __piCr } from "node:module"; const require = __piCr(import.meta.url);',
-				`--outfile=${serverTmpOut}`,
+		await esbuildApi.build({
+			entryPoints: [serverEntryCopy],
+			bundle: true,
+			platform: "node",
+			format: "esm",
+			target: "node22",
+			conditions: ["bun"],
+			external: ["sharp"],
+			legalComments: "none",
+			minify: true,
+			banner: {
+				js: 'import { createRequire as __piCr } from "node:module"; const require = __piCr(import.meta.url);',
+			},
+			outfile: serverTmpOut,
+			absWorkingDir: upstream,
+			plugins: [
+				{
+					name: "pi-inprocess-subcomposition-build",
+					setup(build) {
+						build.onResolve({ filter: /subCompositionBuild(\.js|\.ts)?$/ }, () => ({
+							path: inProcRunnerCopy,
+						}));
+					},
+				},
 			],
-			{ cwd: upstream, stdio: "inherit" },
-		);
+		});
 		const serverRaw = readFileSync(serverTmpOut);
 		const serverBr = brotli11(serverRaw);
 		writeFileSync(join(OUT_DIR, "studio-server.bundle.mjs.br"), serverBr);
@@ -252,6 +305,7 @@ export default defineConfig({
 		);
 	} finally {
 		rmSync(serverEntryCopy, { force: true });
+		rmSync(inProcRunnerCopy, { force: true });
 		rmSync(serverTmpOut, { force: true });
 	}
 
@@ -276,6 +330,7 @@ export default defineConfig({
 				"--bundle",
 				"--minify",
 				"--format=iife",
+      "--conditions=bun",
 				"--platform=browser",
 				"--target=es2020",
 				"--legal-comments=none",

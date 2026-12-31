@@ -1,6 +1,8 @@
 package app.pi.ui.studio
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -11,15 +13,16 @@ import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.view.PixelCopy
+import android.view.Window
 import android.webkit.WebView
 import app.pi.bridge.MediaLibraryEngine
-import app.pi.bridge.studio.editor.StudioAtomicFileStore
 import app.pi.bridge.studio.editor.StudioBridgeHandlers
 import app.pi.bridge.studio.editor.StudioProjectScanner
 import app.pi.bridge.studio.editor.StudioProjectSummary
 import app.pi.bridge.studio.editor.StudioServerProcess
-import app.pi.runtime.PiPaths
 import app.pi.i18n.tr
+import app.pi.runtime.PiPaths
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,6 +51,7 @@ enum class StudioMode {
     Closed,
     ProjectPicker,
     Editor,
+    Floating,
     Minimized,
 }
 
@@ -69,6 +73,14 @@ data class PiStudioUiState(
     val statusNotice: String? = null,
     val activeMcpToolLabel: String? = null,
     val exportJob: StudioExportJobUi = StudioExportJobUi(),
+    val mcpReady: Boolean = false,
+    val mcpToolCount: Int = 0,
+    val webViewGeneration: Int = 0,
+    val floatingInitialized: Boolean = false,
+    val floatingWidthDp: Float = 320f,
+    val floatingHeightDp: Float = 400f,
+    val floatingOffsetXDp: Float = 16f,
+    val floatingOffsetYDp: Float = 72f,
 )
 
 /**
@@ -77,11 +89,14 @@ data class PiStudioUiState(
  * Responsibilities (strictly native-only — zero reinvented timeline/parser/AST/inspector logic):
  *  - Workspace project discovery & blank upstream project creation (for the fast Project Picker).
  *  - Lazy on-demand boot & teardown of the bundled Node 22 `@hyperframes/studio-server`.
- *  - Live WebMCP bridge allowing Pi Agent to call all 12 official upstream Studio tools.
- *  - Native preview frame capture with numbered coral markup pins -> Pi Chat.
- *  - Native download-to-Gallery saving for exported MP4/GIF/PNG renders.
+ *  - Live WebMCP bridge allowing Pi Agent to call all 12 official upstream Studio tools
+ *    (gated on verified JS readiness, works identically in Full-Screen, Floating PiP, & Minimized).
+ *  - Hardware `PixelCopy` preview frame capture with numbered coral markup pins -> Pi Chat.
+ *  - Real-time export progress synchronization from `studio-server` to native PiP / edge bubble / top bar.
+ *  - Render-process crash recovery (`onRenderProcessGone`) & hierarchical back press handling.
  */
 object PiStudioController {
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serverProcess = StudioServerProcess()
@@ -100,6 +115,20 @@ object PiStudioController {
         @Volatile var responseJson: String? = null
     }
 
+    init {
+        StudioBridgeHandlers.onExportProgress = { isRunning, progress, stage ->
+            _state.update { st ->
+                st.copy(
+                    exportJob = StudioExportJobUi(
+                        isRunning = isRunning,
+                        progress = progress.coerceIn(0, 100),
+                        stage = stage,
+                    ),
+                )
+            }
+        }
+    }
+
     internal fun bindAiCallback(cb: ((String) -> Unit)?) {
         onSendToAiCallback = cb
     }
@@ -108,12 +137,14 @@ object PiStudioController {
         appContext = context.applicationContext
         val current = _state.value
         if (
-            current.mode == StudioMode.Minimized &&
+            (current.mode == StudioMode.Minimized || current.mode == StudioMode.Floating) &&
             current.project != null &&
             current.studioUrl != null &&
             current.workspaceDir?.canonicalPath == workspaceDir.canonicalPath
         ) {
             _state.update { it.copy(mode = StudioMode.Editor) }
+            syncWebMcpExecutor()
+            notifyWebViewWindowMode("editor")
             return
         }
         _state.update {
@@ -123,12 +154,14 @@ object PiStudioController {
                 bootError = null,
             )
         }
+        syncWebMcpExecutor()
         refreshProjects(workspaceDir)
     }
 
     fun openProjectPicker() {
         val ws = _state.value.workspaceDir ?: return
         _state.update { it.copy(mode = StudioMode.ProjectPicker, bootError = null) }
+        syncWebMcpExecutor()
         refreshProjects(ws)
     }
 
@@ -184,7 +217,6 @@ object PiStudioController {
             hasStandardConfig = File(projectDir, "hyperframes.json").isFile,
             lastModifiedMs = projectDir.lastModified(),
         )
-
         _state.update {
             it.copy(
                 mode = StudioMode.Editor,
@@ -195,6 +227,7 @@ object PiStudioController {
                 statusNotice = null,
             )
         }
+        syncWebMcpExecutor()
 
         scope.launch {
             try {
@@ -221,6 +254,8 @@ object PiStudioController {
                         bootError = null,
                     )
                 }
+                syncWebMcpExecutor()
+                notifyWebViewWindowMode("editor")
             } catch (err: Throwable) {
                 _state.update {
                     it.copy(
@@ -242,10 +277,50 @@ object PiStudioController {
         }
     }
 
+    fun enterFloating() {
+        val cur = _state.value
+        if (cur.project != null && cur.studioUrl != null) {
+            _state.update { it.copy(mode = StudioMode.Floating) }
+            syncWebMcpExecutor()
+            notifyWebViewWindowMode("floating")
+        }
+    }
+
+    fun expandToFullScreen() {
+        val cur = _state.value
+        if (cur.project != null && cur.studioUrl != null) {
+            _state.update { it.copy(mode = StudioMode.Editor) }
+            syncWebMcpExecutor()
+            notifyWebViewWindowMode("editor")
+        }
+    }
+
+    fun initFloatingGeometry(w: Float, h: Float, x: Float, y: Float) {
+        _state.update {
+            it.copy(
+                floatingInitialized = true,
+                floatingWidthDp = w,
+                floatingHeightDp = h,
+                floatingOffsetXDp = x,
+                floatingOffsetYDp = y,
+            )
+        }
+    }
+
+    fun moveFloating(x: Float, y: Float) {
+        _state.update { it.copy(floatingOffsetXDp = x, floatingOffsetYDp = y) }
+    }
+
+    fun resizeFloating(w: Float, h: Float) {
+        _state.update { it.copy(floatingWidthDp = w, floatingHeightDp = h) }
+    }
+
     fun minimize() {
         val cur = _state.value
         if (cur.project != null && cur.studioUrl != null) {
             _state.update { it.copy(mode = StudioMode.Minimized) }
+            syncWebMcpExecutor()
+            notifyWebViewWindowMode("minimized")
         } else {
             close()
         }
@@ -254,11 +329,35 @@ object PiStudioController {
     fun restoreFromMinimized() {
         val cur = _state.value
         if (
-            (cur.mode == StudioMode.Minimized || cur.mode == StudioMode.ProjectPicker) &&
+            (cur.mode == StudioMode.Minimized || cur.mode == StudioMode.Floating || cur.mode == StudioMode.ProjectPicker) &&
             cur.project != null &&
             cur.studioUrl != null
         ) {
             _state.update { it.copy(mode = StudioMode.Editor) }
+            syncWebMcpExecutor()
+            notifyWebViewWindowMode("editor")
+        }
+    }
+
+    fun handleEditorBackPress() {
+        val wv = activeWebView
+        if (wv == null) {
+            minimize()
+            return
+        }
+        mainHandler.post {
+            runCatching {
+                wv.evaluateJavascript(
+                    "(function(){try{return window.__piStudioHandleBack?Boolean(window.__piStudioHandleBack()):false;}catch(e){return false;}})()",
+                ) { raw ->
+                    val handled = raw?.trim()?.equals("true", ignoreCase = true) == true
+                    if (!handled) {
+                        minimize()
+                    }
+                }
+            }.onFailure {
+                minimize()
+            }
         }
     }
 
@@ -273,6 +372,11 @@ object PiStudioController {
             PiStudioUiState(
                 mode = StudioMode.Closed,
                 workspaceDir = it.workspaceDir,
+                floatingInitialized = it.floatingInitialized,
+                floatingWidthDp = it.floatingWidthDp,
+                floatingHeightDp = it.floatingHeightDp,
+                floatingOffsetXDp = it.floatingOffsetXDp,
+                floatingOffsetYDp = it.floatingOffsetYDp,
             )
         }
     }
@@ -296,16 +400,70 @@ object PiStudioController {
 
     internal fun onWebViewAttached(wv: WebView) {
         activeWebView = wv
-        StudioBridgeHandlers.liveWebMcpExecutor = { action, toolName, argsJson ->
-            executeWebMcpBlocking(action, toolName, argsJson)
-        }
+        _state.update { it.copy(mcpReady = false, mcpToolCount = 0) }
+        syncWebMcpExecutor()
     }
 
     internal fun onWebViewDetached(wv: WebView) {
         if (activeWebView === wv) {
             activeWebView = null
-            StudioBridgeHandlers.liveWebMcpExecutor = null
+            _state.update { it.copy(mcpReady = false, mcpToolCount = 0) }
+            syncWebMcpExecutor()
             cancelAllPendingWebMcp()
+        }
+    }
+
+    internal fun onWebViewRenderProcessGone(wv: WebView, didCrash: Boolean) {
+        mainHandler.post {
+            if (activeWebView === wv) {
+                activeWebView = null
+                cancelAllPendingWebMcp()
+            }
+            _state.update { st ->
+                st.copy(
+                    mcpReady = false,
+                    mcpToolCount = 0,
+                    webViewGeneration = st.webViewGeneration + 1,
+                    statusNotice = if (didCrash) {
+                        tr("渲染进程异常，已自动重建画布", "Renderer crashed; canvas recovered")
+                    } else {
+                        tr("系统内存回收，已自动恢复画布", "Renderer reclaimed; canvas restored")
+                    },
+                )
+            }
+            syncWebMcpExecutor()
+        }
+    }
+
+    internal fun onMcpReadyFromJs(ready: Boolean, toolCount: Int) {
+        _state.update { it.copy(mcpReady = ready, mcpToolCount = toolCount.coerceAtLeast(0)) }
+        syncWebMcpExecutor()
+    }
+
+    private fun syncWebMcpExecutor() {
+        val st = _state.value
+        val ready = activeWebView != null &&
+            st.mcpReady &&
+            st.mode != StudioMode.Closed &&
+            st.mode != StudioMode.ProjectPicker
+        StudioBridgeHandlers.liveWebMcpExecutor = if (ready) {
+            { action, toolName, argsJson ->
+                executeWebMcpBlocking(action, toolName, argsJson)
+            }
+        } else {
+            null
+        }
+    }
+
+    internal fun notifyWebViewWindowMode(modeStr: String) {
+        mainHandler.post {
+            val wv = activeWebView ?: return@post
+            runCatching {
+                wv.evaluateJavascript(
+                    "window.__piSetStudioWindowMode && window.__piSetStudioWindowMode(${JSONObject.quote(modeStr)});",
+                    null,
+                )
+            }
         }
     }
 
@@ -319,7 +477,9 @@ object PiStudioController {
         val cleaned = prompt.trim()
         if (cleaned.isEmpty()) return
         mainHandler.post {
-            minimize()
+            if (_state.value.mode == StudioMode.Editor) {
+                minimize()
+            }
             onSendToAiCallback?.invoke(cleaned)
         }
     }
@@ -334,45 +494,49 @@ object PiStudioController {
 
         mainHandler.post {
             val wv = activeWebView
-            val capturedBitmap = if (wv != null && wv.width > 0 && wv.height > 0) {
-                captureWebViewWithPins(wv, frameRectObj, pinsArr)
-            } else {
-                null
+            val finish: (Bitmap?) -> Unit = { capturedBitmap ->
+                scope.launch {
+                    var savedRefPath: String? = null
+                    if (capturedBitmap != null && projDir != null) {
+                        savedRefPath = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val dir = File(projDir, ".hyperframes/annotations").apply { mkdirs() }
+                                val outFile = File(dir, "markup-${System.currentTimeMillis()}.png")
+                                FileOutputStream(outFile).use { fos ->
+                                    capturedBitmap.compress(Bitmap.CompressFormat.PNG, 92, fos)
+                                }
+                                if (ctx != null) {
+                                    PiPaths(ctx.filesDir, File(ctx.applicationInfo.nativeLibraryDir))
+                                        .layout()
+                                        .hostToGuest(outFile)
+                                } else {
+                                    outFile.absolutePath
+                                }
+                            }.getOrNull()
+                        }
+                        capturedBitmap.recycle()
+                    } else {
+                        capturedBitmap?.recycle()
+                    }
+                    val finalPrompt = buildString {
+                        if (!savedRefPath.isNullOrBlank()) {
+                            appendLine("Annotated preview frame (read this image first to see exact numbered coral markers):")
+                            appendLine(savedRefPath)
+                            appendLine()
+                        }
+                        append(basePrompt)
+                    }.trim()
+                    if (_state.value.mode == StudioMode.Editor) {
+                        minimize()
+                    }
+                    onSendToAiCallback?.invoke(finalPrompt)
+                }
             }
 
-            scope.launch {
-                var savedRefPath: String? = null
-                if (capturedBitmap != null && projDir != null) {
-                    savedRefPath = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val dir = File(projDir, ".hyperframes/annotations").apply { mkdirs() }
-                            val outFile = File(dir, "markup-${System.currentTimeMillis()}.png")
-                            FileOutputStream(outFile).use { fos ->
-                                capturedBitmap.compress(Bitmap.CompressFormat.PNG, 92, fos)
-                            }
-                            if (ctx != null) {
-                                PiPaths(ctx.filesDir, File(ctx.applicationInfo.nativeLibraryDir))
-                                    .layout()
-                                    .hostToGuest(outFile)
-                            } else {
-                                outFile.absolutePath
-                            }
-                        }.getOrNull()
-                    }
-                    capturedBitmap.recycle()
-                }
-
-                val finalPrompt = buildString {
-                    if (!savedRefPath.isNullOrBlank()) {
-                        appendLine("Annotated preview frame (read this image first to see exact numbered coral markers):")
-                        appendLine(savedRefPath)
-                        appendLine()
-                    }
-                    append(basePrompt)
-                }.trim()
-
-                minimize()
-                onSendToAiCallback?.invoke(finalPrompt)
+            if (wv != null && wv.width > 0 && wv.height > 0) {
+                captureWebViewWithPinsAsync(wv, frameRectObj, pinsArr, finish)
+            } else {
+                finish(null)
             }
         }
     }
@@ -431,6 +595,10 @@ object PiStudioController {
         mainHandler.post { openProjectPicker() }
     }
 
+    internal fun enterFloatingFromJs() {
+        mainHandler.post { enterFloating() }
+    }
+
     internal fun minimizeFromJs() {
         mainHandler.post { minimize() }
     }
@@ -466,6 +634,7 @@ object PiStudioController {
         val reqId = UUID.randomUUID().toString()
         val pending = PendingMcpCall()
         pendingWebMcpCalls[reqId] = pending
+
         val label = formatMcpToolLabel(targetTool)
         _state.update { it.copy(activeMcpToolLabel = label) }
 
@@ -475,7 +644,6 @@ object PiStudioController {
                     "${JSONObject.quote(reqId)}, ${JSONObject.quote(targetTool)}, ${JSONObject.quote(argsJson)});"
                 wv.evaluateJavascript(js, null)
             }
-
             val timeoutSec = if (targetTool == "studio_frame") 26L else 18L
             val completed = pending.latch.await(timeoutSec, TimeUnit.SECONDS)
             pendingWebMcpCalls.remove(reqId)
@@ -517,7 +685,6 @@ object PiStudioController {
         val parsedUrl = runCatching { URL(fullUrl) }.getOrNull() ?: return
         val host = parsedUrl.host.lowercase()
         if (host != "127.0.0.1" && host != "localhost") return
-
         val key = _state.value.studioKey.orEmpty()
         runCatching {
             val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
@@ -560,7 +727,68 @@ object PiStudioController {
         else -> tr("AI 正在协作…", "AI editing…")
     }
 
-    private fun captureWebViewWithPins(
+    /**
+     * Hardware-accelerated `PixelCopy` capture so GPU-composited `<video>` and WebGL `<canvas>`
+     * layers appear cleanly in annotated frames sent to AI (instead of solid black from `wv.draw`).
+     * Automatically falls back to software `wv.draw` if the window is unavailable or copy fails.
+     */
+    private fun captureWebViewWithPinsAsync(
+        wv: WebView,
+        frameRectObj: JSONObject?,
+        pinsArr: JSONArray,
+        onComplete: (Bitmap?) -> Unit,
+    ) {
+        val window = findActivityWindow(wv.context)
+        if (window != null && wv.isAttachedToWindow && wv.width > 0 && wv.height > 0) {
+            val loc = IntArray(2)
+            wv.getLocationInWindow(loc)
+            val decorW = window.decorView.width
+            val decorH = window.decorView.height
+            val left = loc[0].coerceIn(0, (decorW - 1).coerceAtLeast(0))
+            val top = loc[1].coerceIn(0, (decorH - 1).coerceAtLeast(0))
+            val right = (loc[0] + wv.width).coerceIn(left + 1, decorW.coerceAtLeast(left + 1))
+            val bottom = (loc[1] + wv.height).coerceIn(top + 1, decorH.coerceAtLeast(top + 1))
+            if (decorW > 0 && decorH > 0 && right > left && bottom > top) {
+                val srcRect = Rect(left, top, right, bottom)
+                val destBmp = runCatching {
+                    Bitmap.createBitmap(srcRect.width(), srcRect.height(), Bitmap.Config.ARGB_8888)
+                }.getOrNull()
+                if (destBmp != null) {
+                    val requested = runCatching {
+                        PixelCopy.request(
+                            window,
+                            srcRect,
+                            destBmp,
+                            { result ->
+                                if (result == PixelCopy.SUCCESS) {
+                                    onComplete(finalizeCapturedBitmap(destBmp, wv, frameRectObj, pinsArr))
+                                } else {
+                                    destBmp.recycle()
+                                    onComplete(captureWebViewSoftware(wv, frameRectObj, pinsArr))
+                                }
+                            },
+                            mainHandler,
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (requested) return
+                    destBmp.recycle()
+                }
+            }
+        }
+        onComplete(captureWebViewSoftware(wv, frameRectObj, pinsArr))
+    }
+
+    private fun findActivityWindow(ctx: Context?): Window? {
+        var cur = ctx
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur.window
+            cur = cur.baseContext
+        }
+        return (cur as? Activity)?.window
+    }
+
+    private fun captureWebViewSoftware(
         wv: WebView,
         frameRectObj: JSONObject?,
         pinsArr: JSONArray,
@@ -568,7 +796,15 @@ object PiStudioController {
         val fullBmp = Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888)
         val fullCanvas = Canvas(fullBmp)
         wv.draw(fullCanvas)
+        finalizeCapturedBitmap(fullBmp, wv, frameRectObj, pinsArr)
+    }.getOrNull()
 
+    private fun finalizeCapturedBitmap(
+        fullBmp: Bitmap,
+        wv: WebView,
+        frameRectObj: JSONObject?,
+        pinsArr: JSONArray,
+    ): Bitmap? = runCatching {
         val dpr = frameRectObj?.optDouble("dpr", 1.0)?.toFloat()?.coerceAtLeast(0.5f)
             ?: wv.resources.displayMetrics.density
         val cropRect = if (frameRectObj != null && frameRectObj.optDouble("width", 0.0) > 16.0) {
@@ -582,7 +818,6 @@ object PiStudioController {
         } else {
             Rect(0, 0, fullBmp.width, fullBmp.height)
         }
-
         val cropped = Bitmap.createBitmap(
             fullBmp,
             cropRect.left,
@@ -592,7 +827,6 @@ object PiStudioController {
         )
         if (cropped !== fullBmp) fullBmp.recycle()
 
-        // Scale down to max 1080px on long edge for crisp, lightweight vision upload
         val maxEdge = 1080
         val outBmp = if (max(cropped.width, cropped.height) > maxEdge) {
             val scale = maxEdge.toFloat() / max(cropped.width, cropped.height).toFloat()
@@ -607,7 +841,6 @@ object PiStudioController {
         } else {
             cropped
         }
-
         if (pinsArr.length() > 0) {
             burnPinsOntoBitmap(outBmp, pinsArr)
         }
@@ -641,8 +874,8 @@ object PiStudioController {
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
-
         val radius = 13f * unit
+
         for (i in 0 until pinsArr.length()) {
             val p = pinsArr.optJSONObject(i) ?: continue
             val num = p.optInt("number", i + 1).toString()

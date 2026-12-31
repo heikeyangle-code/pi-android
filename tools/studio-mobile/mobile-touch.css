@@ -728,3 +728,73 @@ html.pi-mobile-studio .cm-editor {
   opacity: 0.45;
   cursor: default;
 }
+
+
+/* ============================================================================
+ * 5. Narrow 360px Single-Row Header Tightening & Floating PiP Window Mode
+ * ============================================================================ */
+@media (max-width: 420px) {
+  html.pi-mobile-studio #root > div > div:first-child {
+    height: 42px;
+    padding-left: 6px;
+    padding-right: 6px;
+    gap: 4px;
+  }
+  html.pi-mobile-studio #root > div > div:first-child > div:first-child span {
+    max-width: 68px;
+    font-size: 12px;
+  }
+  html.pi-mobile-studio .pi-header-mobile-controls {
+    gap: 3px;
+  }
+  html.pi-mobile-studio .pi-header-pill {
+    height: 26px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  html.pi-mobile-studio .pi-header-icon-btn {
+    width: 26px;
+    height: 26px;
+  }
+  html.pi-mobile-studio [data-testid="header-export"] {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+    font-size: 11px !important;
+    height: 26px !important;
+  }
+}
+
+html.pi-mobile-studio[data-pi-window-mode="floating"] #root > div > div:first-child {
+  display: none !important;
+}
+
+.pi-mobile-dock.is-compact-pip .pi-mobile-preview-slot {
+  min-height: 110px;
+}
+
+.pi-mobile-dock.is-compact-pip .pi-mobile-timeline-slot {
+  min-height: 54px;
+}
+
+/* Give project title more room on narrow portrait phones by hiding redundant brand wordmark text */
+@media (max-width: 440px) {
+  header a > span,
+  header .font-semibold.tracking-tight {
+    max-width: 96px;
+  }
+}
+
+/* Keep preview transport bar crisp and overlap-free inside narrow Floating PiP (240px-320px) */
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip [class*="transport"],
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip .tabular-nums {
+  font-size: 10px !important;
+  letter-spacing: -0.02em;
+}
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip .pi-mobile-preview-wrap button[title*="Fullscreen"],
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip .pi-mobile-preview-wrap button[title*="全屏"],
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip .pi-mobile-preview-wrap button[title*="Shortcuts"],
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip .pi-mobile-preview-wrap button[title*="快捷键"],
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip .pi-mobile-preview-wrap button[aria-label*="Fullscreen"],
+[data-pi-window-mode="floating"] .pi-mobile-dock.is-compact-pip .pi-mobile-preview-wrap button[aria-label*="Shortcuts"] {
+  display: none !important;
+}

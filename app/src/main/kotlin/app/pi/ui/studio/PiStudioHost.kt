@@ -1,11 +1,12 @@
 package app.pi.ui.studio
 
-import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -26,12 +27,14 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -68,6 +72,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +83,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -103,6 +113,7 @@ import app.pi.ui.theme.PiTheme
 import app.pi.ui.theme.piWindowHeightDp
 import app.pi.ui.theme.piWindowWidthDp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import java.io.File
 
 private val BgDeep = Color(0xFF0E0E0F)
@@ -117,9 +128,15 @@ private val OnMint = Color(0xFF062319)
 /**
  * Ultra-thin native Android host for the official upstream `@hyperframes/studio` editor.
  *
- * Keeps the Studio WebView alive (0x0 collapsed off-interaction) while `StudioMode.Minimized`
- * so switching back from Pi Chat is instantaneous and Pi Agent's 12 live WebMCP tools continue
- * operating in real time; completely destroys WebView + Node server on `StudioMode.Closed`.
+ * Supports three zero-reload live display modes via `movableContentOf`:
+ *  - `StudioMode.Editor`: Full-screen mobile editor.
+ *  - `StudioMode.Floating`: Draggable, freely resizable Picture-in-Picture window over Chat
+ *    (surrounding Chat stays 100% touch-through; resizing/dragging never interrupts AI WebMCP).
+ *  - `StudioMode.Minimized`: Ceramic edge-docked bubble while keeping the WebView alive at FULL
+ *    layout dimensions off-screen (`graphicsLayer` translation + alpha 0 + non-interactive) —
+ *    never collapsed to 1dp — so preview/timeline layout and AI `studio_look` / `studio_frame`
+ *    keep working cleanly in the background.
+ *  - `StudioMode.Closed`: Completely tears down WebView + Node server.
  */
 @Composable
 fun PiStudioHost(
@@ -128,6 +145,7 @@ fun PiStudioHost(
 ) {
     val state by PiStudioController.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val density = LocalDensity.current
 
     DisposableEffect(onSendToAi) {
         PiStudioController.bindAiCallback(onSendToAi)
@@ -152,7 +170,6 @@ fun PiStudioHost(
             cb?.onReceiveValue(uris.toTypedArray())
         }
     }
-
     DisposableEffect(Unit) {
         onDispose {
             pendingFileChooser?.onReceiveValue(null)
@@ -160,11 +177,21 @@ fun PiStudioHost(
         }
     }
 
+    // Auto-clear transient status notices after 3.2s
+    LaunchedEffect(state.statusNotice) {
+        if (!state.statusNotice.isNullOrBlank()) {
+            delay(3_200L)
+            PiStudioController.clearStatusNotice()
+        }
+    }
+
+    // Hierarchical back press: close JS sheets/markup/menus first, then minimize.
+    // Never hijack Chat back button while in Floating PiP or Minimized mode.
     PredictiveBackHandler(enabled = state.mode == StudioMode.Editor || state.mode == StudioMode.ProjectPicker) { progress ->
         try {
             progress.collect { /* track predictive back gesture */ }
             if (state.mode == StudioMode.Editor) {
-                PiStudioController.minimize()
+                PiStudioController.handleEditorBackPress()
             } else if (state.project != null && state.studioUrl != null) {
                 PiStudioController.restoreFromMinimized()
             } else {
@@ -175,39 +202,88 @@ fun PiStudioHost(
         }
     }
 
-    // Keep official Studio WebView mounted while studioUrl is active (Editor or Minimized)
     val studioUrl = state.studioUrl
     val keepWebViewAlive = studioUrl != null && state.mode != StudioMode.Closed
-    val showWebViewFull = state.mode == StudioMode.Editor && studioUrl != null && !state.isBootingServer && state.bootError == null
+    val isReadyCanvas = studioUrl != null && !state.isBootingServer && state.bootError == null
+    val showWebViewFull = state.mode == StudioMode.Editor && isReadyCanvas
+    val showWebViewFloating = state.mode == StudioMode.Floating && isReadyCanvas && isChatForeground
+    val showWebViewOffscreen = keepWebViewAlive && !showWebViewFull && !showWebViewFloating
+
+    val windowModeStr = when {
+        showWebViewFloating -> "floating"
+        showWebViewFull -> "editor"
+        else -> "minimized"
+    }
+
+    // Single movable WebView instance: handoff across Editor <-> Floating <-> Offscreen with zero reload
+    val currentUrl by rememberUpdatedState(studioUrl)
+    val currentInteractive by rememberUpdatedState(showWebViewFull || showWebViewFloating)
+    val currentWindowMode by rememberUpdatedState(windowModeStr)
+    val currentGeneration by rememberUpdatedState(state.webViewGeneration)
+
+    val sharedWebView = remember {
+        movableContentOf {
+            val activeUrl = currentUrl
+            if (activeUrl != null) {
+                key(currentGeneration) {
+                    OfficialStudioWebView(
+                        url = activeUrl,
+                        interactive = currentInteractive,
+                        windowMode = currentWindowMode,
+                        onRequestFileChooser = { callback, mimeTypes ->
+                            pendingFileChooser?.onReceiveValue(null)
+                            pendingFileChooser = callback
+                            val accept = mimeTypes.ifEmpty { arrayOf("*/*") }
+                            filePickerLauncher.launch(accept)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    val offscreenShiftPx = with(density) { (piWindowWidthDp().toFloat() + 160f).dp.toPx() }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (keepWebViewAlive && studioUrl != null) {
+        // 1. Full-screen Editor or full-size off-screen keepalive (NEVER 1.dp!)
+        if (showWebViewFull) {
             Box(
-                modifier = if (showWebViewFull) {
-                    Modifier
-                        .fillMaxSize()
-                        .background(BgDeep)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                } else {
-                    // Minimized or behind ProjectPicker: keep WebView engine alive for 0ms resume & live WebMCP
-                    Modifier
-                        .size(1.dp)
-                        .alpha(0f)
-                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BgDeep)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
             ) {
-                OfficialStudioWebView(
-                    url = studioUrl,
-                    onRequestFileChooser = { callback, mimeTypes ->
-                        pendingFileChooser?.onReceiveValue(null)
-                        pendingFileChooser = callback
-                        val accept = mimeTypes.ifEmpty { arrayOf("*/*") }
-                        filePickerLauncher.launch(accept)
+                sharedWebView()
+            }
+        } else if (showWebViewOffscreen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = 0f
+                        translationX = offscreenShiftPx
                     },
-                )
+            ) {
+                sharedWebView()
             }
         }
 
+        // 2. Draggable & resizable Floating Picture-in-Picture Window (touch-through outside window)
+        if (showWebViewFloating) {
+            StudioFloatingWindow(
+                state = state,
+                onInitGeometry = PiStudioController::initFloatingGeometry,
+                onMove = PiStudioController::moveFloating,
+                onResize = PiStudioController::resizeFloating,
+                onExpandFullScreen = PiStudioController::expandToFullScreen,
+                onMinimize = PiStudioController::minimize,
+                onClose = PiStudioController::close,
+                webViewSlot = { sharedWebView() },
+            )
+        }
+
+        // 3. Project Picker & Boot Overlay
         when (state.mode) {
             StudioMode.ProjectPicker -> {
                 StudioProjectPickerOverlay(
@@ -223,7 +299,6 @@ fun PiStudioHost(
                     onClose = { PiStudioController.close() },
                 )
             }
-
             StudioMode.Editor -> {
                 if (state.isBootingServer || state.bootError != null) {
                     StudioBootOverlay(
@@ -235,10 +310,10 @@ fun PiStudioHost(
                     )
                 }
             }
-
-            StudioMode.Minimized, StudioMode.Closed -> Unit
+            StudioMode.Floating, StudioMode.Minimized, StudioMode.Closed -> Unit
         }
 
+        // 4. Magnetic edge-docked bubble when Minimized
         AnimatedVisibility(
             visible = state.mode == StudioMode.Minimized && isChatForeground,
             modifier = Modifier.fillMaxSize(),
@@ -257,27 +332,24 @@ fun PiStudioHost(
             )
         }
 
-        // Transient native toast notice (e.g. "Saved to Gallery")
+        // 5. Transient native toast notice (e.g. "Saved to Gallery" / "Renderer recovered")
         val notice = state.statusNotice
-        if (!notice.isNullOrBlank() && state.mode == StudioMode.Editor) {
-            LaunchedEffect(notice) {
-                kotlinx.coroutines.delay(2800)
-                PiStudioController.clearStatusNotice()
-            }
+        if (!notice.isNullOrBlank() && (state.mode == StudioMode.Editor || state.mode == StudioMode.Floating)) {
             Surface(
-                color = Color(0xEE1F1F24),
+                color = BgCard.copy(alpha = 0.96f),
                 shape = RoundedCornerShape(999.dp),
+                shadowElevation = 6.dp,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 52.dp)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(999.dp)),
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 72.dp)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(999.dp))
+                    .clickable { PiStudioController.clearStatusNotice() },
             ) {
                 Text(
                     text = notice,
                     color = TextMain,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
@@ -285,14 +357,296 @@ fun PiStudioHost(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+/**
+ * Draggable, freely resizable Floating Video Studio Window (PiP), modeled directly on
+ * `FloatingBrowserWindow`. Keeps surrounding Chat 100% touch-through, adapts to statusBar/navBar/IME
+ * keyboard height, shows real-time AI WebMCP activity & export percentage, and hands off the live
+ * WebView to full-screen or minimized bubble with zero reload.
+ */
+@Composable
+private fun StudioFloatingWindow(
+    state: PiStudioUiState,
+    onInitGeometry: (w: Float, h: Float, x: Float, y: Float) -> Unit,
+    onMove: (newXDp: Float, newYDp: Float) -> Unit,
+    onResize: (newWDp: Float, newHDp: Float) -> Unit,
+    onExpandFullScreen: () -> Unit,
+    onMinimize: () -> Unit,
+    onClose: () -> Unit,
+    webViewSlot: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val palette = PiTheme.palette
+    val isDark = PiTheme.isDark
+
+    val mcpLabel = state.activeMcpToolLabel
+    val exportJob = state.exportJob
+    val isBusy = mcpLabel != null || exportJob.isRunning
+    val projectName = state.project?.let { it.name.ifBlank { it.slug } } ?: "HyperFrames Studio"
+
+    val pulseTransition = rememberInfiniteTransition(label = "studio-pip-pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = if (isBusy) 0.35f else 0.95f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 780),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "studio-pip-dot",
+    )
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val screenW = maxWidth.value
+        val screenH = maxHeight.value
+        val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp().value }
+        val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp().value }
+        val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+
+        val marginH = 8f
+        val safeTop = statusTop + 6f
+        val safeBottom = maxOf(navBottom, imeBottom) + 8f
+
+        val minW = 240f.coerceAtMost((screenW - marginH * 2f).coerceAtLeast(180f))
+        val maxW = (screenW - marginH * 2f).coerceAtLeast(minW)
+        val minH = 250f.coerceAtMost((screenH - safeTop - safeBottom).coerceAtLeast(180f))
+        val maxH = (screenH - safeTop - safeBottom).coerceAtLeast(minH)
+
+        LaunchedEffect(state.floatingInitialized, screenW, screenH, statusTop) {
+            if (!state.floatingInitialized && screenW > 0f && screenH > 0f) {
+                val initW = (maxW * 0.88f).coerceIn(minW, minOf(372f, maxW))
+                val initH = (screenH * 0.50f).coerceIn(
+                    minH,
+                    minOf(460f, (screenH - safeTop - navBottom - 16f).coerceAtLeast(minH)),
+                )
+                val initX = ((screenW - initW) / 2f).coerceIn(marginH, (screenW - initW - marginH).coerceAtLeast(marginH))
+                val initY = (statusTop + 52f).coerceIn(safeTop, (screenH - navBottom - initH - 12f).coerceAtLeast(safeTop))
+                onInitGeometry(initW, initH, initX, initY)
+            }
+        }
+
+        val effW = state.floatingWidthDp.coerceIn(minW, maxW)
+        val effH = state.floatingHeightDp.coerceIn(minH, maxH)
+        val maxX = (screenW - effW - marginH).coerceAtLeast(marginH)
+        val maxY = (screenH - safeBottom - effH).coerceAtLeast(safeTop)
+        val effX = state.floatingOffsetXDp.coerceIn(marginH, maxX)
+        val effY = state.floatingOffsetYDp.coerceIn(safeTop, maxY)
+
+        val currentEffX by rememberUpdatedState(effX)
+        val currentEffY by rememberUpdatedState(effY)
+        val currentMaxX by rememberUpdatedState(maxX)
+        val currentMaxY by rememberUpdatedState(maxY)
+        val currentSafeTop by rememberUpdatedState(safeTop)
+        val currentEffW by rememberUpdatedState(effW)
+        val currentEffH by rememberUpdatedState(effH)
+        val currentMinW by rememberUpdatedState(minW)
+        val currentMaxW by rememberUpdatedState(maxW)
+        val currentMinH by rememberUpdatedState(minH)
+        val currentMaxH by rememberUpdatedState(maxH)
+
+        val shape = RoundedCornerShape(18.dp)
+        val dotColor = if (isBusy) palette.accent else AccentMint
+
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        x = with(density) { effX.dp.roundToPx() },
+                        y = with(density) { effY.dp.roundToPx() },
+                    )
+                }
+                .width(effW.dp)
+                .height(effH.dp)
+                .piFloatingCapsuleShadow(shape = shape, isDark = isDark, intensity = 0.88f)
+                .clip(shape)
+                .background(BgDeep)
+                .border(
+                    width = 0.9.dp,
+                    color = if (isBusy) palette.accent.copy(alpha = 0.65f) else BorderSubtle,
+                    shape = shape,
+                ),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Draggable Top Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(BgShell)
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                val dxDp = dragAmount.x / density.density
+                                val dyDp = dragAmount.y / density.density
+                                onMove(
+                                    (currentEffX + dxDp).coerceIn(marginH, currentMaxX),
+                                    (currentEffY + dyDp).coerceIn(currentSafeTop, currentMaxY),
+                                )
+                            }
+                        }
+                        .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .alpha(pulseAlpha)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = projectName,
+                            color = TextMain,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val statusText = when {
+                            !mcpLabel.isNullOrBlank() -> mcpLabel
+                            exportJob.isRunning -> tr("导出中 ${exportJob.progress}%", "Exporting ${exportJob.progress}%")
+                            else -> null
+                        }
+                        if (statusText != null) {
+                            Text(
+                                text = statusText,
+                                color = palette.accent,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    StudioFloatingIconBtn(
+                        icon = PiIcons.Fullscreen,
+                        contentDescription = tr("全屏展开", "Expand full screen"),
+                        onClick = onExpandFullScreen,
+                    )
+                    StudioFloatingIconBtn(
+                        icon = PiIcons.Remove,
+                        contentDescription = tr("收起为悬浮球", "Collapse to edge bubble"),
+                        onClick = onMinimize,
+                    )
+                    StudioFloatingIconBtn(
+                        icon = PiIcons.Close,
+                        contentDescription = tr("关闭视频工作室", "Close Video Studio"),
+                        tint = Color(0xFFF87171),
+                        onClick = onClose,
+                    )
+                }
+
+                // Thin live export progress bar
+                if (exportJob.isRunning) {
+                    val animExport by animateFloatAsState(
+                        targetValue = (exportJob.progress / 100f).coerceIn(0.04f, 1f),
+                        animationSpec = PiMotion.tweenQuick(),
+                        label = "studio-pip-export",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(BorderSubtle),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(animExport)
+                                .height(2.dp)
+                                .background(AccentMint),
+                        )
+                    }
+                } else {
+                    PiHairline()
+                }
+
+                // Live Studio WebView Viewport
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(BgDeep),
+                ) {
+                    webViewSlot()
+                }
+            }
+
+            // Bottom-Right 28dp Diagonal Resize Grip
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(28.dp)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val dxDp = dragAmount.x / density.density
+                            val dyDp = dragAmount.y / density.density
+                            val newW = (currentEffW + dxDp).coerceIn(currentMinW, currentMaxW)
+                            val newH = (currentEffH + dyDp).coerceIn(currentMinH, currentMaxH)
+                            onResize(newW, newH)
+                        }
+                    }
+                    .padding(6.dp),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val gripColor = Color.White.copy(alpha = 0.42f)
+                    val sw = 1.6.dp.toPx()
+                    drawLine(
+                        color = gripColor,
+                        start = Offset(size.width * 0.28f, size.height),
+                        end = Offset(size.width, size.height * 0.28f),
+                        strokeWidth = sw,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = gripColor,
+                        start = Offset(size.width * 0.62f, size.height),
+                        end = Offset(size.width, size.height * 0.62f),
+                        strokeWidth = sw,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioFloatingIconBtn(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color = TextSub,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .piClickable(
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(15.dp),
+        )
+    }
+}
+
 @Composable
 private fun OfficialStudioWebView(
     url: String,
-    onRequestFileChooser: (ValueCallback<Array<Uri>>, Array<String>) -> Unit,
+    interactive: Boolean,
+    windowMode: String,
+    onRequestFileChooser: (callback: ValueCallback<Array<Uri>>, mimeTypes: Array<String>) -> Unit,
 ) {
-    val context = LocalContext.current
     var loadedUrl by remember { mutableStateOf<String?>(null) }
+    var lastWindowMode by remember { mutableStateOf<String?>(null) }
 
     // Lazy cold-start compliant Chromium bootstrap (AGENTS.md §3.1 & §5.1)
     remember {
@@ -301,7 +655,6 @@ private fun OfficialStudioWebView(
     }
 
     val jsBridge = remember { PiStudioJsBridge() }
-
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -348,9 +701,16 @@ private fun OfficialStudioWebView(
                         request: WebResourceRequest?,
                     ): Boolean {
                         val target = request?.url ?: return false
-                        // Allow only local loopback Studio server navigations inside WebView
                         val host = target.host.orEmpty()
                         return host != "127.0.0.1" && host != "localhost"
+                    }
+
+                    override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                        super.onPageFinished(view, pageUrl)
+                        view?.evaluateJavascript(
+                            "window.__piSetStudioWindowMode && window.__piSetStudioWindowMode(${org.json.JSONObject.quote(windowMode)});",
+                            null,
+                        )
                     }
 
                     override fun onReceivedError(
@@ -359,6 +719,19 @@ private fun OfficialStudioWebView(
                         error: WebResourceError?,
                     ) {
                         super.onReceivedError(view, request, error)
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?,
+                    ): Boolean {
+                        if (view != null) {
+                            PiStudioController.onWebViewRenderProcessGone(
+                                wv = view,
+                                didCrash = detail?.didCrash() == true,
+                            )
+                        }
+                        return true
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -378,13 +751,39 @@ private fun OfficialStudioWebView(
 
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
                 }
+                isEnabled = interactive
+                isFocusable = interactive
+                isFocusableInTouchMode = interactive
+                importantForAccessibility = if (interactive) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                } else {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
                 webViewRef = this
                 PiStudioController.onWebViewAttached(this)
                 loadedUrl = url
+                lastWindowMode = windowMode
                 loadUrl(url)
             }
         },
         update = { wv ->
+            if (wv.isEnabled != interactive) {
+                wv.isEnabled = interactive
+                wv.isFocusable = interactive
+                wv.isFocusableInTouchMode = interactive
+                wv.importantForAccessibility = if (interactive) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                } else {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
+            }
+            if (lastWindowMode != windowMode) {
+                lastWindowMode = windowMode
+                wv.evaluateJavascript(
+                    "window.__piSetStudioWindowMode && window.__piSetStudioWindowMode(${org.json.JSONObject.quote(windowMode)});",
+                    null,
+                )
+            }
             if (loadedUrl != url) {
                 loadedUrl = url
                 val baseChanged = wv.url?.substringBefore('#') != url.substringBefore('#')
@@ -496,7 +895,6 @@ private fun StudioProjectPickerOverlay(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -534,7 +932,6 @@ private fun StudioProjectPickerOverlay(
         }
         PiHairline()
 
-        // Create New Project Section
         if (showCreate) {
             Column(
                 modifier = Modifier
@@ -697,13 +1094,6 @@ private fun StudioProjectPickerOverlay(
 
 /**
  * Ceramic edge-docked magnetic bubble shown while Video Studio is minimized on Chat.
- *
- * Visually unified with `BrowserMiniDockBubble` (`piCeramicSurface` + `piFloatingCapsuleShadow`,
- * full Light & Dark mode adaptation):
- *  - Freely draggable vertically/horizontally and snaps cleanly to nearest left/right screen edge.
- *  - Live breathing ring + ticker pill whenever AI invokes any of the 12 `studio_*` WebMCP tools
- *    or an export job is running; shows project name when idle.
- *  - 1-tap expand back to the live Studio canvas (0ms), plus outer-corner 1-tap `×` full teardown.
  */
 @Composable
 private fun StudioMiniDockBubble(
@@ -719,6 +1109,7 @@ private fun StudioMiniDockBubble(
     val density = LocalDensity.current
     val palette = PiTheme.palette
     val isDark = PiTheme.isDark
+
     val mcpLabel = state.activeMcpToolLabel
     val isBusy = mcpLabel != null || state.exportJob.isRunning
     val projectName = state.project?.let { it.name.ifBlank { it.slug } } ?: "Studio"
@@ -758,6 +1149,7 @@ private fun StudioMiniDockBubble(
         label = "studio-minidock-x",
     )
     val clampedY = (if (dragging) dragY else (screenH * yFraction)).coerceIn(minY, maxY)
+
     val currentDockRight by rememberUpdatedState(dockRight)
     val currentYFraction by rememberUpdatedState(yFraction)
     val currentOnDockRightChange by rememberUpdatedState(onDockRightChange)
@@ -827,8 +1219,6 @@ private fun StudioMiniDockBubble(
                     modifier = Modifier.size(22.dp),
                     tint = ringColor,
                 )
-
-                // Live status dot on inner corner (opposite the close badge)
                 Box(
                     modifier = Modifier
                         .align(if (dockRight) Alignment.TopEnd else Alignment.TopStart)
@@ -841,7 +1231,6 @@ private fun StudioMiniDockBubble(
                 )
             }
 
-            // 1-tap Close badge on outer top corner (destroys WebView + Node server completely)
             Box(
                 modifier = Modifier
                     .align(if (dockRight) Alignment.TopStart else Alignment.TopEnd)
@@ -865,7 +1254,6 @@ private fun StudioMiniDockBubble(
             }
         }
 
-        // Compact edge-aligned ticker pill cleanly docked beneath the bubble
         val ticker = when {
             !mcpLabel.isNullOrBlank() -> mcpLabel
             state.exportJob.isRunning -> tr("导出 ${state.exportJob.progress}%", "Export ${state.exportJob.progress}%")
@@ -923,8 +1311,18 @@ private class PiStudioJsBridge {
     }
 
     @JavascriptInterface
+    fun onMcpReady(ready: Boolean, toolCount: Int) {
+        PiStudioController.onMcpReadyFromJs(ready, toolCount)
+    }
+
+    @JavascriptInterface
     fun openProjectPicker() {
         PiStudioController.openProjectPickerFromJs()
+    }
+
+    @JavascriptInterface
+    fun enterFloating() {
+        PiStudioController.enterFloatingFromJs()
     }
 
     @JavascriptInterface
@@ -942,4 +1340,3 @@ private class PiStudioJsBridge {
         PiStudioController.saveDownloadUrlToGallery(downloadUrl, suggestedFilename)
     }
 }
-

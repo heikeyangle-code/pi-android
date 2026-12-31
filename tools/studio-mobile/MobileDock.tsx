@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -21,6 +22,7 @@ import {
   type DockSnapshot,
 } from "@hf-studio/components/dock/dockLayoutStore";
 import { MobileCanvasMarkup } from "./MobileCanvasMarkup";
+import "./mobile-touch.css";
 
 type Slots = Partial<Record<PanelId, HTMLElement>>;
 const SlotsContext = createContext<{
@@ -31,7 +33,24 @@ const SlotsContext = createContext<{
   registerSlot: () => {},
 });
 
-// Global markup-mode event bus so WindowMenu button in StudioHeader toggles MobileCanvasMarkup cleanly.
+const SlotHost = memo(function SlotHost({
+  id,
+  className,
+  registerSlot,
+}: {
+  id: PanelId;
+  className: string;
+  registerSlot: (id: PanelId, el: HTMLElement | null) => void;
+}) {
+  const refCb = useCallback(
+    (el: HTMLDivElement | null) => {
+      registerSlot(id, el);
+    },
+    [id, registerSlot],
+  );
+  return <div className={className} ref={refCb} />;
+});
+
 const markupListeners = new Set<(active: boolean) => void>();
 let markupActiveGlobal = false;
 function setMarkupActiveGlobal(next: boolean) {
@@ -76,16 +95,34 @@ const MORE_TABS: readonly MobileTabSpec[] = [
 
 const ALL_DRAWER_TABS = [...PRIMARY_TABS, ...MORE_TABS];
 
-function useIsWideLayout(): boolean {
-  const [wide, setWide] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 820 : false,
-  );
+function useViewportMetrics(): { wide: boolean; compactPip: boolean } {
+  const read = () => {
+    if (typeof window === "undefined") return { wide: false, compactPip: false };
+    const mode = document.documentElement.dataset.piWindowMode || "editor";
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const isFloating = mode === "floating";
+    return {
+      wide: !isFloating && w >= 820,
+      compactPip: isFloating && (w <= 360 || h <= 420),
+    };
+  };
+  const [metrics, setMetrics] = useState(read);
   useEffect(() => {
-    const onResize = () => setWide(window.innerWidth >= 820);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const update = () => {
+      const next = read();
+      setMetrics((prev) =>
+        prev.wide === next.wide && prev.compactPip === next.compactPip ? prev : next,
+      );
+    };
+    window.addEventListener("resize", update);
+    window.addEventListener("pi-studio-window-mode", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("pi-studio-window-mode", update);
+    };
   }, []);
-  return wide;
+  return metrics;
 }
 
 function Root({
@@ -99,7 +136,7 @@ function Root({
   dockWidth?: () => number;
   children: ReactNode;
 }) {
-  const wide = useIsWideLayout();
+  const { wide, compactPip } = useViewportMetrics();
   const [slots, setSlots] = useState<Slots>({});
   const [activeSheet, setActiveSheet] = useState<PanelId | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -108,6 +145,9 @@ function Root({
   const [markupActive, setMarkupActive] = useState(markupActiveGlobal);
   const [titles, setTitles] = useState<Partial<Record<PanelId, string>>>({});
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const panelsKey = panels.join(",");
+  const stablePanels = useMemo<readonly PanelId[]>(() => panels, [panelsKey]);
 
   useEffect(() => {
     const listener = (next: boolean) => {
@@ -123,9 +163,18 @@ function Root({
     };
   }, []);
 
+  useEffect(() => {
+    if (compactPip) {
+      setShowMoreMenu(false);
+      setMarkupActiveGlobal(false);
+    }
+  }, [compactPip]);
+
   const registerSlot = useCallback((id: PanelId, element: HTMLElement | null) => {
     setSlots((prev) => {
-      if (prev[id] === (element ?? undefined)) return prev;
+      const current = prev[id];
+      const nextVal = element ?? undefined;
+      if (current === nextVal) return prev;
       const next = { ...prev };
       if (element) next[id] = element;
       else delete next[id];
@@ -133,11 +182,9 @@ function Root({
     });
   }, []);
 
-  // Build snapshot matching upstream DockSnapshot contract so upstream hooks
-  // (selection -> open design, lint -> open code, export -> open renders, etc.) work 1:1.
   const buildSnapshot = useCallback(
     (sheet: PanelId | null): DockSnapshot => {
-      const open = new Set<PanelId>(panels);
+      const open = new Set<PanelId>(stablePanels);
       const visible = new Set<PanelId>(["preview", "timeline"]);
       if (sheet && sheet !== "preview" && sheet !== "timeline") {
         visible.add(sheet);
@@ -149,18 +196,55 @@ function Root({
         groupActivePanels: sheet ? ["preview", "timeline", sheet] : ["preview", "timeline"],
       };
     },
-    [panels],
+    [stablePanels],
   );
 
-  // Sync activeSheet changes back into upstream useDockLayoutStore.
   useEffect(() => {
     useDockLayoutStore.getState().sync(buildSnapshot(activeSheet));
   }, [activeSheet, buildSnapshot]);
 
-  // Attach mobile DockController so upstream code calling activatePanel("renders" | "design" | "code" | ...)
-  // seamlessly opens the corresponding mobile bottom sheet / wide side inspector!
   const sheetRef = useRef<PanelId | null>(activeSheet);
   sheetRef.current = activeSheet;
+  const showMoreRef = useRef(showMoreMenu);
+  showMoreRef.current = showMoreMenu;
+  const markupRef = useRef(markupActive);
+  markupRef.current = markupActive;
+
+  useEffect(() => {
+    const g = window as any;
+    g.__piStudioHandleBack = (): boolean => {
+      if (markupRef.current) {
+        setMarkupActiveGlobal(false);
+        return true;
+      }
+      if (showMoreRef.current) {
+        setShowMoreMenu(false);
+        return true;
+      }
+      if (sheetRef.current) {
+        setActiveSheet(null);
+        return true;
+      }
+      const openDialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (openDialog) {
+        const closeBtn = openDialog.querySelector<HTMLButtonElement>(
+          'button[aria-label="Close"], button[aria-label="关闭"], button[data-close]',
+        );
+        if (closeBtn) {
+          closeBtn.click();
+          return true;
+        }
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+        );
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      if (g.__piStudioHandleBack) delete g.__piStudioHandleBack;
+    };
+  }, []);
 
   useEffect(() => {
     const controller: DockController = {
@@ -198,9 +282,8 @@ function Root({
         setSheetHeightRatio(0.56);
       },
     };
-
     const store = useDockLayoutStore.getState();
-    store.attach(controller, panels);
+    store.attach(controller, stablePanels);
     store.sync(buildSnapshot(sheetRef.current));
     const pending = store.takePendingActivation();
     if (pending && pending !== "preview" && pending !== "timeline") {
@@ -209,9 +292,8 @@ function Root({
     return () => {
       useDockLayoutStore.getState().detach();
     };
-  }, [projectId, panels, buildSnapshot]);
+  }, [projectId, stablePanels, buildSnapshot]);
 
-  // Draggable horizontal split handle between Preview & Timeline
   const onSplitPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const root = containerRef.current;
     if (!root) return;
@@ -229,7 +311,6 @@ function Root({
     window.addEventListener("pointerup", onUp);
   };
 
-  // Draggable top handle on mobile bottom sheet
   const onSheetDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     const root = containerRef.current;
     if (!root) return;
@@ -251,11 +332,13 @@ function Root({
   };
 
   const activeSpec = ALL_DRAWER_TABS.find((t) => t.id === activeSheet);
-  const effectivePreviewPct = markupActive
-    ? 60
-    : activeSheet && !wide
-      ? Math.round((1 - sheetHeightRatio) * 100)
-      : Math.round(previewRatio * 100);
+  const effectivePreviewPct = compactPip
+    ? 68
+    : markupActive
+      ? 60
+      : activeSheet && !wide
+        ? Math.round((1 - sheetHeightRatio) * 100)
+        : Math.round(previewRatio * 100);
 
   const slotCtx = useMemo(() => ({ slots, registerSlot }), [slots, registerSlot]);
 
@@ -263,28 +346,24 @@ function Root({
     <SlotsContext.Provider value={slotCtx}>
       <div
         ref={containerRef}
-        className={`pi-mobile-dock ${wide ? "is-wide" : "is-portrait"} ${activeSheet ? "has-sheet" : ""}`}
+        className={`pi-mobile-dock ${wide ? "is-wide" : "is-portrait"} ${activeSheet ? "has-sheet" : ""} ${compactPip ? "is-compact-pip" : ""}`}
       >
         <div className="pi-mobile-workspace">
-          {/* Primary NLE column: Preview + Split Handle + Timeline */}
           <div className="pi-mobile-main-col">
             <div
               className="pi-mobile-preview-slot"
-              style={{
-                flex: wide ? `0 0 ${Math.round(previewRatio * 100)}%` : `0 0 ${effectivePreviewPct}%`,
-              }}
+              style={{ flex: `0 0 ${effectivePreviewPct}%` }}
             >
-              <div
-                className="pi-slot-host"
-                ref={(el) => registerSlot("preview", el)}
-              />
-              <MobileCanvasMarkup
-                active={markupActive}
-                onClose={() => setMarkupActiveGlobal(false)}
-              />
+              <SlotHost id="preview" className="pi-slot-host" registerSlot={registerSlot} />
+              {!compactPip && (
+                <MobileCanvasMarkup
+                  active={markupActive}
+                  onClose={() => setMarkupActiveGlobal(false)}
+                />
+              )}
             </div>
 
-            {!markupActive && (
+            {!markupActive && !compactPip && (
               <div
                 className="pi-mobile-split-handle"
                 role="separator"
@@ -296,14 +375,10 @@ function Root({
             )}
 
             <div className="pi-mobile-timeline-slot">
-              <div
-                className="pi-slot-host"
-                ref={(el) => registerSlot("timeline", el)}
-              />
+              <SlotHost id="timeline" className="pi-slot-host" registerSlot={registerSlot} />
             </div>
           </div>
 
-          {/* Wide / Tablet right inspector column */}
           {wide && activeSheet && (
             <aside className="pi-wide-inspector-col">
               <div className="pi-sheet-header">
@@ -318,16 +393,12 @@ function Root({
                   ✕
                 </button>
               </div>
-              <div
-                className="pi-sheet-body"
-                ref={(el) => registerSlot(activeSheet, el)}
-              />
+              <SlotHost id={activeSheet} className="pi-sheet-body" registerSlot={registerSlot} />
             </aside>
           )}
         </div>
 
-        {/* Portrait Mobile slide-up inspector bottom sheet (Preview remains visible & live above!) */}
-        {!wide && activeSheet && !markupActive && (
+        {!wide && !compactPip && activeSheet && !markupActive && (
           <section
             className="pi-mobile-sheet"
             style={{ height: `${Math.round(sheetHeightRatio * 100)}%` }}
@@ -351,15 +422,11 @@ function Root({
                 ✕
               </button>
             </div>
-            <div
-              className="pi-sheet-body"
-              ref={(el) => registerSlot(activeSheet, el)}
-            />
+            <SlotHost id={activeSheet} className="pi-sheet-body" registerSlot={registerSlot} />
           </section>
         )}
 
-        {/* More panels popover */}
-        {showMoreMenu && (
+        {!compactPip && showMoreMenu && (
           <div className="pi-more-backdrop" onClick={() => setShowMoreMenu(false)}>
             <div className="pi-more-sheet" onClick={(e) => e.stopPropagation()}>
               {MORE_TABS.map((tab) => (
@@ -381,8 +448,7 @@ function Root({
           </div>
         )}
 
-        {/* Mobile Bottom Navigation Bar */}
-        {!markupActive && (
+        {!markupActive && !compactPip && (
           <nav className="pi-mobile-tabbar" aria-label={tr("编辑器工具栏", "Studio tools")}>
             {PRIMARY_TABS.map((tab) => {
               const isActive = activeSheet === tab.id;
@@ -430,14 +496,6 @@ function Panel({ id, title, children }: { id: PanelId; title?: string; children:
   return element && shown ? createPortal(children, element) : null;
 }
 
-/**
- * Replaces upstream's desktop `Window` menu right inside `StudioHeader` with
- * Pi Android's mobile-native header controls:
- *  - Visual AI Canvas Markup button (`圈点改 AI`)
- *  - Projects switcher (`工程`)
- *  - Dedicated Minimize (collapse to magnetic edge dock, keeping WebView + 12 WebMCP tools live)
- *  - Dedicated Close (1-tap full teardown: stops Node server, destroys WebView, frees RAM)
- */
 function WindowMenu() {
   const [markupOn, setMarkupOn] = useState(markupActiveGlobal);
   useEffect(() => {
@@ -446,43 +504,57 @@ function WindowMenu() {
       markupListeners.delete(setMarkupOn);
     };
   }, []);
-
   const bridge = (window as any).__piAndroidStudio;
-
   return (
     <div className="pi-header-mobile-controls">
       <button
         type="button"
         className={`pi-header-pill pi-header-markup-btn ${markupOn ? "is-active" : ""}`}
+        title={tr("圈点画面发给 AI 修改", "Mark frame for AI")}
         onClick={() => setMarkupActiveGlobal(!markupOn)}
       >
         <span className="pi-header-pill-dot" />
-        <span>{tr("圈点改 AI", "Mark AI")}</span>
+        <span className="pi-header-markup-label">{tr("圈点", "Mark")}</span>
       </button>
       {bridge && (
         <>
           <button
             type="button"
-            className="pi-header-pill"
-            title={tr("切换工程", "Switch Project")}
-            onClick={() => bridge.openProjectPicker?.()}
+            className="pi-header-icon-btn"
+            title={tr("切换悬浮小窗（可拖拽缩放）", "Floating Picture-in-Picture")}
+            aria-label={tr("悬浮小窗", "Floating window")}
+            onClick={() => bridge.enterFloating?.()}
           >
-            {tr("工程", "Projects")}
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="7.5" y="7" width="5" height="4.5" rx="1" fill="currentColor" />
+            </svg>
           </button>
           <button
             type="button"
             className="pi-header-icon-btn"
-            title={tr("最小化回对话（后台保持运行）", "Minimize to Chat")}
+            title={tr("切换工程", "Switch Project")}
+            aria-label={tr("工程", "Projects")}
+            onClick={() => bridge.openProjectPicker?.()}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M2.25 4.25C2.25 3.42 2.92 2.75 3.75 2.75H6.4L7.75 4.25H12.25C13.08 4.25 13.75 4.92 13.75 5.75V11.75C13.75 12.58 13.08 13.25 12.25 13.25H3.75C2.92 13.25 2.25 12.58 2.25 11.75V4.25Z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="pi-header-icon-btn"
+            title={tr("最小化到悬浮球（AI 持续可调用）", "Minimize to Edge Bubble")}
             aria-label={tr("最小化", "Minimize")}
             onClick={() => bridge.minimize?.()}
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M3.25 10.75H12.75"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
+              <path d="M3.25 10.75H12.75" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
             </svg>
           </button>
           <button
@@ -493,12 +565,7 @@ function WindowMenu() {
             onClick={() => bridge.close?.()}
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M4 4L12 12M12 4L4 12"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
             </svg>
           </button>
         </>
