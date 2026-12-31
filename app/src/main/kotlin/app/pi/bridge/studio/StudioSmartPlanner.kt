@@ -658,7 +658,7 @@ object StudioSmartPlanner {
     }
 
     /** Bump when rendering semantics change so segment cache entries from older builds are invalid. */
-    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v12-hf-v01082-parity-fixes"
+    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v13-single-stamp-ring-sync"
 
     private val HTML_LOCAL_ASSET_REF_REGEX = Regex(
         """(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')]+)["']?\s*\)""",

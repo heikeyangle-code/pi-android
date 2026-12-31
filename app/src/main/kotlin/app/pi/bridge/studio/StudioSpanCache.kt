@@ -32,7 +32,7 @@ import kotlin.math.roundToLong
  */
 internal object StudioSpanCache {
 
-    private const val SPAN_CACHE_SALT = "pi-studio-span-v4-bframe-splice-fix"
+    private const val SPAN_CACHE_SALT = "pi-studio-span-v5-single-stamp-ring-sync"
     private const val MIN_COLD_SPLIT_TOTAL_MS = 10_000L
     private const val MIN_COLD_SPLIT_AVG_SCENE_MS = 3_000L
     private val seenSceneLayouts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()

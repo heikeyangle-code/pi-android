@@ -420,6 +420,13 @@ internal object StudioClockCoreJs {
     if (__piDecodedImgs) p.then(function(){ try { if (im.complete) { __piDecodedImgs.add(im); if (__piDecodedSrc) __piDecodedSrc.set(im, im.currentSrc || im.src || srcKey); } } catch(_){} });
     return p;
   }
+  function __piEncodeStampCss(seq, idx){
+    var s = (seq >>> 0) & 0xFFFFFF;
+    var r = (((s * 37 + idx * 53) & 0x3F) << 2) + 2;
+    var g = ((((s >>> 6) * 29 + idx * 71) & 0x3F) << 2) + 2;
+    var b = ((((s >>> 12) * 19 + idx * 97) & 0x3F) << 2) + 2;
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
   window.__piSetTileStamp = function(cssColor){
     if (__piStampH <= 0 || !cssColor) return;
     try {
@@ -431,6 +438,25 @@ internal object StudioClockCoreJs {
         document.documentElement.appendChild(el);
       }
       if (el) el.style.backgroundColor = cssColor;
+    } catch(_){}
+  };
+  function __piApplySingleStamp(seq){
+    if (!seq || seq <= 0) return;
+    var col = __piEncodeStampCss(seq, 0);
+    if (__piStampH > 0) {
+      window.__piSetTileStamp(col);
+    }
+    try {
+      if (window.parent && window.parent !== window && typeof window.parent.__piSetSingleStamp === 'function') {
+        window.parent.__piSetSingleStamp(seq);
+      }
+    } catch(_){}
+    window.__piStudioNudgeCompositor();
+  }
+  window.__piStudioForceStampRepaint = function(seq){
+    try {
+      if (seq && seq > 0) __piApplySingleStamp(seq);
+      else window.__piStudioNudgeCompositor();
     } catch(_){}
   };
   window.__piStudioNudgeCompositor = function(){

@@ -481,10 +481,14 @@ internal object StudioClockWebCodecsJs {
     // any additional frames are snapshotted into dedicated recycled GPU canvases and closed
     // immediately so Android MediaCodec's small output buffer pool can NEVER deadlock.
     var MAX_LIVE_VIDEO_FRAMES = 1;
-    var MAX_IN_FLIGHT_CHUNKS = 16;
+    var MAX_IN_FLIGHT_CHUNKS = 18;
     var MAX_DECODED_QUEUE = 32;
     var decodedQueue = [];
     var snapCanvasPool = [];
+    // 2-generation deferred retirement ring: canvases drawn onto DOM tiles wait TWO full
+    // verified frames/batches before returning to snapCanvasPool so Chromium's deferred Skia
+    // Canvas2D PaintOpBuffer can NEVER read a recycled snap overwritten by a future horizon frame!
+    var prevBatchRetiredSnaps = [];
     var batchRetiredSnaps = [];
     var liveVideoFrameCount = 0;
 
@@ -628,10 +632,10 @@ internal object StudioClockWebCodecsJs {
       }
       if (entry.canvas) {
         if (deferRecycle) {
-          if (batchRetiredSnaps.length < 32) {
+          if (batchRetiredSnaps.length < 40) {
             batchRetiredSnaps.push(entry.canvas);
           }
-        } else if (snapCanvasPool.length < 16) {
+        } else if (snapCanvasPool.length < 24) {
           snapCanvasPool.push(entry.canvas);
         }
         entry.canvas = null;
@@ -640,11 +644,16 @@ internal object StudioClockWebCodecsJs {
     }
 
     function recycleRetiredSnaps(){
-      while (batchRetiredSnaps.length > 0) {
-        var c = batchRetiredSnaps.pop();
-        if (snapCanvasPool.length < 16) {
+      while (prevBatchRetiredSnaps.length > 0) {
+        var c = prevBatchRetiredSnaps.pop();
+        if (snapCanvasPool.length < 24) {
           snapCanvasPool.push(c);
         }
+      }
+      if (batchRetiredSnaps.length > 0) {
+        var promoted = batchRetiredSnaps;
+        batchRetiredSnaps = prevBatchRetiredSnaps;
+        prevBatchRetiredSnaps = promoted;
       }
     }
 
@@ -656,8 +665,10 @@ internal object StudioClockWebCodecsJs {
     }
 
     function removeInFlightNear(ts){
+      var fpsVal = (cfg && cfg.fps > 0) ? cfg.fps : 30;
+      var frameDurUs = 1000000 / Math.max(1, fpsVal);
       var bestIdx = -1;
-      var bestDiff = 2500;
+      var bestDiff = Math.min(2500, Math.max(800, Math.round(frameDurUs * 0.4)));
       for (var i = 0; i < inFlightPts.length; i++) {
         var diff = Math.abs(inFlightPts[i].ptsUs - ts);
         if (diff <= bestDiff) {
@@ -672,12 +683,14 @@ internal object StudioClockWebCodecsJs {
     }
 
     function pruneStaleInFlight(){
-      // Expire any frame dropped by hardware MediaCodec (e.g. Open-GOP CRA/RASL or corrupt packet)
-      // once 20+ newer chunks have been fed without it ever emerging.
+      // Expire any frame genuinely dropped by hardware MediaCodec (e.g. Open-GOP CRA/RASL or
+      // corrupt packet) ONLY once BOTH 36+ newer chunks have been fed AND 600ms+ elapsed, so
+      // busy multi-decoder VPU pipelines NEVER prematurely evict valid B-frames.
+      var now = Date.now();
       var writeIdx = 0;
       for (var i = 0; i < inFlightPts.length; i++) {
         var item = inFlightPts[i];
-        if ((fedSeq - item.fedSeq) <= 20) {
+        if ((fedSeq - item.fedSeq) <= 36 || (now - (item.fedAtMs || now)) < 600) {
           inFlightPts[writeIdx++] = item;
         }
       }
@@ -1017,8 +1030,13 @@ internal object StudioClockWebCodecsJs {
     function isTargetResolved(targetSrcUs, epsUs, bHorizonUs){
       if (flushedAtEof) return true;
       var limitUs = targetSrcUs + epsUs;
-      // 1. Must have fed past the B-frame reorder horizon (or hit EOF) AND no demuxed sample <= limitUs remains.
-      var fedPastHorizon = demuxEof || (maxFedPtsUs > targetSrcUs + bHorizonUs && !hasDemuxAtOrBefore(limitUs));
+      // 1. Must have fed past the B-frame reorder horizon (or drained demuxQueue to EOF) AND no demuxed sample <= limitUs remains.
+      // CRITICAL: demuxEof flips true as soon as the final chunk batch is fetched into demuxQueue,
+      // while 15+ trailing B-frame chunks may still be sitting unfed in demuxQueue!
+      var fedPastHorizon = !hasDemuxAtOrBefore(limitUs) && (
+        (demuxEof && demuxQueue.length === 0) ||
+        maxFedPtsUs > targetSrcUs + bHorizonUs
+      );
       if (!fedPastHorizon) return false;
       // 2. Zero in-flight chunks <= limitUs may still be sitting inside MediaCodec's B-frame reorder buffer.
       if (hasInFlightAtOrBefore(limitUs)) return false;
@@ -1181,22 +1199,28 @@ internal object StudioClockWebCodecsJs {
       activeTargetUs = targetSrcUs;
       activeEpsUs = epsUs;
       try {
-        var deadline = Date.now() + 8000;
-        var zeroQueueIdleTicks = 0;
-        var noOutputIdleTicks = 0;
+        var nowStart = Date.now();
+        var deadline = nowStart + 8000;
+        var lastOutputAtMs = nowStart;
         var lastSeenOutputSeq = decodedOutputSeq;
+        // Hard feed lookahead ceiling prevents cold-starting hardware MediaCodec (where
+        // decoder.decodeQueueSize hits 0 immediately after Mojo IPC) from being flooded with
+        // 50+ future chunks before frame 0 emerges.
+        var maxFeedCeilingUs = targetSrcUs + bHorizonUs + Math.round(frameDurUs * 8);
         while (!useFallbackFrames && !decoderDead && !isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) {
-          if (Date.now() > deadline) {
+          var loopNow = Date.now();
+          if (loopNow > deadline) {
             break;
           }
           discardSupersededOldDecoded(targetSrcUs, epsUs);
           pruneStaleInFlight();
           if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
 
-          var needMoreChunks = !demuxEof && (
+          var canFeedMore = inFlightPts.length < MAX_IN_FLIGHT_CHUNKS && decodedQueue.length < MAX_DECODED_QUEUE;
+          var needMoreChunks = !demuxEof && canFeedMore && (
             maxFedPtsUs <= targetSrcUs + bHorizonUs ||
             hasDemuxAtOrBefore(targetSrcUs + bHorizonUs) ||
-            !hasDecodedAfter(targetSrcUs + epsUs)
+            (!hasDecodedAfter(targetSrcUs + epsUs) && maxFedPtsUs < maxFeedCeilingUs)
           );
           if (needMoreChunks && demuxQueue.length === 0) {
             await fetchNextDemuxBatch(null);
@@ -1208,8 +1232,13 @@ internal object StudioClockWebCodecsJs {
             decoder &&
             decoder.state === 'configured' &&
             decoder.decodeQueueSize < MAX_IN_FLIGHT_CHUNKS &&
+            inFlightPts.length < MAX_IN_FLIGHT_CHUNKS &&
             decodedQueue.length < MAX_DECODED_QUEUE &&
-            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || !hasDecodedAfter(targetSrcUs + epsUs))
+            (
+              maxFedPtsUs <= targetSrcUs + bHorizonUs ||
+              hasDemuxAtOrBefore(targetSrcUs + bHorizonUs) ||
+              (!hasDecodedAfter(targetSrcUs + epsUs) && maxFedPtsUs < maxFeedCeilingUs)
+            )
           ) {
             var sample = demuxQueue.shift();
             try {
@@ -1223,7 +1252,7 @@ internal object StudioClockWebCodecsJs {
               // Open-GOP HEVC CRA/RASL leading frames (pts < firstSeekKeyPtsUs) are silently dropped
               // by Android MediaCodec and must not block inFlightPts completion.
               if (firstSeekKeyPtsUs < -1e14 || sample.ptsUs >= firstSeekKeyPtsUs - 2000) {
-                inFlightPts.push({ ptsUs: sample.ptsUs, fedSeq: fedSeq });
+                inFlightPts.push({ ptsUs: sample.ptsUs, fedSeq: fedSeq, fedAtMs: Date.now() });
               }
               fedAny = true;
             } catch(_) {
@@ -1252,39 +1281,27 @@ internal object StudioClockWebCodecsJs {
             break;
           }
 
+          var nowCheck = Date.now();
           if (decodedOutputSeq !== lastSeenOutputSeq) {
             lastSeenOutputSeq = decodedOutputSeq;
-            noOutputIdleTicks = 0;
-          } else if (!fedAny) {
-            noOutputIdleTicks++;
-          } else {
-            noOutputIdleTicks = 0;
+            lastOutputAtMs = nowCheck;
           }
 
-          // If decoder drained its entire input queue with nothing left to emit, expire ONLY
-          // dropped-frame entries <= targetSrcUs + epsUs (preserving future in-flight B-frames!).
-          if (!fedAny && decoder && decoder.decodeQueueSize === 0 && inFlightPts.length > 0) {
-            zeroQueueIdleTicks++;
-            if (zeroQueueIdleTicks >= 2 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
-              var keepIdx = 0;
-              for (var zi = 0; zi < inFlightPts.length; zi++) {
-                if (inFlightPts[zi].ptsUs > targetSrcUs + epsUs) inFlightPts[keepIdx++] = inFlightPts[zi];
-              }
-              inFlightPts.length = keepIdx;
-              if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
+          // Wall-clock hardware stall expiration: on Android Chromium, decodeQueueSize drops to 0
+          // immediately after Mojo IPC while MediaCodec still holds frames internally for 60..200ms
+          // under 4-5 concurrent 1080p HEVC decoders. Never expire at 40ms!
+          var idleMs = nowCheck - lastOutputAtMs;
+          var stallThresholdMs = hasDecodedAfter(targetSrcUs + epsUs) ? 240 : 900;
+          if (!fedAny && decoder && decoder.decodeQueueSize === 0 && inFlightPts.length > 0 && idleMs >= stallThresholdMs && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
+            var keepIdx = 0;
+            for (var zi = 0; zi < inFlightPts.length; zi++) {
+              if (inFlightPts[zi].ptsUs > targetSrcUs + epsUs) inFlightPts[keepIdx++] = inFlightPts[zi];
             }
-          } else if (noOutputIdleTicks >= 15 && inFlightPts.length > 0 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
-            var keepIdx2 = 0;
-            for (var ni = 0; ni < inFlightPts.length; ni++) {
-              if (inFlightPts[ni].ptsUs > targetSrcUs + epsUs) inFlightPts[keepIdx2++] = inFlightPts[ni];
-            }
-            inFlightPts.length = keepIdx2;
+            inFlightPts.length = keepIdx;
             if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
-          } else {
-            zeroQueueIdleTicks = 0;
           }
 
-          await waitSignal(fedAny ? 12 : 20);
+          await waitSignal(fedAny ? 8 : 16);
         }
       } finally {
         activeTargetUs = -1e15;
@@ -1363,6 +1380,7 @@ internal object StudioClockWebCodecsJs {
       clearDecodedQueue();
       inFlightPts.length = 0;
       snapCanvasPool.length = 0;
+      prevBatchRetiredSnaps.length = 0;
       batchRetiredSnaps.length = 0;
       demuxQueue.length = 0;
       lastPresentedEl = null;

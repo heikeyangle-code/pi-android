@@ -34,7 +34,7 @@ internal object StudioTileAtlas {
     ) {
         val batchSize: Int get() = cols * rows
         val isTiled: Boolean get() = batchSize > 1
-        val effectiveStampH: Int get() = if (isTiled) stampH.coerceAtLeast(0) else 0
+        val effectiveStampH: Int get() = stampH.coerceAtLeast(0)
         val tileStrideH: Int get() = tileH + effectiveStampH
         val atlasW: Int get() = cols * tileW
         val atlasH: Int get() = rows * tileStrideH
@@ -230,7 +230,14 @@ internal object StudioTileAtlas {
      * verification strip so stamp pixels never enter encoded video frames.
      */
     internal fun computeTileUvBounds(layout: AtlasLayout, tileIndex: Int): FloatArray {
-        if (!layout.isTiled) return floatArrayOf(0f, 0f, 1f, 1f)
+        if (!layout.isTiled) {
+            if (layout.effectiveStampH <= 0) return floatArrayOf(0f, 0f, 1f, 1f)
+            val atlasH = layout.atlasH.toFloat().coerceAtLeast(1f)
+            // Exact 1:1 sub-texel alignment: maps output GL v in [0..1] onto HTML y in [0..tileH),
+            // strictly excluding the bottom stamp strip [tileH..tileH + stampH) with zero blur/bleed.
+            val vMin = (layout.effectiveStampH.toFloat() / atlasH).coerceIn(0f, 1f)
+            return floatArrayOf(0f, vMin, 1f, 1f)
+        }
         val idx = tileIndex.coerceIn(0, layout.batchSize - 1)
         val col = idx % layout.cols
         val row = idx / layout.cols
@@ -683,16 +690,8 @@ $videoHubSetupBlock
     var frames = getFrames();
     if (window.__piVideoHub && typeof window.__piVideoHub.hasClips === 'function' && window.__piVideoHub.hasClips()) {
       window.__piStudioSeekPending = 1;
-      var fallbackT = (Array.isArray(timesArr) && timesArr.length > 0) ? Number(timesArr[timesArr.length - 1]) : 0;
-      for (var ti = 0; ti < frames.length; ti++) {
-        try {
-          var tcw = frames[ti].contentWindow;
-          var tt = (Array.isArray(timesArr) && ti < timesArr.length) ? Number(timesArr[ti]) : fallbackT;
-          if (tcw && typeof tcw.__piSyncTimedClipsOnly === 'function') {
-            tcw.__piSyncTimedClipsOnly(tt);
-          }
-        } catch(_){}
-      }
+      // Paint all tile video canvases BEFORE runTileSeeksSync switches DOM scene visibility
+      // so mid-batch VSync ticks never render a half-switched scene with unpainted canvases!
       window.__piVideoHub.seekBatch(frames, timesArr).then(function(anyVideoChanged){
         if (seq !== __piActiveBatchSeq) return;
         runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint), true, true);
@@ -729,11 +728,14 @@ $videoHubSetupBlock
         innerUrl: String,
         bgColorArgb: Int,
         transparentBackground: Boolean = false,
+        stampH: Int = 0,
     ): String {
         val safeAuthW = authoredW.coerceAtLeast(1)
         val safeAuthH = authoredH.coerceAtLeast(1)
         val safeOutW = renderW.coerceAtLeast(1)
         val safeOutH = renderH.coerceAtLeast(1)
+        val safeStampH = stampH.coerceAtLeast(0)
+        val hostH = safeOutH + safeStampH
         val sx = safeOutW.toDouble() / safeAuthW.toDouble()
         val sy = safeOutH.toDouble() / safeAuthH.toDouble()
         val sxStr = String.format(Locale.US, "%.8f", sx)
@@ -741,17 +743,22 @@ $videoHubSetupBlock
         val rgbHex = String.format(Locale.US, "#%06x", bgColorArgb and 0x00FFFFFF)
         val bgCss = if (transparentBackground) "transparent" else rgbHex
         val safeUrl = escapeHtmlAttr(innerUrl)
+        val stampDivHtml = if (safeStampH > 0) {
+            """<div id="pi_stamp_0" style="position:fixed;left:0;top:${safeOutH}px;width:${STAMP_WIDTH_PX}px;height:${safeStampH}px;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;opacity:1;visibility:visible;"></div>"""
+        } else {
+            ""
+        }
         return """<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>
-html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:hidden;background:$bgCss;}
+html,body{margin:0;padding:0;width:${safeOutW}px;height:${hostH}px;overflow:hidden;background:$bgCss;}
 #__pi_scaled_frame{position:fixed;left:0;top:0;width:${safeAuthW}px;height:${safeAuthH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;transform-origin:0 0;transform:scale($sxStr,$syStr);background:$bgCss;}
 </style>
 </head>
 <body>
-<iframe id="__pi_scaled_frame" src="$safeUrl" scrolling="no"></iframe>
+<iframe id="__pi_scaled_frame" src="$safeUrl" scrolling="no"></iframe>$stampDivHtml
 <script>
 (function(){
   var __piSy = $syStr;
@@ -846,10 +853,33 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
     pollReady();
   };
 
-  window.__piStudioSeek = function(ms, forceRepaint, seekToken){
+  function encodeStampCss(seq, idx){
+    var s = (seq >>> 0) & 0xFFFFFF;
+    var r = (((s * 37 + idx * 53) & 0x3F) << 2) + 2;
+    var g = ((((s >>> 6) * 29 + idx * 71) & 0x3F) << 2) + 2;
+    var b = ((((s >>> 12) * 19 + idx * 97) & 0x3F) << 2) + 2;
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+
+  window.__piSetSingleStamp = function(seq){
+    if (!seq || seq <= 0) return;
+    var st = document.getElementById('pi_stamp_0');
+    if (st) st.style.backgroundColor = encodeStampCss(seq, 0);
+  };
+
+  window.__piStudioForceStampRepaint = function(seq){
+    try {
+      if (seq && seq > 0) window.__piSetSingleStamp(seq);
+      var w = getCw();
+      if (w && typeof w.__piStudioForceStampRepaint === 'function') w.__piStudioForceStampRepaint(seq);
+      else if (w && typeof w.__piStudioNudgeCompositor === 'function') w.__piStudioNudgeCompositor();
+    } catch(_){}
+  };
+
+  window.__piStudioSeek = function(ms, forceRepaint, seekToken, stampSeq){
     var w = getCw();
     if (!w || typeof w.__piStudioSeek !== 'function') return '1';
-    var head = String(w.__piStudioSeek(ms, forceRepaint, seekToken));
+    var head = String(w.__piStudioSeek(ms, forceRepaint, seekToken, stampSeq));
     var p = head.split(':');
     if (p.length >= 3) {
       var t = parseInt(p[1], 10);

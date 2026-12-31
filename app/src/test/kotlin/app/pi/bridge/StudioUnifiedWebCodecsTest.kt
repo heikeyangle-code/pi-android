@@ -637,4 +637,56 @@ class StudioUnifiedWebCodecsTest {
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, true, listOf(clip), listOf(probe4k), 30, false))
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip.copy(loop = true)), listOf(probe4k), 30, false))
     }
+
+    @Test
+    fun `1x1 stamped hardware layout and WebCodecs 2-gen snap ring invariants`() {
+        // Default 1x1 layout stays unstamped (preserves software/legacy tests), while explicit stampH=4
+        // enables in-band 4px verification strip with exact sub-texel-aligned UV bounds.
+        val unstamped = StudioTileAtlas.AtlasLayout(1, 1, 1080, 1920)
+        assertEquals(0, unstamped.effectiveStampH)
+        assertEquals(1920, unstamped.atlasH)
+        val uvUnstamped = StudioTileAtlas.computeTileUvBounds(unstamped, 0)
+        assertEquals(0f, uvUnstamped[1], 1e-6f)
+        assertEquals(1f, uvUnstamped[3], 1e-6f)
+
+        val stamped = StudioTileAtlas.AtlasLayout(1, 1, 1080, 1920, stampH = StudioTileAtlas.STAMP_HEIGHT_PX)
+        assertFalse(stamped.isTiled)
+        assertEquals(4, stamped.effectiveStampH)
+        assertEquals(1924, stamped.atlasH)
+        val uvStamped = StudioTileAtlas.computeTileUvBounds(stamped, 0)
+        assertEquals(0f, uvStamped[0], 1e-6f)
+        assertEquals(4f / 1924f, uvStamped[1], 1e-6f)
+        assertEquals(1f, uvStamped[2], 1e-6f)
+        assertEquals(1f, uvStamped[3], 1e-6f)
+        val stampUv = StudioTileAtlas.computeTileStampUv(stamped, 0)
+        assertTrue(stampUv[1] < uvStamped[1])
+
+        // Scaled viewport host supports 4px stamp bar + stamp forwarding
+        val scaledHost = StudioTileAtlas.buildScaledViewportHostHtml(
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 720,
+            renderH = 1280,
+            innerUrl = "https://pi.local/local/index.html",
+            bgColorArgb = 0xFF000000.toInt(),
+            stampH = StudioTileAtlas.STAMP_HEIGHT_PX,
+        )
+        assertTrue(scaledHost.contains("height:1284px"))
+        assertTrue(scaledHost.contains("id=\"pi_stamp_0\""))
+        assertTrue(scaledHost.contains("window.__piSetSingleStamp"))
+        assertTrue(scaledHost.contains("window.__piStudioForceStampRepaint"))
+
+        // WebCodecs 2-gen snap canvas retirement ring & wall-clock stall protection
+        val hubJs = StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT
+        assertTrue(hubJs.contains("prevBatchRetiredSnaps"))
+        assertTrue(hubJs.contains("maxFeedCeilingUs"))
+        assertTrue(hubJs.contains("stallThresholdMs"))
+        assertTrue(hubJs.contains("demuxEof && demuxQueue.length === 0"))
+        assertFalse("Premature 40ms zeroQueueIdleTicks eviction must stay eliminated", hubJs.contains("zeroQueueIdleTicks >= 2"))
+
+        // Single-frame clock shim applies in-band stamp + rAF barrier + post-video syncTimedClips
+        val seekJs = StudioClockSeekJs.SCRIPT
+        assertTrue(seekJs.contains("__piCommitSingleStampAndNotify"))
+        assertTrue(StudioClockCoreJs.SCRIPT.contains("__piApplySingleStamp"))
+    }
 }

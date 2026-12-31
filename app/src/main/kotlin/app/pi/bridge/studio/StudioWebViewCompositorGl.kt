@@ -223,7 +223,7 @@ internal class StudioWebViewCompositorGl(
         expectedSeq: Int,
         stMatrix: FloatArray,
     ): Boolean {
-        if (expectedSeq <= 0 || !atlasLayout.isTiled || atlasLayout.effectiveStampH <= 0) {
+        if (expectedSeq <= 0 || atlasLayout.effectiveStampH <= 0) {
             return true
         }
         val count = atlasLayout.batchSize
