@@ -142,6 +142,7 @@ object StudioTimelineIr {
         val authoredWidth: Int = 1080,
         val authoredHeight: Int = 1920,
         val fps: Int = 30,
+        val hasExplicitFps: Boolean = false,
         val durationMs: Long = 3000L,
         val hasExplicitDuration: Boolean = true,
         val container: String = "mp4",
@@ -229,9 +230,9 @@ object StudioTimelineIr {
                 ?: spec.optInt("height", 0).takeIf { it > 0 }
                 ?: 1920),
         )
-        val fps = (outObj?.optInt("fps", 0)?.takeIf { it > 0 }
+        val explicitFps = outObj?.optInt("fps", 0)?.takeIf { it > 0 }
             ?: spec.optInt("fps", 0).takeIf { it > 0 }
-            ?: 30).coerceIn(1, 120)
+        val fps = (explicitFps ?: 30).coerceIn(1, 120)
 
         StudioTimelineParsingHelpers.warnDeprecatedVisualFields(spec, issues)
 
@@ -297,6 +298,7 @@ object StudioTimelineIr {
             authoredWidth = width,
             authoredHeight = height,
             fps = fps,
+            hasExplicitFps = explicitFps != null,
             durationMs = finalDur,
             container = container,
             hasExplicitContainer = !rawContainer.isNullOrBlank(),

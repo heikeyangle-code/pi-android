@@ -504,7 +504,9 @@ internal object StudioClockWebCodecsJs {
     var hasDecodedAnySinceSeek = false;
     var decodedOutputSeq = 0;
     var activeTargetUs = -1e15;
-    var activeEpsUs = 0;
+    var activePruneGuardUs = 0;
+    // Rolling median of PTS-sorted source frame intervals (immune to B-frame DTS order & hard seeks).
+    var sourceFrameDurUs = 0;
 
     // Last frame actually presented to a DOM <canvas data-pi-video="1"> (immutable source
     // for same-PTS duplicate-frame holds; ZERO shared mutable stagingCanvas!).
@@ -731,10 +733,10 @@ internal object StudioClockWebCodecsJs {
       return decodedQueue.length > 0 && decodedQueue[decodedQueue.length - 1].ptsUs > limitUs;
     }
 
-    function discardSupersededOldDecoded(targetSrcUs, epsUs){
-      // Keep at most ONE entry <= targetSrcUs + epsUs (the highest one), discarding strictly older
+    function discardSupersededOldDecoded(targetSrcUs){
+      // Keep at most ONE floor entry <= targetSrcUs (the highest one), discarding strictly older
       // frames immediately so skipping forward across a long GOP never accumulates snapCanvases.
-      while (decodedQueue.length >= 2 && decodedQueue[1].ptsUs <= targetSrcUs + epsUs) {
+      while (decodedQueue.length >= 2 && decodedQueue[1].ptsUs <= targetSrcUs) {
         releaseEntry(decodedQueue.shift(), false);
       }
     }
@@ -742,39 +744,37 @@ internal object StudioClockWebCodecsJs {
     function insertDecodedFrame(vf){
       var ts = vf.timestamp;
       if (ts < streamMinPtsUs) streamMinPtsUs = ts;
-      // Zero-blit preroll pruning: if a closer frame <= activeTargetUs + activeEpsUs is already
-      // buffered, drop this older frame immediately; if this frame supersedes an older <= target
-      // frame, release that older entry FIRST so this frame reuses the live VideoFrame slot!
-      if (activeTargetUs > -1e14) {
-        var limit = activeTargetUs + activeEpsUs;
-        if (ts <= limit) {
-          discardSupersededOldDecoded(activeTargetUs, activeEpsUs);
-          if (decodedQueue.length > 0 && decodedQueue[0].ptsUs <= limit) {
-            if (ts <= decodedQueue[0].ptsUs) {
-              try { vf.close(); } catch(_){}
-              return;
-            }
-            releaseEntry(decodedQueue.shift(), false);
+      // Exact dominance zero-copy preroll pruning:
+      // 1. Among frames <= activeTargetUs, only the highest floor can ever win nearest-frame
+      //    selection; never prune frames with ts > activeTargetUs because a smaller ts > target
+      //    is always strictly closer than any larger future frame.
+      if (activeTargetUs > -1e14 && ts <= activeTargetUs) {
+        discardSupersededOldDecoded(activeTargetUs);
+        if (decodedQueue.length > 0 && decodedQueue[0].ptsUs <= activeTargetUs) {
+          if (ts <= decodedQueue[0].ptsUs) {
+            try { vf.close(); } catch(_){}
+            return;
           }
+          releaseEntry(decodedQueue.shift(), false);
         }
       }
-      // Preroll pruning BEFORE snapshotting: if this output frame is older than the target
-      // window and another sample with a higher PTS inside the target window is already
-      // demuxed or still in-flight, this frame can never be selected — close it with ZERO copy.
-      if (activeTargetUs > -1e14 && ts < activeTargetUs - activeEpsUs) {
-        var limitPrune = activeTargetUs + activeEpsUs;
-        var closerComing = false;
+      // 2. If ts < activeTargetUs and a strictly higher PTS <= activeTargetUs is already demuxed
+      //    (or, for frames well before target, still in-flight), ts is strictly dominated and can
+      //    never be selected — close with ZERO snapshot copy (collapses 120fps->30fps cleanly).
+      if (activeTargetUs > -1e14 && ts < activeTargetUs) {
+        var closerDemuxed = false;
         for (var dq = 0; dq < demuxQueue.length; dq++) {
           var dp = demuxQueue[dq].ptsUs;
-          if (dp > ts && dp <= limitPrune) { closerComing = true; break; }
+          if (dp > ts && dp <= activeTargetUs) { closerDemuxed = true; break; }
         }
-        if (!closerComing) {
+        var closerInFlight = false;
+        if (!closerDemuxed && ts < activeTargetUs - activePruneGuardUs) {
           for (var iq = 0; iq < inFlightPts.length; iq++) {
             var ip = inFlightPts[iq].ptsUs;
-            if (ip > ts && ip <= limitPrune) { closerComing = true; break; }
+            if (ip > ts && ip <= activeTargetUs) { closerInFlight = true; break; }
           }
         }
-        if (closerComing) {
+        if (closerDemuxed || closerInFlight) {
           try { vf.close(); } catch(_){}
           return;
         }
@@ -980,6 +980,26 @@ internal object StudioClockWebCodecsJs {
           for (var i = 0; i < parsed.samples.length; i++) {
             demuxQueue.push(parsed.samples[i]);
           }
+          if (parsed.samples.length >= 2) {
+            var batchPts = [];
+            for (var bi = 0; bi < parsed.samples.length; bi++) {
+              var bp = parsed.samples[bi].ptsUs;
+              if (isFinite(bp)) batchPts.push(bp);
+            }
+            if (batchPts.length >= 2) {
+              batchPts.sort(function(a, b){ return a - b; });
+              var deltas = [];
+              for (var di = 1; di < batchPts.length; di++) {
+                var dd = batchPts[di] - batchPts[di - 1];
+                if (dd >= 2000 && dd <= 200000) deltas.push(dd);
+              }
+              if (deltas.length > 0) {
+                deltas.sort(function(a, b){ return a - b; });
+                var med = deltas[deltas.length >> 1];
+                sourceFrameDurUs = sourceFrameDurUs <= 0 ? med : (sourceFrameDurUs * 0.75 + med * 0.25);
+              }
+            }
+          }
           demuxEof = parsed.eof;
         });
     }
@@ -1102,17 +1122,40 @@ internal object StudioClockWebCodecsJs {
       }
     }
 
-    function isTargetResolved(targetSrcUs, epsUs, bHorizonUs){
-      if (flushedAtEof) return true;
-      var limitUs = targetSrcUs + epsUs;
-      // 1. Must have fed past the B-frame reorder horizon (or hit EOF) AND no demuxed sample <= limitUs remains.
-      var fedPastHorizon = demuxEof || (maxFedPtsUs > targetSrcUs + bHorizonUs && !hasDemuxAtOrBefore(limitUs));
-      if (!fedPastHorizon) return false;
-      // 2. Zero in-flight chunks <= limitUs may still be sitting inside MediaCodec's B-frame reorder buffer.
-      if (hasInFlightAtOrBefore(limitUs)) return false;
-      // 3. Must have a decoded frame strictly past limitUs (bracketing targetSrcUs from above).
-      if (hasDecodedAfter(limitUs)) return true;
+    function firstDecodedAfter(targetSrcUs){
+      for (var i = 0; i < decodedQueue.length; i++) {
+        if (decodedQueue[i].ptsUs > targetSrcUs) return decodedQueue[i].ptsUs;
+      }
+      return -1e15;
+    }
+
+    function hasExactDecodedMatch(targetSrcUs){
+      for (var i = 0; i < decodedQueue.length; i++) {
+        if (Math.abs(decodedQueue[i].ptsUs - targetSrcUs) <= 500) return true;
+      }
       return false;
+    }
+
+    function isTargetResolved(targetSrcUs, bHorizonUs){
+      if (flushedAtEof) return true;
+      // Fast exact-PTS hit (e.g. native VFR PTS clock): once all packets <= targetSrcUs are
+      // resolved and we already hold a decoded frame within 0.5ms of targetSrcUs, no future
+      // frame can be strictly closer.
+      if (hasExactDecodedMatch(targetSrcUs) && !hasDemuxAtOrBefore(targetSrcUs) && !hasInFlightAtOrBefore(targetSrcUs)) {
+        return true;
+      }
+      // 1. Must have fed past the B-frame reorder horizon (or hit EOF) AND no demuxed sample <= targetSrcUs remains.
+      var fedPastHorizon = demuxEof || (maxFedPtsUs > targetSrcUs + bHorizonUs && !hasDemuxAtOrBefore(targetSrcUs));
+      if (!fedPastHorizon) return false;
+      // 2. Zero in-flight chunks <= targetSrcUs may still be sitting inside MediaCodec's B-frame reorder buffer.
+      if (hasInFlightAtOrBefore(targetSrcUs)) return false;
+      // 3. Must have a decoded ceil frame strictly > targetSrcUs AND no demuxed/in-flight B-frame
+      //    strictly between targetSrcUs and that ceil frame (guaranteeing exact nearest-frame selection).
+      var ceilPts = firstDecodedAfter(targetSrcUs);
+      if (ceilPts <= -1e14) return false;
+      if (hasInFlightAtOrBefore(ceilPts - 1)) return false;
+      if (hasDemuxAtOrBefore(ceilPts - 1)) return false;
+      return true;
     }
 
     function retirePreviousPresentedSnap(){
@@ -1255,42 +1298,43 @@ internal object StudioClockWebCodecsJs {
       }
 
       var fpsVal = (cfg && cfg.fps > 0) ? cfg.fps : 30;
-      var frameDurUs = 1000000 / Math.max(1, fpsVal);
-      var epsUs = Math.min(14000, Math.max(2500, Math.round(frameDurUs * 0.45)));
+      var frameDurUs = sourceFrameDurUs > 0 ? sourceFrameDurUs : (1000000 / Math.max(1, fpsVal));
+      var pruneGuardUs = Math.min(16000, Math.max(4000, Math.round(frameDurUs * 0.5)));
       // Frame-count-bounded reorder horizon (~8 frames ahead, capped to [40ms..350ms]) with a
       // hard feed ceiling so HEVC B-frame pyramids resolve cleanly without MediaCodec buffer bloat.
       var bHorizonUs = Math.min(350000, Math.max(40000, Math.round(frameDurUs * 8)));
       var maxFeedCeilingUs = targetSrcUs + bHorizonUs + Math.round(frameDurUs * 4);
 
-      // Guard against spurious hard-seeks when MP4 starts at non-zero PTS (e.g. ctts=33ms..67ms).
-      var beforeFirstStreamPts = hasPresentedFrame && targetSrcUs < streamMinPtsUs - epsUs && targetSrcUs >= lastRequestedSrcUs - epsUs;
+      // Trigger hard seek ONLY on initial seek, true backward timeline seek (loop/scrub), or
+      // large forward jump (>3.5s). Never compare targetSrcUs against lastPresentedPtsUs because
+      // nearest-frame selection may intentionally present a slightly-future ceil frame while
+      // playing strictly forward.
       var needHardSeek = !hasEverSeeked ||
-        (!beforeFirstStreamPts && hasPresentedFrame && targetSrcUs < lastPresentedPtsUs - epsUs) ||
-        (!hasPresentedFrame && lastRequestedSrcUs > -1e14 && targetSrcUs < lastRequestedSrcUs - epsUs) ||
+        (lastRequestedSrcUs > -1e14 && targetSrcUs < lastRequestedSrcUs - 1000) ||
         (hasPresentedFrame && (targetSrcUs - lastPresentedPtsUs) > 3500000);
       if (needHardSeek) {
         await resetAndSeekDemux(targetSrcUs);
       }
 
       activeTargetUs = targetSrcUs;
-      activeEpsUs = epsUs;
+      activePruneGuardUs = pruneGuardUs;
       try {
         var deadline = Date.now() + 8000;
         var zeroQueueIdleTicks = 0;
         var noOutputIdleTicks = 0;
         var lastSeenOutputSeq = decodedOutputSeq;
-        while (!useFallbackFrames && !decoderDead && !isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) {
+        while (!useFallbackFrames && !decoderDead && !isTargetResolved(targetSrcUs, bHorizonUs)) {
           if (Date.now() > deadline) {
             break;
           }
-          discardSupersededOldDecoded(targetSrcUs, epsUs);
+          discardSupersededOldDecoded(targetSrcUs);
           pruneStaleInFlight();
-          if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
+          if (isTargetResolved(targetSrcUs, bHorizonUs)) break;
 
           var needMoreChunks = !demuxEof && (
             maxFedPtsUs <= targetSrcUs + bHorizonUs ||
             hasDemuxAtOrBefore(targetSrcUs + bHorizonUs) ||
-            !hasDecodedAfter(targetSrcUs + epsUs)
+            !hasDecodedAfter(targetSrcUs)
           );
           if (needMoreChunks && demuxQueue.length === 0) {
             await fetchNextDemuxBatch(null);
@@ -1303,7 +1347,7 @@ internal object StudioClockWebCodecsJs {
             decoder.state === 'configured' &&
             decoder.decodeQueueSize < MAX_IN_FLIGHT_CHUNKS &&
             decodedQueue.length < MAX_DECODED_QUEUE &&
-            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || (!hasDecodedAfter(targetSrcUs + epsUs) && demuxQueue[0].ptsUs <= maxFeedCeilingUs))
+            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || (!hasDecodedAfter(targetSrcUs) && demuxQueue[0].ptsUs <= maxFeedCeilingUs))
           ) {
             var sample = demuxQueue.shift();
             try {
@@ -1326,8 +1370,8 @@ internal object StudioClockWebCodecsJs {
             }
           }
           prefetchDemuxIfNeeded();
-          discardSupersededOldDecoded(targetSrcUs, epsUs);
-          if (useFallbackFrames || decoderDead || isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
+          discardSupersededOldDecoded(targetSrcUs);
+          if (useFallbackFrames || decoderDead || isTargetResolved(targetSrcUs, bHorizonUs)) break;
 
           if (demuxQueue.length === 0 && demuxEof) {
             if (decoder && decoder.state === 'configured' && !flushedAtEof) {
@@ -1341,7 +1385,7 @@ internal object StudioClockWebCodecsJs {
               }
               flushedAtEof = true;
               inFlightPts.length = 0;
-              discardSupersededOldDecoded(targetSrcUs, epsUs);
+              discardSupersededOldDecoded(targetSrcUs);
             }
             break;
           }
@@ -1356,24 +1400,25 @@ internal object StudioClockWebCodecsJs {
           }
 
           // If decoder drained its entire input queue with nothing left to emit, expire ONLY
-          // dropped-frame entries <= targetSrcUs + epsUs (preserving future in-flight B-frames!).
+          // dropped-frame entries up to the ceil bracket (preserving future in-flight B-frames!).
+          var staleExpireLimit = Math.max(targetSrcUs + Math.round(frameDurUs), firstDecodedAfter(targetSrcUs));
           if (!fedAny && decoder && decoder.decodeQueueSize === 0 && inFlightPts.length > 0) {
             zeroQueueIdleTicks++;
             if (zeroQueueIdleTicks >= 2 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
               var keepIdx = 0;
               for (var zi = 0; zi < inFlightPts.length; zi++) {
-                if (inFlightPts[zi].ptsUs > targetSrcUs + epsUs) inFlightPts[keepIdx++] = inFlightPts[zi];
+                if (inFlightPts[zi].ptsUs > staleExpireLimit) inFlightPts[keepIdx++] = inFlightPts[zi];
               }
               inFlightPts.length = keepIdx;
-              if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
+              if (isTargetResolved(targetSrcUs, bHorizonUs)) break;
             }
           } else if (noOutputIdleTicks >= 15 && inFlightPts.length > 0 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
             var keepIdx2 = 0;
             for (var ni = 0; ni < inFlightPts.length; ni++) {
-              if (inFlightPts[ni].ptsUs > targetSrcUs + epsUs) inFlightPts[keepIdx2++] = inFlightPts[ni];
+              if (inFlightPts[ni].ptsUs > staleExpireLimit) inFlightPts[keepIdx2++] = inFlightPts[ni];
             }
             inFlightPts.length = keepIdx2;
-            if (isTargetResolved(targetSrcUs, epsUs, bHorizonUs)) break;
+            if (isTargetResolved(targetSrcUs, bHorizonUs)) break;
           } else {
             zeroQueueIdleTicks = 0;
           }
@@ -1390,18 +1435,39 @@ internal object StudioClockWebCodecsJs {
         return fbOk;
       }
 
-      // Deterministic frame selection from strictly PTS-sorted decodedQueue:
-      // 1. Pop the highest entry with ptsUs <= targetSrcUs + epsUs (discarding older ones).
-      var bestEntry = null;
-      while (decodedQueue.length > 0 && decodedQueue[0].ptsUs <= targetSrcUs + epsUs) {
-        if (bestEntry) releaseEntry(bestEntry, false);
-        bestEntry = decodedQueue.shift();
+      // Mathematically optimal nearest-frame selection over {lastPresented} U decodedQueue
+      // (equivalent to ffmpeg fps=round=near with zero epsUs threshold artifacts):
+      // 1. Pop strictly floor entries (ptsUs <= targetSrcUs), keeping only the highest floor.
+      var floorEntry = null;
+      while (decodedQueue.length > 0 && decodedQueue[0].ptsUs <= targetSrcUs) {
+        if (floorEntry) releaseEntry(floorEntry, false);
+        floorEntry = decodedQueue.shift();
+      }
+      var bestEntry = floorEntry;
+      // 2. Compare nearest future frame (ceilEntry = decodedQueue[0], strictly > targetSrcUs)
+      //    against floorEntry or lastPresentedPtsUs (when floorEntry is null).
+      if (decodedQueue.length > 0) {
+        var ceilEntry = decodedQueue[0];
+        if (floorEntry) {
+          var prevDelta = targetSrcUs - floorEntry.ptsUs;
+          var nextDelta = ceilEntry.ptsUs - targetSrcUs;
+          if (nextDelta < prevDelta) {
+            releaseEntry(floorEntry, false);
+            bestEntry = decodedQueue.shift();
+          }
+        } else if (hasPresentedFrame) {
+          var holdDelta = targetSrcUs - lastPresentedPtsUs;
+          var ceilDelta = ceilEntry.ptsUs - targetSrcUs;
+          if (holdDelta > 0 && ceilDelta < holdDelta) {
+            bestEntry = decodedQueue.shift();
+          }
+        }
       }
 
       var changed = false;
       if (bestEntry) {
         // Guard: never step backward if an old late frame somehow arrived below lastPresentedPtsUs.
-        if (hasPresentedFrame && bestEntry.ptsUs < lastPresentedPtsUs - epsUs) {
+        if (hasPresentedFrame && bestEntry.ptsUs < lastPresentedPtsUs - 500) {
           releaseEntry(bestEntry, false);
           changed = copyLastPresentedToElement(el, targetWin, retainSnapForNextBatch);
         } else {

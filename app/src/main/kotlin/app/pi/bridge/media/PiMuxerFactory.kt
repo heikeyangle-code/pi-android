@@ -101,6 +101,30 @@ object PiMuxerFactory {
         }
     }
 
+    /**
+     * Checks whether the device exposes at least one hardware-accelerated encoder for [mime]
+     * (excluding `c2.android.*` / `OMX.google.*` software encoders so auto-inheritance never
+     * silently drops a render onto a 2-5 fps CPU encoder).
+     * Returns `null` in pure-JVM host unit tests where `MediaCodecList` is not mocked.
+     */
+    internal fun isHardwareEncoderAvailableOnDevice(mime: String): Boolean? {
+        return try {
+            val codecs = android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).codecInfos
+            codecs.any { info ->
+                if (!info.isEncoder) return@any false
+                if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) return@any false
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    info.isHardwareAccelerated
+                } else {
+                    val low = info.name.lowercase(Locale.US)
+                    !low.startsWith("omx.google.") && !low.startsWith("c2.android.")
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun requireDeviceEncoder(mime: String, containerId: String, fallbackHint: String) {
         if (isEncoderAvailableOnDevice(mime) == false) {
             throw DeviceActionException(

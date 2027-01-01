@@ -223,9 +223,22 @@ internal object StudioTransformerRunner {
                 throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
             }
 
+            // Unified Chromium+WebCodecs (Tier 2 with real video) may feed Media3 a solid clock
+            // track instead of compressed source video, preventing automatic source-MIME inheritance.
+            // When no codec is explicitly requested, inherit only hardware-backed container-safe
+            // codecs (MP4/fMP4: AVC/HEVC with a hardware encoder; WEBM: VP9/VP8) so renders match
+            // main's codec behavior without falling into software VP9/AV1 encoding or invalid
+            // VP8-in-MP4 muxing.
+            val inheritedVideoMime = resolveInheritedTier2VideoMime(
+                requestedVideoMime = ir.videoMime,
+                tier = plan.tier,
+                hasRealVideoClips = ir.videoClips.any { !it.isImage },
+                clipProbes = plan.clipProbes,
+                container = container,
+            )
             val (resolvedVideoMime, resolvedAudioMime) = PiMuxerFactory.resolveEffectiveMimes(
                 container = container,
-                requestedVideoMime = ir.videoMime,
+                requestedVideoMime = ir.videoMime ?: inheritedVideoMime,
                 requestedAudioMime = ir.audioMime,
             )
             val isPassthrough = plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH
@@ -699,5 +712,43 @@ internal object StudioTransformerRunner {
             .put("verifyFrames", verifyArr)
         attachWarnings(result, ir, plan, runtimeWarnings)
         return result
+    }
+
+    internal fun resolveInheritedTier2VideoMime(
+        requestedVideoMime: String?,
+        tier: StudioTimelineIr.RenderTier,
+        hasRealVideoClips: Boolean,
+        clipProbes: List<StudioSmartPlanner.StreamProbe>,
+        container: PiMuxerFactory.OutputContainer,
+        hasHardwareEncoder: (String) -> Boolean? = PiMuxerFactory::isHardwareEncoderAvailableOnDevice,
+    ): String? {
+        if (requestedVideoMime != null) return null
+        if (tier != StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES) return null
+        if (!hasRealVideoClips) return null
+        val sourceMime = clipProbes
+            .firstOrNull { it.valid && it.hasVideo && !it.videoMime.isNullOrBlank() }
+            ?.videoMime
+            ?.lowercase(java.util.Locale.US)
+            ?: return null
+        return when (container) {
+            PiMuxerFactory.OutputContainer.MP4,
+            PiMuxerFactory.OutputContainer.FMP4 -> {
+                if ((sourceMime == "video/avc" || sourceMime == "video/hevc") &&
+                    hasHardwareEncoder(sourceMime) != false
+                ) {
+                    sourceMime
+                } else {
+                    null
+                }
+            }
+            PiMuxerFactory.OutputContainer.WEBM -> {
+                if (sourceMime == "video/x-vnd.on2.vp9" || sourceMime == "video/x-vnd.on2.vp8") {
+                    sourceMime
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
     }
 }

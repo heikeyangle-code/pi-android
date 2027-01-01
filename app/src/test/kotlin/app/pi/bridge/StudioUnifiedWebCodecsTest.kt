@@ -1,6 +1,8 @@
 package app.pi.bridge
 
+import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.studio.StudioBinaryDemuxer
+import app.pi.bridge.studio.StudioTransformerRunner
 import app.pi.bridge.studio.StudioClockWebCodecsJs
 import app.pi.bridge.studio.StudioHyperFramesCompiler
 import app.pi.bridge.studio.StudioSmartPlanner
@@ -641,5 +643,114 @@ class StudioUnifiedWebCodecsTest {
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(false, false, listOf(clip), listOf(probe4k), 30, false))
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, true, listOf(clip), listOf(probe4k), 30, false))
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip.copy(loop = true)), listOf(probe4k), 30, false))
+    }
+
+    @Test
+    fun `StudioBinaryDemuxer normalizeClipPtsUs sorts B-frame DTS order, deduplicates, and normalizes ctts and trim offsets`() {
+        // IBBP B-frame pyramid starting at ctts=33333us
+        val rawBFrames = listOf(33_333L, 133_333L, 66_667L, 100_000L, 100_000L, 200_000L, 166_667L)
+        val norm0 = StudioBinaryDemuxer.normalizeClipPtsUs(
+            rawSamplePtsUs = rawBFrames,
+            inUs = 0L,
+            endUs = 200_000L,
+            clipStartTimelineUs = 0L,
+        )
+        assertArrayEquals(
+            longArrayOf(0L, 33_334L, 66_667L, 100_000L, 133_334L, 166_667L),
+            norm0,
+        )
+
+        // Trimmed clip [100ms..170ms] placed at timelineStart=500ms
+        val normTrim = StudioBinaryDemuxer.normalizeClipPtsUs(
+            rawSamplePtsUs = rawBFrames,
+            inUs = 100_000L,
+            endUs = 170_000L,
+            clipStartTimelineUs = 500_000L,
+        )
+        assertArrayEquals(
+            longArrayOf(500_000L, 533_333L, 566_667L),
+            normTrim,
+        )
+    }
+
+    @Test
+    fun `StudioTransformerRunner resolveInheritedTier2VideoMime restricts MP4 to hardware AVC or HEVC and blocks software VP9 or AV1`() {
+        val hevcProbe = StudioSmartPlanner.StreamProbe(valid = true, hasVideo = true, videoMime = "video/hevc")
+        val avcProbe = StudioSmartPlanner.StreamProbe(valid = true, hasVideo = true, videoMime = "video/avc")
+        val vp9Probe = StudioSmartPlanner.StreamProbe(valid = true, hasVideo = true, videoMime = "video/x-vnd.on2.vp9")
+        val vp8Probe = StudioSmartPlanner.StreamProbe(valid = true, hasVideo = true, videoMime = "video/x-vnd.on2.vp8")
+        val av1Probe = StudioSmartPlanner.StreamProbe(valid = true, hasVideo = true, videoMime = "video/av01")
+
+        // MP4 inherits HEVC / AVC when hardware encoder is available
+        assertEquals(
+            "video/hevc",
+            StudioTransformerRunner.resolveInheritedTier2VideoMime(
+                requestedVideoMime = null,
+                tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                hasRealVideoClips = true,
+                clipProbes = listOf(hevcProbe),
+                container = PiMuxerFactory.OutputContainer.MP4,
+                hasHardwareEncoder = { true },
+            ),
+        )
+        assertEquals(
+            "video/avc",
+            StudioTransformerRunner.resolveInheritedTier2VideoMime(
+                requestedVideoMime = null,
+                tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                hasRealVideoClips = true,
+                clipProbes = listOf(avcProbe),
+                container = PiMuxerFactory.OutputContainer.FMP4,
+                hasHardwareEncoder = { true },
+            ),
+        )
+        // MP4 rejects HEVC when no hardware encoder exists
+        assertNull(
+            StudioTransformerRunner.resolveInheritedTier2VideoMime(
+                requestedVideoMime = null,
+                tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                hasRealVideoClips = true,
+                clipProbes = listOf(hevcProbe),
+                container = PiMuxerFactory.OutputContainer.MP4,
+                hasHardwareEncoder = { false },
+            ),
+        )
+        // MP4 never auto-inherits VP8 / VP9 / AV1 (prevents software encoder cliffs & invalid VP8-in-MP4)
+        for (probe in listOf(vp9Probe, vp8Probe, av1Probe)) {
+            assertNull(
+                StudioTransformerRunner.resolveInheritedTier2VideoMime(
+                    requestedVideoMime = null,
+                    tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                    hasRealVideoClips = true,
+                    clipProbes = listOf(probe),
+                    container = PiMuxerFactory.OutputContainer.MP4,
+                    hasHardwareEncoder = { true },
+                ),
+            )
+        }
+        // WEBM inherits VP9 / VP8
+        assertEquals(
+            "video/x-vnd.on2.vp9",
+            StudioTransformerRunner.resolveInheritedTier2VideoMime(
+                requestedVideoMime = null,
+                tier = StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES,
+                hasRealVideoClips = true,
+                clipProbes = listOf(vp9Probe),
+                container = PiMuxerFactory.OutputContainer.WEBM,
+                hasHardwareEncoder = { true },
+            ),
+        )
+    }
+
+    @Test
+    fun `TimelineIr and HyperFramesCompiler distinguish explicit fps from default 30fps`() {
+        val implicitHtml = "<html><body><div data-composition-id='a' data-width='1080' data-height='1920' data-duration='3s'></div></body></html>"
+        val explicitHtml = "<html><body><div data-composition-id='a' data-width='1080' data-height='1920' data-duration='3s' data-fps='60'></div></body></html>"
+        val irImplicit = StudioHyperFramesCompiler.compileHyperFramesHtml(implicitHtml)
+        val irExplicit = StudioHyperFramesCompiler.compileHyperFramesHtml(explicitHtml)
+        assertFalse(irImplicit.hasExplicitFps)
+        assertEquals(30, irImplicit.fps)
+        assertTrue(irExplicit.hasExplicitFps)
+        assertEquals(60, irExplicit.fps)
     }
 }

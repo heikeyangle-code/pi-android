@@ -148,10 +148,10 @@ internal object StudioHyperFramesCompiler {
                 ),
             )
         }
-        val fps = (outObjEarly?.optInt("fps", 0)?.takeIf { it > 0 }
+        val explicitFps = outObjEarly?.optInt("fps", 0)?.takeIf { it > 0 }
             ?: overrides?.optInt("fps", 0)?.takeIf { it > 0 }
             ?: StudioTimelineParsingHelpers.parsePositiveInt(attrAcrossRoots("data-fps"))
-            ?: 30).coerceIn(1, 120)
+        val fps = (explicitFps ?: 30).coerceIn(1, 120)
 
         var declaredDurMs = StudioTimelineParsingHelpers.parseDurationMs(
             compRoot?.attr("data-duration")?.takeIf { it.isNotBlank() }
@@ -568,6 +568,7 @@ internal object StudioHyperFramesCompiler {
             authoredWidth = authoredW,
             authoredHeight = authoredH,
             fps = fps,
+            hasExplicitFps = explicitFps != null,
             durationMs = finalDurationMs,
             hasExplicitDuration = hasExplicitDuration,
             container = container,

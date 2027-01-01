@@ -80,7 +80,7 @@ object StudioGpuEffects {
     )
 
     private class SingleFramePrefetchJob(
-        val targetMs: Long,
+        val targetMs: Double,
         val token: Int,
         val latch: CountDownLatch = CountDownLatch(1),
         val error: AtomicReference<Throwable?> = AtomicReference(null),
@@ -108,6 +108,7 @@ object StudioGpuEffects {
         private val activeRangesMs: List<LongRange> = emptyList(),
         private val motionBlur: StudioTimelineIr.MotionBlurConfig? = null,
         private val onFrameProgress: ((localMs: Long) -> Unit)? = null,
+        private val nativeFrameTimesUs: LongArray? = null,
     ) : GlEffect {
 
         private val atlasBatchRetryTimeouts = longArrayOf(2500L, 5000L, 8000L)
@@ -175,6 +176,48 @@ object StudioGpuEffects {
                 private var preparedTileHtmlBytes: ByteArray = ByteArray(0)
                 private var loadedBatchStartFrame: Int = Int.MIN_VALUE
                 private var effectiveTotalFrames: Int = 0
+                private var vfrFrameCursor: Int = 0
+
+                private fun formatMsJs(ms: Double): String =
+                    if (kotlin.math.abs(ms - kotlin.math.round(ms)) < 1e-4) {
+                        kotlin.math.round(ms).toLong().toString()
+                    } else {
+                        String.format(java.util.Locale.US, "%.4f", ms).trimEnd('0').trimEnd('.')
+                    }
+
+                private fun resolveFrameTimeMs(idx: Int): Double {
+                    val pts = nativeFrameTimesUs
+                    if (pts != null && pts.isNotEmpty()) {
+                        val clamped = idx.coerceIn(0, pts.lastIndex)
+                        return pts[clamped].toDouble() / 1000.0 + timeOffsetMs.toDouble()
+                    }
+                    return StudioTileAtlas.frameTimeMs(idx, safeFps, timeOffsetMs)
+                }
+
+                private fun resolveFrameIndexForPtsUs(presentationTimeUs: Long): Int {
+                    val pts = nativeFrameTimesUs
+                    if (pts != null && pts.isNotEmpty()) {
+                        var idx = vfrFrameCursor.coerceIn(0, pts.lastIndex)
+                        if (presentationTimeUs < pts[idx]) {
+                            val bs = pts.binarySearch(presentationTimeUs)
+                            idx = if (bs >= 0) bs else (-bs - 1).coerceIn(0, pts.lastIndex)
+                            if (idx > 0 && kotlin.math.abs(pts[idx - 1] - presentationTimeUs) < kotlin.math.abs(pts[idx] - presentationTimeUs)) {
+                                idx--
+                            }
+                        } else {
+                            while (idx + 1 < pts.size &&
+                                kotlin.math.abs(pts[idx + 1] - presentationTimeUs) <= kotlin.math.abs(pts[idx] - presentationTimeUs)
+                            ) {
+                                idx++
+                            }
+                        }
+                        vfrFrameCursor = idx
+                        return idx
+                    }
+                    return kotlin.math.round(
+                        (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
+                    ).toInt().coerceAtLeast(0)
+                }
                 @Volatile
                 private var activePrefetch: PrefetchJob? = null
                 @Volatile
@@ -247,10 +290,10 @@ object StudioGpuEffects {
                     renderH = newH
                     if (!initialized) {
                         initialized = true
-                        effectiveTotalFrames = if (totalFrames > 0) {
-                            totalFrames
-                        } else {
-                            max(1, ((durationMs.coerceAtLeast(100L) * safeFps + 500L) / 1000L).toInt())
+                        effectiveTotalFrames = when {
+                            nativeFrameTimesUs != null && nativeFrameTimesUs.isNotEmpty() -> nativeFrameTimesUs.size
+                            totalFrames > 0 -> totalFrames
+                            else -> max(1, ((durationMs.coerceAtLeast(100L) * safeFps + 500L) / 1000L).toInt())
                         }
                         atlasLayout = StudioTileAtlas.selectAtlasLayout(
                             tileW = renderW,
@@ -881,7 +924,7 @@ object StudioGpuEffects {
                         String.format(
                             java.util.Locale.US,
                             "%.3f",
-                            StudioTileAtlas.frameTimeMs(nextStart + i, safeFps, timeOffsetMs),
+                            resolveFrameTimeMs(nextStart + i),
                         )
                     }
                     // Register zero-polling push callback BEFORE invoking evaluateJavascript
@@ -1052,7 +1095,7 @@ object StudioGpuEffects {
                         String.format(
                             java.util.Locale.US,
                             "%.3f",
-                            StudioTileAtlas.frameTimeMs(batchStartFrame + i, safeFps, timeOffsetMs),
+                            resolveFrameTimeMs(batchStartFrame + i),
                         )
                     }
                     pendingSeekCallbacks[seq] = { pushedStatus ->
@@ -1150,10 +1193,11 @@ object StudioGpuEffects {
                     if (released.get() || renderProcessDead.get()) return
                     if (effectiveTotalFrames > 0 && nextFrameIndex >= effectiveTotalFrames) return
                     if (activeSinglePrefetch != null) return
-                    val targetMs = StudioTileAtlas.frameTimeMs(nextFrameIndex, safeFps, timeOffsetMs).roundToLong()
-                    if (activeRangesMs.isNotEmpty() && !StudioSpanCompiler.isTimeInRanges(targetMs, activeRangesMs)) {
+                    val targetMs = resolveFrameTimeMs(nextFrameIndex)
+                    if (activeRangesMs.isNotEmpty() && !StudioSpanCompiler.isTimeInRanges(targetMs.roundToLong(), activeRangesMs)) {
                         return
                     }
+                    val targetMsJs = formatMsJs(targetMs)
                     val wv = webViewRef.get() ?: return
                     val token = nextSingleSeekToken()
                     val job = SingleFramePrefetchJob(targetMs = targetMs, token = token)
@@ -1210,7 +1254,7 @@ object StudioGpuEffects {
                             job.latch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token) : '1';"
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMsJs, false, $token) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 2) return@evaluateJavascript
@@ -1225,13 +1269,13 @@ object StudioGpuEffects {
                     }
                 }
 
-                private fun awaitSinglePrefetchOrFallback(globalMs: Long): Boolean {
+                private fun awaitSinglePrefetchOrFallback(globalMs: Double): Boolean {
                     val job = activeSinglePrefetch ?: return false
                     activeSinglePrefetch = null
                     val completed = job.latch.await(10, TimeUnit.SECONDS)
                     pendingSeekCallbacks.remove(job.token)
                     if (!completed || job.error.get() != null) return false
-                    if (abs(job.targetMs - globalMs) > 1L) return false
+                    if (kotlin.math.abs(job.targetMs - globalMs) > 1.5) return false
                     if (!job.unchanged.get()) {
                         var toDrain = 1
                         synchronized(frameLock) {
@@ -1247,7 +1291,7 @@ object StudioGpuEffects {
                         runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
                         hasRenderedOverlayFrame = true
                     }
-                    lastSeekMs = globalMs.toDouble()
+                    lastSeekMs = globalMs
                     return true
                 }
 
@@ -1400,6 +1444,8 @@ object StudioGpuEffects {
                 }
 
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+                    val localMsDouble = presentationTimeUs.coerceAtLeast(0L).toDouble() / 1000.0
+                    val globalMsDouble = localMsDouble + timeOffsetMs.toDouble()
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
 
@@ -1430,9 +1476,7 @@ object StudioGpuEffects {
                         return
                     }
 
-                    val frameIndex = kotlin.math.round(
-                        (presentationTimeUs.toDouble() / 1_000_000.0) * safeFps.toDouble(),
-                    ).toInt().coerceAtLeast(0)
+                    val frameIndex = resolveFrameIndexForPtsUs(presentationTimeUs)
                     val mbCfg = motionBlur
                     val useMotionBlur = mbCfg != null &&
                         mbCfg.enabled &&
@@ -1532,12 +1576,12 @@ object StudioGpuEffects {
                                 waitJsFrame(globalMs)
                                 staticPainted = true
                             }
-                        } else if (lastSeekMs.isNaN() || kotlin.math.abs(globalMs.toDouble() - lastSeekMs) > 1e-4) {
+                        } else if (lastSeekMs.isNaN() || kotlin.math.abs(globalMsDouble - lastSeekMs) > 1e-4) {
                             val usedSinglePrefetch = !useBitmapAlphaOverlay && !transparentBackground &&
-                                awaitSinglePrefetchOrFallback(globalMs)
+                                awaitSinglePrefetchOrFallback(globalMsDouble)
                             if (!usedSinglePrefetch) {
-                                waitJsFrame(globalMs.toDouble())
-                                lastSeekMs = globalMs.toDouble()
+                                waitJsFrame(globalMsDouble)
+                                lastSeekMs = globalMsDouble
                             }
                         }
                         if (!useBitmapAlphaOverlay && !staticSinglePaint && !transparentBackground) {

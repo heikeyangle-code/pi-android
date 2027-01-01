@@ -971,4 +971,135 @@ internal object StudioBinaryDemuxer {
             }
         }
     }
+
+    /**
+     * Converts raw DTS-ordered container sample timestamps (which may be non-monotonic due to
+     * B-frame pyramids) into a strictly ascending, deduplicated timeline PTS array in microseconds.
+     */
+    internal fun normalizeClipPtsUs(
+        rawSamplePtsUs: List<Long>,
+        inUs: Long,
+        endUs: Long?,
+        clipStartTimelineUs: Long,
+    ): LongArray {
+        if (rawSamplePtsUs.isEmpty()) return LongArray(0)
+        val sorted = ArrayList<Long>(rawSamplePtsUs.size)
+        for (p in rawSamplePtsUs) {
+            if (p >= 0L) sorted.add(p)
+        }
+        if (sorted.isEmpty()) return LongArray(0)
+        sorted.sort()
+        val dedup = ArrayList<Long>(sorted.size)
+        var prev = Long.MIN_VALUE
+        for (p in sorted) {
+            if (p != prev) {
+                dedup.add(p)
+                prev = p
+            }
+        }
+        val baseUs = if (inUs > 0L) inUs else dedup.first()
+        val maxUs = if (endUs != null) {
+            if (inUs > 0L) endUs else baseUs + endUs
+        } else {
+            null
+        }
+        val out = ArrayList<Long>(dedup.size)
+        for (p in dedup) {
+            if (inUs > 0L && p < inUs) continue
+            if (maxUs != null && p > maxUs) break
+            out.add(clipStartTimelineUs + (p - baseUs).coerceAtLeast(0L))
+        }
+        return out.toLongArray()
+    }
+
+    /**
+     * Zero-decode metadata-only PTS scan using Android `MediaExtractor` (`sampleTime` + `advance()`
+     * without reading any payload bytes). Returns the exact sorted timeline PTS table for sequential
+     * 1x real-footage clips so Unified WebCodecs + Tile Atlas can emit 1:1 native VFR timestamps
+     * with zero dropped frames and zero duplicate frames.
+     */
+    internal fun extractTimelineVideoPtsUs(
+        context: Context,
+        baseDir: File?,
+        sortedClipPairs: List<Pair<StudioTimelineIr.VideoClipIr, StudioSmartPlanner.StreamProbe?>>,
+        totalDurationMs: Long,
+        requestCwd: String? = MediaPathResolver.currentRequestCwd(),
+    ): LongArray? {
+        if (sortedClipPairs.isEmpty()) return null
+        val appContext = context.applicationContext
+        val combined = ArrayList<Long>(512)
+        val maxSamplesPerClip = 120_000
+        var lastCombinedPts = Long.MIN_VALUE
+        for ((clip, probe) in sortedClipPairs) {
+            if (clip.isImage) return null
+            val uri = try {
+                MediaPathResolver.withRequestCwd(appContext, requestCwd) {
+                    StudioSmartPlanner.resolveMediaUri(appContext, baseDir, clip.src)
+                }
+            } catch (_: Throwable) {
+                return null
+            }
+            val inUs = clip.inMs.coerceAtLeast(0L) * 1000L
+            val clipDurMs = when {
+                clip.outMs != null && clip.outMs > clip.inMs -> clip.outMs - clip.inMs
+                clip.durationMs != null && clip.durationMs > 0L -> clip.durationMs
+                probe != null && probe.durationMs > clip.inMs -> probe.durationMs - clip.inMs
+                else -> totalDurationMs
+            }.coerceAtLeast(1L)
+            val endUs = if (inUs > 0L) inUs + clipDurMs * 1000L else clipDurMs * 1000L
+            val scanStopUs = endUs + 2_000_000L
+            val rawPts = ArrayList<Long>(256)
+            val ext = MediaExtractor()
+            try {
+                if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    ext.setDataSource(uri.path!!)
+                } else {
+                    ext.setDataSource(appContext, uri, null)
+                }
+                var vTrack = -1
+                for (i in 0 until ext.trackCount) {
+                    val m = ext.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (m.startsWith("video/")) {
+                        vTrack = i
+                        break
+                    }
+                }
+                if (vTrack < 0) return null
+                ext.selectTrack(vTrack)
+                if (inUs > 0L) {
+                    ext.seekTo((inUs - 1_500_000L).coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                } else {
+                    ext.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                }
+                var count = 0
+                while (count < maxSamplesPerClip) {
+                    val ts = ext.sampleTime
+                    if (ts < 0L) break
+                    rawPts.add(ts)
+                    count++
+                    if (ts > scanStopUs) break
+                    if (!ext.advance()) break
+                }
+            } catch (_: Throwable) {
+                return null
+            } finally {
+                runCatching { ext.release() }
+            }
+            val clipStartUs = clip.timelineStartMs.coerceAtLeast(0L) * 1000L
+            val normalized = normalizeClipPtsUs(
+                rawSamplePtsUs = rawPts,
+                inUs = inUs,
+                endUs = endUs,
+                clipStartTimelineUs = clipStartUs,
+            )
+            if (normalized.isEmpty()) return null
+            for (p in normalized) {
+                if (p > lastCombinedPts) {
+                    combined.add(p)
+                    lastCombinedPts = p
+                }
+            }
+        }
+        return if (combined.size >= 2) combined.toLongArray() else null
+    }
 }

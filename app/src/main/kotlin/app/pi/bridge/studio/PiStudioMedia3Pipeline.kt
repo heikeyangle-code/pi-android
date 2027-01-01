@@ -64,6 +64,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 
@@ -603,6 +604,75 @@ internal object StudioMedia3Pipeline {
         }
         val useSpanRawPassthrough = useUnifiedChromiumVideo && spanPlan != null && spanPlan.hasRawVideoSpans
 
+        // When the caller did not explicitly override fps, preserve the source video's nominal fps
+        // (e.g. 60fps phone footage must not be silently halved to default 30fps).
+        val effectiveUnifiedFps = if (useUnifiedChromiumVideo && !ir.hasExplicitFps) {
+            val probedFps = sortedClipPairs
+                .firstOrNull { !it.first.isImage && (it.second?.frameRate ?: 0f) > 1f }
+                ?.second
+                ?.frameRate
+            if (probedFps != null && probedFps.isFinite() && probedFps > 1f) {
+                probedFps.roundToInt().coerceIn(1, 120)
+            } else {
+                ir.fps
+            }
+        } else {
+            ir.fps
+        }
+
+        // Native VFR PTS preservation for sequential 1x SDR real-footage clips (<=1080p) when the
+        // target fps matches the source (or was not explicitly overridden): feed Media3 the real
+        // video sequence without setFrameRate() and drive WebView/Tile Atlas with the exact
+        // pre-scanned source PTS table so output matches main's 0-drop / 0-duplicate smoothness.
+        val canUseNativeVfrVideoTrack = useUnifiedChromiumVideo &&
+            !motionBlurEnabled &&
+            segmentOffsetMs == 0L &&
+            segmentDurationMs == ir.durationMs &&
+            sortedClipPairs.isNotEmpty() &&
+            run {
+                var cursorCheckMs = 0L
+                var allOk = true
+                for ((clip, probe) in sortedClipPairs) {
+                    if (clip.isImage || clip.loop || probe == null || !probe.valid || !probe.hasVideo) {
+                        allOk = false
+                        break
+                    }
+                    if (abs(clip.speed - 1f) >= 0.01f || clip.speedSegments.isNotEmpty()) {
+                        allOk = false
+                        break
+                    }
+                    // Keep 4K on single-decoder clock track to avoid 2x 4K HW decoder contention.
+                    if (probe.width.toLong() * probe.height.toLong() > 1920L * 1080L * 11L / 10L) {
+                        allOk = false
+                        break
+                    }
+                    if (ir.hasExplicitFps && probe.frameRate > 1f &&
+                        abs(probe.frameRate - ir.fps.toFloat()) > ir.fps.toFloat() * 0.15f
+                    ) {
+                        allOk = false
+                        break
+                    }
+                    val startMs = clip.timelineStartMs.coerceAtLeast(0L)
+                    if (abs(startMs - cursorCheckMs) > 2L) {
+                        allOk = false
+                        break
+                    }
+                    cursorCheckMs = startMs + effectiveClipDurationMs(clip, probe)
+                }
+                allOk && abs(cursorCheckMs - ir.durationMs) <= 60L
+            }
+        val nativeVfrFrameTimesUs = if (canUseNativeVfrVideoTrack) {
+            StudioBinaryDemuxer.extractTimelineVideoPtsUs(
+                context = context,
+                baseDir = baseDir,
+                sortedClipPairs = sortedClipPairs,
+                totalDurationMs = ir.durationMs,
+            )
+        } else {
+            null
+        }
+        val useNativeVfrVideoTrack = nativeVfrFrameTimesUs != null && nativeVfrFrameTimesUs.size >= 2
+
         val videoLanes = if (useUnifiedChromiumVideo) emptyList() else assignVideoOverlayLanes(ir.videoClips, plan.clipProbes)
         val hasCustomRect = !useUnifiedChromiumVideo && ir.videoClips.any { !isFullFrameRect(it.rect) }
         val useMultiTrackCompositor = !container.isAudioOnly &&
@@ -622,7 +692,7 @@ internal object StudioMedia3Pipeline {
                 StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
             }
         } else if (useUnifiedChromiumVideo) {
-            if (useSpanRawPassthrough) {
+            if (useSpanRawPassthrough || useNativeVfrVideoTrack) {
                 // Level 1 Span-Aware Smart Rendering: feed Media3 hardware-decoded real video frames
                 // (with blank clock padding for any gaps before/after clips) so clean footage spans
                 // bypass WebView + WebCodecs completely at 120-180fps hardware speed!
@@ -675,7 +745,7 @@ internal object StudioMedia3Pipeline {
                     EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
                         .addItem(
                             EditedMediaItem.Builder(clockItem)
-                                .setFrameRate(ir.fps)
+                                .setFrameRate(effectiveUnifiedFps)
                                 .setRemoveAudio(true)
                                 .build(),
                         )
@@ -946,10 +1016,14 @@ internal object StudioMedia3Pipeline {
                     clips = ir.videoClips,
                     probes = plan.clipProbes,
                 )
-                val estTotalFrames = max(
-                    1,
-                    ((segmentDurationMs.coerceAtLeast(100L) * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
-                )
+                val estTotalFrames = if (useNativeVfrVideoTrack && nativeVfrFrameTimesUs != null) {
+                    nativeVfrFrameTimesUs.size
+                } else {
+                    max(
+                        1,
+                        ((segmentDurationMs.coerceAtLeast(100L) * effectiveUnifiedFps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
+                    )
+                }
                 onWebViewEffectAttached?.invoke()
                 globalVideoEffects.add(
                     StudioGpuEffects.WebViewOesCompositeEffect(
@@ -963,7 +1037,7 @@ internal object StudioMedia3Pipeline {
                         staticFadeInMs = 0L,
                         staticFadeOutMs = 0L,
                         transparentBackground = false,
-                        fps = ir.fps,
+                        fps = effectiveUnifiedFps,
                         totalFrames = estTotalFrames,
                         bgColorArgb = ir.backgroundColorArgb,
                         outputWidth = ir.width,
@@ -972,6 +1046,7 @@ internal object StudioMedia3Pipeline {
                         activeRangesMs = if (useSpanRawPassthrough && spanPlan != null) spanPlan.chromiumActiveRangesMs else emptyList(),
                         motionBlur = ir.motionBlur,
                         onFrameProgress = onWebViewFrameProgress,
+                        nativeFrameTimesUs = if (useNativeVfrVideoTrack) nativeVfrFrameTimesUs else null,
                     ),
                 )
                 // Any global Media3 finishing effects (e.g. .cube LUT / grade) apply cleanly on top
