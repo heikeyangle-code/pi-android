@@ -1145,6 +1145,13 @@ internal object StudioBinaryDemuxer {
                         lastEmitted = p
                     }
                 }
+                // Guard against containers whose audio track outlasts the video stream
+                // (e.g. 10s audio, 8s video): fill any >2-frame gap before ivEnd at fallbackFps
+                // so HTML overlays never freeze in the trailing tail.
+                val tailStart = if (lastEmitted >= effectiveStart) lastEmitted + minStepUs else effectiveStart
+                if (tailStart + minStepUs < ivEnd) {
+                    emitCfrRange(tailStart, ivEnd)
+                }
             }
             cursorUs = ivEnd
         }

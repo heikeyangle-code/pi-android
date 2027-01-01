@@ -922,4 +922,39 @@ class StudioUnifiedWebCodecsTest {
         assertTrue(js.contains("if (!cfg)"))
         assertTrue(js.contains("await loadConfig();"))
     }
+
+    @Test
+    fun `StudioBinaryDemuxer composeTimelineVfrPtsUs fills truncated video tail without adding extra frames to normal clips`() {
+        // Case A: normal 30fps clip covering [0, 100ms) with last frame at 66.667ms -> no extra CFR ticks
+        val normalPts = longArrayOf(0L, 33_333L, 66_667L)
+        val normalOut = StudioBinaryDemuxer.composeTimelineVfrPtsUs(
+            totalDurationUs = 100_000L,
+            fallbackFps = 30,
+            vfrIntervals = listOf(
+                StudioBinaryDemuxer.VfrTimelineInterval(
+                    startUs = 0L,
+                    endUs = 100_000L,
+                    ptsUs = normalPts,
+                ),
+            ),
+        )
+        assertArrayEquals(normalPts, normalOut)
+
+        // Case B: container claims 300ms (audio longer than video), video stops at 66.667ms -> tail filled cleanly
+        val shortOut = StudioBinaryDemuxer.composeTimelineVfrPtsUs(
+            totalDurationUs = 300_000L,
+            fallbackFps = 30,
+            vfrIntervals = listOf(
+                StudioBinaryDemuxer.VfrTimelineInterval(
+                    startUs = 0L,
+                    endUs = 300_000L,
+                    ptsUs = normalPts,
+                ),
+            ),
+        )
+        assertTrue("Truncated tail must keep advancing past 200ms", shortOut.last() >= 200_000L)
+        for (i in 1 until shortOut.size) {
+            assertTrue("PTS must strictly ascend at $i", shortOut[i] > shortOut[i - 1])
+        }
+    }
 }
