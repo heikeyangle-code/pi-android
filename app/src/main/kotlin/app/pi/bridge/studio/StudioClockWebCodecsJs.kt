@@ -482,8 +482,8 @@ internal object StudioClockWebCodecsJs {
     // GPU ImageBitmap via OffscreenCanvas.transferToImageBitmap() and immediately closed before
     // returning, eliminating Android TextureOwner/CodecImage shared-slot aliasing & pool deadlocks.
     var MAX_LIVE_VIDEO_FRAMES = 0;
-    var MAX_IN_FLIGHT_CHUNKS = 14;
-    var MAX_DECODED_QUEUE = 28;
+    var MAX_IN_FLIGHT_CHUNKS = 32;
+    var MAX_DECODED_QUEUE = 40;
     var decodedQueue = [];
     var captureCanvas = null;
     var captureCtx = null;
@@ -708,7 +708,7 @@ internal object StudioClockWebCodecsJs {
       var writeIdx = 0;
       for (var i = 0; i < inFlightPts.length; i++) {
         var item = inFlightPts[i];
-        if ((fedSeq - item.fedSeq) <= 20) {
+        if ((fedSeq - item.fedSeq) <= 64) {
           inFlightPts[writeIdx++] = item;
         }
       }
@@ -1303,7 +1303,8 @@ internal object StudioClockWebCodecsJs {
       // Frame-count-bounded reorder horizon (~8 frames ahead, capped to [40ms..350ms]) with a
       // hard feed ceiling so HEVC B-frame pyramids resolve cleanly without MediaCodec buffer bloat.
       var bHorizonUs = Math.min(350000, Math.max(40000, Math.round(frameDurUs * 8)));
-      var maxFeedCeilingUs = targetSrcUs + bHorizonUs + Math.round(frameDurUs * 4);
+      // Cover Android H.264 High Profile 16-frame DPB and full 30-frame GOP buffering (Chromium #40857774).
+      var maxFeedCeilingUs = targetSrcUs + Math.max(bHorizonUs, Math.round(frameDurUs * 48));
 
       // Trigger hard seek ONLY on initial seek, true backward timeline seek (loop/scrub), or
       // large forward jump (>3.5s). Never compare targetSrcUs against lastPresentedPtsUs because
@@ -1330,11 +1331,14 @@ internal object StudioClockWebCodecsJs {
           pruneStaleInFlight();
           if (isTargetResolved(targetSrcUs, bHorizonUs)) break;
 
+          var ceilForPush = firstDecodedAfter(targetSrcUs);
+          var needPushToFlush = !hasDecodedAfter(targetSrcUs) ||
+            hasInFlightAtOrBefore(targetSrcUs) ||
+            (ceilForPush > -1e14 && hasInFlightAtOrBefore(ceilForPush - 1));
           var needMoreChunks = !demuxEof && (
             maxFedPtsUs <= targetSrcUs + bHorizonUs ||
             hasDemuxAtOrBefore(targetSrcUs + bHorizonUs) ||
-            !hasDecodedAfter(targetSrcUs) ||
-            (hasInFlightAtOrBefore(targetSrcUs) && maxFedPtsUs < maxFeedCeilingUs)
+            (needPushToFlush && maxFedPtsUs < maxFeedCeilingUs)
           );
           if (needMoreChunks && demuxQueue.length === 0) {
             await fetchNextDemuxBatch(null);
@@ -1347,7 +1351,7 @@ internal object StudioClockWebCodecsJs {
             decoder.state === 'configured' &&
             decoder.decodeQueueSize < MAX_IN_FLIGHT_CHUNKS &&
             decodedQueue.length < MAX_DECODED_QUEUE &&
-            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || ((!hasDecodedAfter(targetSrcUs) || hasInFlightAtOrBefore(targetSrcUs)) && demuxQueue[0].ptsUs <= maxFeedCeilingUs))
+            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || (needPushToFlush && demuxQueue[0].ptsUs <= maxFeedCeilingUs))
           ) {
             var sample = demuxQueue.shift();
             try {

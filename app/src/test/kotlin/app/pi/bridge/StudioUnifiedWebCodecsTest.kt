@@ -967,5 +967,7 @@ class StudioUnifiedWebCodecsTest {
         )
         assertTrue(js.contains("idleSilenceMs >= 350"))
         assertTrue(js.contains("hasInFlightAtOrBefore(targetSrcUs)"))
+        assertTrue(js.contains("MAX_IN_FLIGHT_CHUNKS = 32"))
+        assertTrue(js.contains("Math.round(frameDurUs * 48)"))
     }
 }
