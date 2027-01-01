@@ -1,44 +1,42 @@
 ---
 name: media-audio-sfx
-description: Local sound effects (19 bundled offline MP3s), BGM & voiceover mixing, auto-ducking & explicit duckWindows, loudness analysis (ITU-R BS.1770-5 LUFS / BPM / beats), and HyperFrames CSS/SVG visual look recipes on Pi Android.
+description: Local media, sound effects, music, voiceover, beats, loudness, audio mixing/FX chains, colour grading and real-time video treatments for HyperFrames on Pi Android. Also for footage that looks dark, flat or dull, or should be stylized or hidden.
 ---
 
-# Audio, SFX, Mixing & Visual Styling (Local On-Device)
+# Media in HyperFrames
 
-Everything here runs **100% locally on Android** via `media_library`, `studio`, and `pimedia` — no cloud login, no credits, no paid API required.
+Media lands as a local project file under `assets/`; renders never fetch from the network. On Pi Android, all media discovery, sound effects, beat/loudness analysis, colour grading (`hf-color-grading.js`), visual treatments (`hf-vfx.js`), and 15-effect Web Audio FX chains (`hf-audio-fx.js`) run 100% locally on-device via `pimedia`.
 
-## 1. 19 Bundled Offline Sound Effects (SFX)
+## Where it comes from
 
-List all bundled MP3s or resolve their exact filesystem path on either Ubuntu PRoot or Termux:
+| Need | Local tool on Pi Android |
+| --- | --- |
+| Device photos, videos, audio | `pimedia media find --type <image\|video\|audio> [--query q]` / `pimedia media browse` / `pimedia media import <uri> --out assets/...` |
+| Sound effects (`sfx`) | 19 bundled offline MP3s: `pimedia sfx list`, `pimedia sfx path <name>` (copy into `assets/sfx/`), or local audio via `pimedia media find --type audio` |
+| Music (`bgm`) & Voiceover (`voice`) | User-supplied or device audio files (`pimedia media find --type audio`), copied into `assets/` |
+| Beats, BPM, speech & loudness | `pimedia beats <file> --json` / `pimedia audio <file> --json` |
+| Scene cuts & exact frames | `pimedia measure cuts <video>` / `pimedia measure frames <video> --range a,b --every 0.5s` |
+| Grades, LUTs, looks & VFX | HTML `data-color-grading` / `--hf-color-grading-*` and `data-vfx` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`) |
+| Audio mixing, ducking & FX chains | `<audio>` `data-volume`, `data-fade-in`/`data-fade-out`, `data-duck`, `data-fx-chain` (15 Web Audio effects), and `<hf-audio-group>` buses (`hf-audio-fx.js`) |
+| Cutouts & logos | Pre-cut transparent PNG/WebM assets or real brand assets in `assets/` (never redraw real logos by hand) |
 
-```bash
-pimedia sfx list
-pimedia sfx path whoosh-cinematic
-```
+## Looks on real footage
 
-Included effects (`assets/sfx/manifest.json`):
-- **Transitions & Impacts**: `whoosh`, `whoosh-short`, `whoosh-cinematic`, `impact-bass-1`, `impact-bass-2`, `riser`
-- **UI & Micro-interactions**: `click`, `click-soft`, `key-press`, `typing`, `pop`, `ping`, `chime`, `notification`, `sparkle`, `error`
-- **Glitch**: `glitch-1`, `glitch-2`, `glitch-3`
+Feedback that footage is dark, flat or dull, should feel retro or printed, needs a face hidden, or needs a reveal is media intent. Inspect the real `<img>`/`<video>`, pick one intent, and follow `references/media-treatments.md` and `references/grading.md`; author `data-color-grading` / `data-vfx` attributes directly in HTML, never a CSS filter stand-in.
 
-Place directly inside HyperFrames HTML (`<audio src="<resolved-path>" data-start="1.2s" data-volume="0.6">`) or Media3 Timeline JSON `audioTracks`.
+## Offer once, never add silently
 
-## 2. Audio Analysis & Media3 Hardware Mixing (Loudness, Beats, Ducking)
+Scan a piece you build or review once for concrete gaps (on-screen text with no voiceover, emoji standing in for icons, placeholder images, silent cuts, 10 s+ with no music, a colour cast) and offer the fixes in one ask. No signal, no suggestion; respect "leave it".
 
-Use `media_library` `action: "analyze_audio"` (or `pimedia media analyze-audio <path>`):
-- Measures ITU-R BS.1770-5 integrated LUFS, LRA, 4x oversampled True-Peak (dBTP), speech/silence intervals (music-aware VAD), waveform peaks, and Spectral-Flux BPM + beat timestamps.
-- Feed detected `beats` into cut timing or beat-synced HyperFrames blocks.
-- On BGM tracks in `studio`, use `autoDuck: true` or pass explicit `duckWindows: [[startMs, endMs], ...]` (directly from `analyze_audio` `speechRanges`) so Media3's native PCM audio processor smoothly ducks music under dialogue.
+## Where to look
 
-## 3. Visual Looks & Treatments (Standard Web in HyperFrames)
-
-- Do **not** rely on proprietary video-editor grading shaders — compose visual looks (warm/cool tones, duotone, film grain, halftone, CRT, vignettes, soft glow, masks, reveals, captions) directly inside HyperFrames HTML using standard CSS (`filter`, `mix-blend-mode`, `backdrop-filter`, radial gradients), SVG `<filter>` / `<feColorMatrix>`, Canvas, or WebGL shaders.
-- Consult the bundled craft references below for design ratios, contrast balance, and pacing.
-
-## Bundled Craft References
-
-- `audio/references/sfx.md` — SFX spotting, timing, and layering levels
-- `audio/references/bgm.md` — Music pacing, looping, and fade curves
-- `audio/references/captions/authoring.md`, `motion.md`, `transcript-handling.md` — Caption design & timing
-- `references/audio.md` / `references/mixing.md` — Gain staging, ducking, and multi-track balance
-- `references/grading.md` / `references/media-treatments.md` / `references/media-treatment-recipes.md` — Visual styling concepts & treatment design notes
+| Task | Read |
+| --- | --- |
+| Grading, LUTs, colour attributes | `references/grading.md` |
+| Voiceover, music, sound effects, captions | `references/audio.md` |
+| Bundled SFX catalog & cue craft | `audio/references/sfx.md` |
+| Music pacing & beat sync | `audio/references/bgm.md` |
+| Caption timing & authoring | `audio/references/captions/authoring.md` |
+| Treatments, realtime effects, overlays, reveals | `references/media-treatments.md` |
+| Treatment recipes | `references/media-treatment-recipes.md` |
+| Fades, gain, ducking, automation, 15 audio FX, buses | `references/mixing.md` |

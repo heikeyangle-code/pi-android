@@ -1,9 +1,10 @@
 # Media treatment recipes
 
-These are optional design seeds for visual looks. Read the shared policy in
-`media-treatments.md` and translate the tonal/effect intent into standard Web
-CSS (`filter`, `mix-blend-mode`), SVG filters, or bundled registry overlays
-(`pimedia catalog --query "grain|light-leak|glitch"`), as detailed in `grading.md`.
+These are optional tested seeds, not the complete capability surface. Read the
+shared policy and choose one relevant section through `media-treatments.md`.
+Agents may modify or combine a seed with compatible canonical controls after
+inspecting the media, or assemble a bespoke payload from
+HTML `data-color-grading` / `data-vfx` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`) when no seed fits.
 
 ## Natural Portrait
 
@@ -70,7 +71,9 @@ top-level keys. A tuned Natural Portrait payload looks like this:
 }
 ```
 
-Translate these tonal bounds into standard CSS `filter` / SVG `<feColorMatrix>` / subtle radial-gradient vignette layers on Pi Android (`grading.md`), and compare candidates side-by-side using `pimedia still --at t1,t2 -o verify/`.
+Use the same nested shape in `grade-compare` candidate files. `adjust` owns
+tonal/color controls, `details` owns vignette/grain, and `effects` owns blur,
+pixelate, chroma bleed, and the advanced treatment primitives below.
 
 During the common comparison, reject any result that makes skin implausible,
 loses highlight detail, flattens or desaturates dark skin, or casts clothing and
@@ -770,7 +773,20 @@ Choose the algorithm by visible intent:
 - `sierra`, `sierra-lite`, `two-row-sierra`: progressively different
   speed/texture tradeoffs; use only after comparing frames.
 
-On Pi Android, build ordered/halftone/dithered looks in deterministic HTML5 Canvas or WebGL inside HyperFrames (driven by `hf-seek`), or reference a pre-processed video clip directly on `<video src="...">`.
+Run the exact processor and register its output through the existing media
+ledger/cache:
+
+```bash
+node <SKILL_DIR>/scripts/dither.mjs \
+  --input .media/videos/video_001.mp4 \
+  --out .media/generated/video_001.atkinson.mp4 \
+  --algorithm atkinson \
+  --palette '#17121a,#824c50,#e09873,#f7ddb1' \
+  --point-size 3
+
+pimedia media find --query "<need>"   # or: pimedia sfx list
+  --from .media/generated/video_001.atkinson.mp4 --type video --project .
+```
 
 Use the registered output path on a real `<img>` or `<video>`. Keep text,
 captions, logos, and interface graphics outside the processed media. For a
@@ -804,11 +820,13 @@ Use for a social introduction, speaker emphasis, chapter punctuation, sports
 or creator beat, or a scrapbook/editorial hold. This requires a real alpha
 matte; decoration may not conceal a poor subject edge.
 
-Extract the exact deterministic source frame with `media_library` `frames` (`exact: true`), pair it with a user-supplied transparent foreground cutout PNG (`.png` with alpha), and install the dressing overlay block offline:
+Extract the exact deterministic source frame first, then remove its background:
 
 ```bash
-pimedia media frames <source-video> --timestamps-ms 6000 --exact
-pimedia add freeze-frame-dressing
+ffmpeg -ss <seconds> -i <source-video> -frames:v 1 -y .media/generated/freeze-source.png
+# Use a pre-cut transparent PNG/WebM asset in assets/
+  -o .media/generated/freeze-cutout.png --json
+pimedia add freeze-frame-dressing --no-clipboard
 ```
 
 Add the transparent result as a direct-root timed media layer and insert the

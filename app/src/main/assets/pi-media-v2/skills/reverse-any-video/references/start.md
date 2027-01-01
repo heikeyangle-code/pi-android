@@ -1,6 +1,6 @@
 # Opening & Delivering a Reverse Project (Pi Android)
 
-Reversing a reference video on Pi Android runs **100% locally on-device** using `media_library` and `studio` — no cloud account, no credits, no desktop Framey server required.
+Reversing a reference video on Pi Android runs **100% locally on-device** using `media_library` and `studio` — no cloud account, no credits, no desktop desktop Studio server required.
 
 ## 1. Set Up the Project Cleanly
 
@@ -14,17 +14,17 @@ Reversing a reference video on Pi Android runs **100% locally on-device** using 
    pimedia init ./rebuilt-video --width <w> --height <h> --fps <fps> --duration <dur>s
    ```
 3. **Extract structural measurements**:
-   - Shot cuts & contact sheet: `pimedia media scene-cuts <video>`
+   - Shot cuts & contact sheet: `pimedia measure cuts <video>`
    - Balanced timeline strip: `pimedia media strip <video> --buckets 12`
-   - Audio loudness, speech intervals, BPM & beats: `pimedia media analyze-audio <video>`
-   - Exact transition/caption frames: `pimedia media frames <video> --timestamps-ms 500,1200,2400 --exact`
+   - Audio loudness, speech intervals, BPM & beats: `pimedia audio <video>`
+   - Exact transition/caption frames: `pimedia measure frames <video> --times 500,1200,2400 --exact`
 
 ## 2. Verify Side-by-Side as You Build
 
 - Run `pimedia check ./rebuilt-video` after every major structural edit to catch missing assets, broken tags, or deprecated fields early.
 - Capture key timestamps with multi-timestamp stills:
   ```bash
-  pimedia still ./rebuilt-video --at 0.5s,2.0s,4.5s -o ./verify-stills
+  pimedia snapshot ./rebuilt-video --at 0.5s,2.0s,4.5s -o ./verify-stills
   ```
 - Compare your rendered stills directly against the reference frames extracted with `media_library` `frames` at the exact same `timeMs` values until typography, ink weight, placement, colors, and pacing match.
 

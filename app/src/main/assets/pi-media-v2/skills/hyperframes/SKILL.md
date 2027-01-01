@@ -1,65 +1,74 @@
 ---
 name: hyperframes
-description: Author and render deterministic HTML/CSS/SVG/GSAP/Lottie/Canvas/WebGL videos on Pi Android's 3-Tier Media3 Hardware + Unified Chromium/WebCodecs HyperFrames v0.10.82 Studio (`studio` tool and `pimedia` CLI). Includes official HyperFrames craft docs, runtimes guide, 13 frame presets, 3 CSS themes, 13 GLSL shader transitions, bundled `@hyperframes/lint`, and 461 bundled offline registry components/blocks/examples.
+description: Read first to make, edit, animate or render any video with HyperFrames (HTML rendered to video), including launch films, explainers, music videos, charts, maps, vertical clips, title cards, captions and overlays. Holds the render contract, the work loop and what each kind of video needs.
 ---
 
-# HyperFrames v0.10.82 on Pi Android Studio
+# HyperFrames
 
-HyperFrames turns a single deterministic `index.html` composition (and optional `[data-composition-src]` sub-compositions) into a frame-accurate hardware-encoded video. On Pi Android, **there is no desktop Framey app, no cloud login, and no telemetry** — **Media3** handles lossless Tier 0 passthrough, Tier 1 hardware video/effects, decoupled multi-track hardware `<audio>` mixing, and `MediaCodec` encoding, while Tier 2 **Unified Chromium + WebCodecs Studio** renders HTML/CSS/SVG/Canvas/WebGL and hardware-decoded `<video>` inside one unified Blink/Skia/Viz render tree (with Span-Aware Smart Rendering automatically fast-pathing pure footage spans and static overlays).
+HyperFrames renders HTML to video by seeking a paused timeline frame by frame, so every render is identical. Use it unless another framework or a plain recording is asked for. On Pi Android, run the local CLI as `pimedia <command>` (100% offline hardware WebCodecs + Media3 pipeline; run `pimedia --help` for commands).
 
-## Authoring Contract (Deterministic & Seek-Driven)
+`index.html` is the root composition: it declares the video's variables and mounts one scene per sub-composition from `compositions/`. Media and fonts live in `assets/`. A new project: `pimedia init <dir>` (bare slug scaffolds `videos/<slug>/`). A website as the subject: use local screenshots/assets (via workspace or `pimedia media`).
 
-1. **Root composition & sub-compositions (`[data-composition-src]`)**:
-   - Declare root `<div data-composition-id="root" data-width="1080" data-height="1920" data-fps="30" data-duration="10s">` (seconds like `8s`, `mm:ss`, or `8000ms`), plus optional `data-bg="#0A0A0C"`.
-   - Split multi-scene projects cleanly into `compositions/*.html` files wrapped in `<template>` and mounted via `<div data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0s" data-duration="4s">`. Relative timing (`data-start="scene-1"`, `data-start="scene-1 + 0.5s"`, `data-start="scene-1 - 0.25s"`), scoped CSS/JS, SVG ID collision isolation, `data-hidden`, and `data-playback-start` are resolved automatically at compile time.
-   - Declare editable variables with `data-composition-variables='[{"id":"accent","default":"#ff5500"}]'` and override per-mount via `data-variable-values='{"accent":"#00d4ff"}'` or CLI `--vars`. Variables bind to both `var(--accent)` / `var(--hf-accent)`, `data-var-text`, `data-var-src`, and `window.__hyperframes.getVariables()`.
-2. **Real media layers (`<video>` and `<audio>`)**:
-   - Place `<video src="..." data-start="0s" data-in="1s" data-out="5s" data-playback-rate="1.0" data-volume="1.0" data-has-audio="true">` (also supports `data-media-start`, `data-playback-start`, `data-hidden`) and `<audio id="..." src="..." data-start="0s" data-duration="10s" data-playback-rate="1.0" data-volume="0.5" data-fade-in="400ms" data-fade-out="600ms" data-auto-duck="true" loop>`. Keep `data-volume` between `0` and `3.98` (`1.0 = 0 dB`, `3.98 = +12 dB`).
-   - **Web Audio DSP & Groups**: Official `data-fx-chain` (EQ, compressor, reverb, delay, filter, gain, etc.), `fx.*` `data-automation` lanes, `<hf-audio-group id="...">` / `data-audio-group="..."` buses, and root master bus `data-fx-chain` are natively baked offline via Chromium `OfflineAudioContext` + bundled upstream `hf-audio-fx.js`, then mixed sample-accurately by Media3.
-   - **Unified HTML & `<video>` compositing**: In Tier 2 (`tier2_hyperframes_oes`), `<video>` is hardware-decoded via Chromium WebCodecs directly inside the unified Blink/Skia/Viz render tree, while Media3 handles decoupled multi-track hardware audio mixing and hardware video encoding. Place HTML/CSS/SVG/Canvas/WebGL freely behind, between, or above `<video>` with arbitrary `z-index`, full native CSS `transform` (2D/3D + `perspective`), `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path`, `mask-image`, `border-radius`, `box-shadow`, WebGL `texImage2D(video)`, `<script src="/pi-runtime/shader-transitions.js"></script>` (13 official GLSL transitions via `window.HyperFramesShaderTransitions`), WebGL VFX (`data-vfx-chain`: `fractalNoise`, `displacementMap`, `lumaMatte`, `noise`, `waveWarp`), WebGL Color Grading (`data-color-grading` / `data-color-group` / `<hf-color-group>` with wheels, RGB/Hue curves, secondary HSL, 3D `.cube` LUTs, blur/bloom/grain), and GL FBO sub-frame motion blur (`data-motion-blur="on"`, `data-motion-blur-shutter`, `data-motion-blur-samples`).
-   - You can also omit `<video>` from HTML and pass Tier 1 `clips` (plus `audioTracks`/`effects`/`audioEffects`) alongside `htmlPath`/`html` in one `studio` spec for Hybrid rendering (when Media3-only clip effects such as `.cube` LUTs or `blur_bg` are used, set `background: transparent` on `html`, `body`, and `[data-composition-id]`).
-   - Local relative files, `/sdcard/...`, workspace paths, and `content://` MediaStore URIs all work. Prefer local/offline scripts over `https://` CDN links so mobile renders never stall on flaky networks.
-3. **Deterministic animation protocols (no `requestAnimationFrame` clock loops!)**:
-   Pi Studio waits for `document.fonts.ready`, `<img>` decoding, Three.js `DefaultLoadingManager`, D3 `window.__hfD3`, dotLottie `isLoaded`, active `.cube` LUTs, and `window.__hf.buildReady` before frame 0, then seeks every frame deterministically via all official HyperFrames hooks:
-   - **GSAP**: `window.gsap.globalTimeline` and per-scene `window.__timelines["<composition-id>"]` (automatically offset by each scene's `data-start` + `data-playback-start`), with official `wiggle(n, type, amplitude)` ease patched automatically.
-   - **CSS `@keyframes` / Web Animations API & SVG SMIL**: `document.getAnimations()` and SVG `<animate>`/`<animateTransform>`/`<animateMotion>`/`<set>` are paused and seeked to exact local clip time.
-   - **Custom Canvas / Three.js / WebGL / Generative**: Listen to `window.addEventListener("hf-seek", (e) => renderAt(e.detail.time))` (`e.detail.time` in seconds, `e.detail.ms` in ms, plus `e.detail.waitUntil(promise)` for async frames). `THREE.Clock` is patched deterministically; `window.__hf.seek(ms)` / `window.__piSeek(ms)` are also supported.
-   - **Lottie / dotLottie & anime.js v4**: Push paused instances to `window.__hfLottie = [...]` (supports `loop`, hold-last-frame, and dotLottie v2) and `window.__hfAnime = [...]`.
-   - **Official `window.__hyperframes` API**: `getVariables()`, `getDeclaredVariableSources()`, `assetUrl(path)`, `pretext`, `fitTextFontSize(...)`, `registerFrameSource(...)`, `createFilmBridge(...)`, `registerRuntimeDataHandler(...)` / `setRuntimeData(...)` / `clearRuntimeData(...)`.
-   - **Zero-overhead fast paths**: Pages without VFX/color-grading/motion-blur/audio-fx pay zero startup or per-frame overhead for those features; pure top-only static or segmented captions automatically promote to Tier 1.5 Media3 hardware compositing.
-4. **Reuse before hand-building**:
-   - Scaffold a new project offline: `pimedia init ./my-video --width 1080 --height 1920 --duration 8s --theme bold`
-   - Read bundled craft docs anytime: `pimedia docs list` / `pimedia docs motion`
-   - Search the **461 bundled offline** components, blocks, and examples first:
-     `pimedia catalog --query "<effect in English>" --json`
-   - Install offline in ~25 ms:
-     `pimedia add <name> [destDir] --json`
-   - Use bundled CSS themes (`pimedia themes` -> `bold.css`, `editorial.css`, `neutral.css`), the 13 bundled `assets/frame-presets/` skins & fonts, and `pimedia shaders` for the 13 bundled WebGL shader transitions.
+Build what was asked: no voiceover or captions and no new aspect ratio unless the request or the source calls for them; a film over ~15 s that tells something gets music and sound on its visible actions unless the person asked for silence (`references/sound.md`). A new video is 1920×1080 at 30 fps. A question, a hold or a loose idea gets an answer or a proposal, not an edit. Before hand-writing a named effect, transition, caption style, chart or card, search the registry (`/hyperframes-registry`). Any media (footage, voice, music, SFX, grading, audio FX): `/media-audio-sfx`. Show real things from their source (the product's screens, the brand's logo, a real place's imagery); draw only what has none.
 
-## Build, Verify & Render Workflow
+## Contract
 
-1. **Lint, Inspect & Check**: `pimedia lint <projectDir>` runs official bundled `@hyperframes/lint` 100% offline; `pimedia info <projectDir>` summarizes clips/timings (resolving relative `data-start`); `studio` with `action: "check"` (or `pimedia check <projectDir>`) validates HTML, assets, duration, render tier (`tier0_passthrough` / `tier1_media3_hardware` / `tier2_hyperframes_oes`), official `@hyperframes/lint` rules, and upstream Blink visual audits (layout/overlap, WCAG contrast, blank-span, and frozen-motion).
-2. **Visual still verification**: `studio` with `action: "still"` at key `timeMs` timestamps, or batch multiple timestamps via `pimedia still <projectDir> --at 0.5s,1.5s,3.0s -o stills/` — inspect the rendered PNGs before encoding the full video.
-3. **Fast preview**: `studio` with `action: "preview"` (or `pimedia preview <projectDir>`) for a fast 720p hardware MP4 preview.
-4. **Final hardware render**: `studio` with `action: "render"` (or `pimedia render <projectDir> -o out.mp4`) — supports `quality: "fast"|"balanced"|"high"`, `targetSizeMb` (`--target-size-mb`), `vars` (`--vars`), `verifyFrames: [500, 3000, 7000]`, and `saveToGallery: true`.
-5. **PDF decks / posters**: `studio` with `action: "pdf"` (or `pimedia pdf <htmlPath> -o deck.pdf`).
+`pimedia check <project>` (and `pimedia lint <project>` offline) reports most violations with a `Fix:` line.
 
-## Official Craft References & Companion Skills (Bundled Locally)
+1. Every timed element has `class="clip"`, `data-start` and `data-duration` in seconds, and shows over `[start, start + duration)`: land an end state just before its end. `data-track-index` is only a lane (clips that never overlap share one: `references/format.md`); paint order is `z-index`.
+2. The video's length is the root's `data-duration`: overrun is cut, an early end holds the last frame.
+3. Each composition builds one paused timeline and registers it after its tweens: `window.__timelines["<data-composition-id>"] = tl`.
+4. No `Date.now()`, unseeded `Math.random()`, network fetches, timers or `repeat: -1`. Everything visible is a function of timeline time.
+5. Never tween `display`, `visibility` or `autoAlpha` on a `.clip`; animate a child. Nested layers hide by `autoAlpha`, not `visibility`.
+6. No CSS `transform` on an element GSAP transforms; animate transforms, not `left`/`top`/`width`/`height`.
+7. Never `play()`, `pause()` or seek media. A `<video>` keeps its sound with `data-has-audio="true"`, else it is `muted`; music, voice, replacement sound and J/L cuts are a separate `<audio>`.
+8. Every `<audio>` has an `id` or it is left out of the mix. No `crossorigin` on media. Time the `<video>`, never its wrapper.
+9. Only the bundled/system fonts (`references/format.md`) resolve by name; any other family needs `@font-face` to a file in `assets/fonts/`.
+10. Asset paths: `assets/...` (no leading `/`), in sub-compositions too.
+11. Grades, grain, blur and vignettes on footage go through HTML `data-color-grading` / `data-vfx` attributes (`/media-audio-sfx`, rendered by bundled `hf-color-grading.js` / `hf-vfx.js`), never CSS filters. A blur that only lasts through a transition may be a CSS filter on the wrapper (HDR renders drop it).
+12. A scene file puts its styles, markup and scripts inside `<template>` and styles its root as `#root`. Intended overflow or overlap: `data-layout-allow-overflow`, `data-layout-allow-overlap`.
 
-| Topic | Reference File / Skill |
+## Keep it editable
+
+Keep the tags you write clean and structured for iterative edits.
+
+- One scene per sub-composition, short readable ids; the root holds only scene hosts, media and audio.
+- Timed elements are written in the HTML, not made by script, each with a stable `id`.
+- Copy, brand colours and swappable media are variables: declare each in `data-composition-variables`, then bind it (`data-var-text`, `data-var-src`, `var(--id)`).
+- One kind per track: `data-track-kind="graphics"` on scene and overlay hosts, `captions` on the one host that holds every caption group.
+- Content stays inside the 90% action-safe box, captions and key text inside 80% title-safe; never draw guide overlays into the frame.
+
+## Work loop
+
+- First, `pimedia memory --json`: the person's standing preferences, kept unless this request differs. When they state one ("always", "never", "from now on"), run `pimedia memory add "<their words>"` and say so.
+- Before design work on a new or resumed project: `pimedia doctor --json`. Verify bundled lint/registry/runtime assets and local bridge availability now, not at render time.
+- An existing project: `pimedia timeline <project>` shows what plays when; before any change, `pimedia history <project> --since mine` (or `pimedia catch-up <project>`) shows what the person changed since your last turn: build on it.
+- A new film over ~15 s that tells something: its type's file (below), then `references/story.md`: three storylines that are three different films, in words only; the person picks unless they asked for the file or no stops. Then `SPEC.md` (`references/spec.md`): every adjective as a number, the defaults banned by name, the shots by frame.
+- After your last edit: `pimedia check <project>` (or `pimedia lint <project>`); fix every error, weigh every warning. A film: `pimedia snapshot <project> --review` and `references/review.md`, ending in `REVIEW.md`. A small edit: snapshot what you changed (`--at`, `--range`) and look before you reply.
+- Render when the person approves the preview, asks for the file or asks for no stops, after your check and review pass; otherwise share the fast preview (`pimedia preview <project>`) or review stills and wait.
+
+## Preview & Delivery on Pi Android
+
+- For fast visual review before final export, render a 720p hardware preview with `pimedia preview <project>` (or keyframe stills with `pimedia snapshot <project> --review`).
+- For final delivery, render with `pimedia render <project> -o <out.mp4>` (pass `--save` or `pimedia media save <out.mp4>` if the user asks to save to Android Gallery).
+- When `pimedia history` or `pimedia catch-up` reports edits by the user since your last turn, build on their edits rather than overwriting them.
+
+## What to read
+
+| The request | Read |
 | --- | --- |
-| Format, scenes, attributes, media | `references/format.md` |
-| Runtimes: GSAP, CSS, WAAPI, SMIL, Lottie, anime.js, Three.js, D3, `hf-seek` | `references/runtimes.md` |
-| Motion: eases, `wiggle()`, titles, cuts, punch-ins, speed ramps, motion blur | `references/motion.md` |
-| Look, palette, typography, reference matching | `references/look.md` |
-| Real places/maps, websites, kinetic type | `references/film.md` |
-| Captions & overlays over talking heads | `references/captions.md`, `references/overlays.md` |
-| Sound design, Web Audio FX & pacing | `references/sound.md`, `/media-audio-sfx` |
-| Story, spec, storyboard & review checklists | `references/story.md`, `references/spec.md`, `references/storyboard.md`, `references/review.md` |
-| Path tracing & WebGL/3D heavy shaders | `references/path-tracing.md` |
-| Video types (launch, explainer, data, music, vertical, 3D, character) | `references/types/*.md` |
-| Official CSS themes & theme contract | `themes/CONTRACT.md`, `themes/{bold,editorial,neutral}.css` |
-| 13 bundled frame presets & caption skins | `assets/frame-presets/*` |
-| Interactive slideshows / presentation decks | `/slideshow` |
-| Porting Remotion / Lottie / Three.js / p5.js projects | `/remotion-to-hyperframes` |
-| Recreating a reference video frame by frame | `/reverse-any-video` |
+| A video to copy or remake | `/reverse-any-video` |
+| Another film's style on a new topic | `references/look.md` |
+| Launch, promo, feature | `references/types/launch.md` |
+| Explainer, tutorial | `references/types/explainer.md` |
+| Music video | `references/types/music.md` |
+| Chart, numbers | `references/types/data.md` |
+| Vertical or social clip | `references/types/vertical.md` |
+| 3D, simulation, generative | `references/types/3d.md` |
+| Character, mascot, story short | `references/types/character.md` |
+| A real place or map; a website, PR or script; kinetic type | `references/film.md` |
+| Captions; cards over a talking head | `references/captions.md`; `references/overlays.md` |
+| Motion: eases, titles, cuts, punch-ins, speed, holds | `references/motion.md` |
+| Scenes, attributes, retiming, media, lint; GSAP, Lottie, 3D, canvas | `references/format.md`; `references/runtimes.md` |
+
+Decks: `/slideshow`. Remotion source: `/remotion-to-hyperframes`. Android device media & Gallery: `/android-media`.

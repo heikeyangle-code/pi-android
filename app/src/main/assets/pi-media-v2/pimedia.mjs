@@ -6,9 +6,9 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
 
@@ -38,6 +38,12 @@ export const BOOLEAN_FLAGS = new Set([
 	"landscape",
 	"no-cache",
 	"no-end",
+	"since-agent",
+	"since-ai",
+	"dry-run",
+	"snapshots",
+	"review",
+	"all",
 	"help",
 	"h",
 ]);
@@ -547,34 +553,230 @@ export const DOC_TOPICS = {
 	"reverse-match": "reverse-any-video/references/match.md",
 };
 
+export const DEFAULT_HYPERFRAMES_CONFIG = {
+	$schema: "https://hyperframes.heygen.com/schema/hyperframes.json",
+	registry: "https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry",
+	paths: {
+		blocks: "compositions",
+		components: "compositions/components",
+		assets: "assets",
+	},
+	media: {
+		autoProxy: true,
+	},
+};
+
+export const PREVIEW_IGNORED_DIRS = new Set([
+	".cache",
+	".git",
+	".hyperframes",
+	".next",
+	".thumbnails",
+	".transcode-cache",
+	".vite",
+	".waveform-cache",
+	".pi",
+	"build",
+	"coverage",
+	"dist",
+	"node_modules",
+	"outputs",
+	"renders",
+]);
+
+export function resolveInitDestDir(rawArg, cwd = process.cwd()) {
+	if (!rawArg) return resolve(cwd);
+	const trimmed = String(rawArg).trim();
+	if (!trimmed) return resolve(cwd);
+	// Bare project slug (e.g. `pimedia init launch-promo`) defaults to `<cwd>/videos/<slug>`
+	// while explicit relative (`./foo`, `a/b`) or absolute paths stay untouched for compatibility.
+	if (!trimmed.includes("/") && !trimmed.includes("\\") && trimmed !== "." && trimmed !== "..") {
+		return resolve(join(cwd, "videos", trimmed));
+	}
+	return resolve(cwd, trimmed);
+}
+
 export function buildScaffoldHtml({ title = "Pi Studio Composition", width = 1080, height = 1920, fps = 30, duration = "5s", themeCss = null } = {}) {
 	const safeTitle = String(title).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+	const numericDur = (() => {
+		const m = String(duration).trim().match(/^([0-9.]+)\s*(ms|s)?$/i);
+		if (!m) return "5";
+		const v = Number(m[1]);
+		if (!Number.isFinite(v) || v <= 0) return "5";
+		return m[2]?.toLowerCase() === "ms" ? String(v / 1000) : String(v);
+	})();
 	const themeLink = themeCss ? `  <link rel="stylesheet" href="./${themeCss}" />\n` : "";
 	return `<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=${width}, height=${height}" />
   <title>${safeTitle}</title>
 ${themeLink}  <style>
+    :root {
+      --ground: #0b0d12;
+      --ink: #f5f7fb;
+      --accent: #7dd3fc;
+      --font-display: system-ui, -apple-system, sans-serif;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { width: ${width}px; height: ${height}px; overflow: hidden; background: #0b0d12; color: #f5f7fb; font-family: system-ui, -apple-system, sans-serif; }
-    .stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 20px; padding: 64px; text-align: center; }
-    .badge { font-size: 24px; letter-spacing: 0.16em; text-transform: uppercase; color: #7dd3fc; opacity: 0; animation: fadeUp 0.6s ease-out 0.15s forwards; }
-    .headline { font-size: 84px; font-weight: 800; line-height: 1.08; opacity: 0; animation: fadeUp 0.7s ease-out 0.35s forwards; }
-    @keyframes fadeUp {
-      from { opacity: 0; transform: translateY(28px); }
-      to { opacity: 1; transform: translateY(0); }
+    html, body {
+      width: ${width}px;
+      height: ${height}px;
+      overflow: hidden;
+      background: var(--ground);
+      color: var(--ink);
+      font-family: var(--font-display);
+    }
+    #root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 20px;
+      padding: 64px;
+      text-align: center;
+    }
+    #title {
+      font-size: 76px;
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
     }
   </style>
 </head>
 <body>
-  <div data-composition-id="root" data-width="${width}" data-height="${height}" data-fps="${fps}" data-duration="${duration}" data-bg="#0b0d12" class="stage">
-    <div class="badge">HyperFrames · Pi Studio</div>
-    <h1 class="headline" data-var-text="title">${safeTitle}</h1>
+  <div
+    id="root"
+    data-composition-id="main"
+    data-start="0"
+    data-duration="${numericDur}"
+    data-width="${width}"
+    data-height="${height}"
+    data-fps="${fps}"
+  >
+    <h1 id="title" class="clip" data-start="0" data-duration="${numericDur}" data-track-index="0" data-var-text="title">${safeTitle}</h1>
   </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    if (window.gsap) {
+      const tl = window.gsap.timeline({ paused: true });
+      tl.fromTo("#title", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.45, ease: "power3.out" }, 0);
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    }
+  </script>
 </body>
 </html>
 `;
+}
+
+function findNearestHyperframesConfig(startDir) {
+	let dir = resolve(startDir);
+	for (let depth = 0; depth < 6; depth++) {
+		const cfgPath = join(dir, "hyperframes.json");
+		if (existsSync(cfgPath)) return { projectRoot: dir, configPath: cfgPath };
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return null;
+}
+
+async function readHyperframesConfig(projectDir) {
+	const cfgPath = join(projectDir, "hyperframes.json");
+	if (!existsSync(cfgPath)) return null;
+	try {
+		return JSON.parse(await readFile(cfgPath, "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+async function recordRegistryItemsInConfig(projectDir, newItems) {
+	if (!projectDir || !newItems.length) return;
+	const cfgPath = join(projectDir, "hyperframes.json");
+	if (!existsSync(cfgPath)) return;
+	try {
+		const raw = await readFile(cfgPath, "utf8");
+		const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+		const existing = Array.isArray(parsed.registryItems) ? parsed.registryItems : [];
+		const byName = new Map(existing.filter((x) => x && x.name).map((x) => [x.name, x]));
+		for (const item of newItems) byName.set(item.name, item);
+		parsed.registryItems = [...byName.values()];
+		await writeFile(cfgPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+	} catch {
+		// Best-effort provenance update; never fail `add`
+	}
+}
+
+async function readHistoryHomeAsync(projectDir) {
+	const idFile = join(projectDir, ".hyperframes", "history-id");
+	const roots = [
+		process.env.HYPERFRAMES_HISTORY_ROOT,
+		process.env.HYPERFRAMES_CACHE_DIR ? join(resolve(process.env.HYPERFRAMES_CACHE_DIR), "history") : null,
+		join(homedir(), ".cache", "hyperframes", "history"),
+	].filter(Boolean);
+	if (existsSync(idFile)) {
+		try {
+			const id = (await readFile(idFile, "utf8")).trim();
+			if (/^[0-9a-f-]{36}$/i.test(id)) {
+				for (const r of roots) {
+					const candidate = join(r, id);
+					if (existsSync(candidate)) return { historyId: id, homeDir: candidate };
+				}
+				return { historyId: id, homeDir: join(roots[0], id) };
+			}
+		} catch {
+			// fall through
+		}
+	}
+	return null;
+}
+
+async function readProjectHistoryEntries(projectDir) {
+	const home = await readHistoryHomeAsync(projectDir);
+	const logPath = home ? join(home.homeDir, "log.jsonl") : null;
+	if (!logPath || !existsSync(logPath)) {
+		return { historyId: home?.historyId || null, entries: [] };
+	}
+	const raw = await readFile(logPath, "utf8");
+	const entries = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const rec = JSON.parse(trimmed);
+			if (rec?.type === "entry" && rec.entry) {
+				entries.push(rec.entry);
+			}
+		} catch {
+			// ignore torn trailing line
+		}
+	}
+	return { historyId: home.historyId, entries };
+}
+
+async function readAppHistoryTurns(projectDir) {
+	const file = join(projectDir, ".hyperframes", "app-history.jsonl");
+	if (!existsSync(file)) return [];
+	const raw = await readFile(file, "utf8");
+	const turns = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const rec = JSON.parse(trimmed);
+			if (rec && typeof rec === "object") turns.push(rec);
+		} catch {
+			// ignore torn line
+		}
+	}
+	return turns;
 }
 
 function compactObject(obj) {
@@ -708,6 +910,94 @@ export async function buildStudioBody(target, flags, readFileFn = readFile) {
 	return { ...baseSpec, ...cliOverrides };
 }
 
+function getMemoryFilePath() {
+	if (process.env.HYPERFRAMES_MEMORY_FILE) return resolve(process.env.HYPERFRAMES_MEMORY_FILE);
+	return join(homedir(), ".hyperframes", "memory.json");
+}
+
+async function readMemoryEntries() {
+	const file = getMemoryFilePath();
+	if (!existsSync(file)) return [];
+	try {
+		const raw = JSON.parse(await readFile(file, "utf8"));
+		const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.entries) ? raw.entries : []);
+		return arr
+			.map((item, idx) =>
+				typeof item === "string"
+					? { index: idx + 1, text: item, createdAt: null }
+					: { index: idx + 1, text: String(item?.text ?? ""), createdAt: item?.createdAt ?? null },
+			)
+			.filter((x) => x.text.trim().length > 0);
+	} catch {}
+	return [];
+}
+
+async function writeMemoryEntries(entries) {
+	const file = getMemoryFilePath();
+	await mkdir(dirname(file), { recursive: true });
+	const normalized = entries
+		.map((e) => ({
+			text: String(e.text ?? "").trim(),
+			createdAt: e.createdAt || new Date().toISOString(),
+		}))
+		.filter((e) => e.text.length > 0);
+	await writeFile(file, `${JSON.stringify({ entries: normalized }, null, 2)}
+`, "utf8");
+	return normalized.map((e, i) => ({ index: i + 1, ...e }));
+}
+
+export function computeRangeTimestampsMs(rangeStr, frameCount = 8) {
+	const parts = String(rangeStr || "").split(",").map((s) => s.trim()).filter(Boolean);
+	if (parts.length !== 2) {
+		throw new Error(`Invalid --range value (expected START,END): ${rangeStr}`);
+	}
+	const startMs = parseDurationMs(parts[0], "auto", "range");
+	const endMs = parseDurationMs(parts[1], "auto", "range");
+	if (endMs < startMs) {
+		throw new Error(`Invalid --range value (END < START): ${rangeStr}`);
+	}
+	const n = Math.max(2, Math.min(48, Math.round(Number(frameCount) || 8)));
+	if (endMs === startMs) return [startMs];
+	const out = [];
+	for (let i = 0; i < n; i++) {
+		out.push(Math.round(startMs + ((endMs - startMs) * i) / (n - 1)));
+	}
+	return [...new Set(out)];
+}
+
+export function computeReviewTimestampsMs(html, maxFrames = 10) {
+	const tl = parseHtmlTimeline(html || "");
+	const durMs = Math.max(1000, Number(tl?.durationMs) || 5000);
+	const rawPts = new Set([0]);
+	const clips = Array.isArray(tl?.clips) ? tl.clips : [];
+	for (const c of clips) {
+		const s = Number(c.startMs);
+		const d = Number(c.durationMs);
+		if (Number.isFinite(s) && s >= 0 && s <= durMs) {
+			rawPts.add(Math.round(s + Math.min(350, Number.isFinite(d) && d > 0 ? d * 0.25 : 250)));
+			if (Number.isFinite(d) && d > 800) {
+				rawPts.add(Math.min(durMs, Math.round(s + d * 0.55)));
+			}
+		}
+	}
+	if (rawPts.size < 4) {
+		const count = Math.max(4, Math.min(maxFrames, Math.ceil(durMs / 2500) + 1));
+		for (let i = 0; i < count; i++) {
+			rawPts.add(Math.round((durMs * i) / Math.max(1, count - 1)));
+		}
+	} else {
+		rawPts.add(Math.max(0, durMs - 100));
+	}
+	const sorted = [...rawPts].filter((t) => t >= 0 && t <= durMs).sort((a, b) => a - b);
+	if (sorted.length <= maxFrames) return sorted;
+	const picked = [];
+	for (let i = 0; i < maxFrames; i++) {
+		const idx = Math.round((i * (sorted.length - 1)) / (maxFrames - 1));
+		picked.push(sorted[idx]);
+	}
+	return [...new Set(picked)];
+}
+
 const HELP_MAP = {
 	media: [
 		"pimedia media <subcommand> [source] [flags]",
@@ -751,7 +1041,16 @@ const HELP_MAP = {
 	check: "pimedia check <project|html|spec.json> [--width W] [--height H] [--fps 30] [--duration 5s] [--offline]",
 	lint: "pimedia lint <projectDir|index.html>   Run official bundled @hyperframes/lint checks 100% offline",
 	still: "pimedia still <project|html|spec.json> [--at 1.5s|0.5s,1.5s,3s] [--out frame.png|outDir] [--format png|jpg|webp] [--quality 92]",
-	snapshot: "pimedia snapshot <project|html|spec.json> [--at 1.5s|0.5s,1.5s,3s] [--out frame.png|outDir]",
+	snapshot: "pimedia snapshot <project|html|spec.json> [--at 1.5s|0.5s,1.5s,3s] [--range 0s,5s --frames 8] [--review] [--out frame.png|outDir]",
+	keyframes: "pimedia keyframes <project|html|spec.json> [--at ...] [--range 0s,5s --frames 8] [--review] [--out outDir]",
+	memory: "pimedia memory [list | add \"<note>\" | remove <index> | clear] [--json]",
+	doctor: "pimedia doctor [--json]   Check Node, bundled HyperFrames lint/registry/runtime assets, and local bridge",
+	beats: "pimedia beats <audioOrVideoFile> [--json]   Analyze audio beat grid, BPM, energy, and loudness",
+	audio: "pimedia audio <audioOrVideoFile> [--json]   Analyze audio track peaks, beats, speech, and loudness",
+	measure: "pimedia measure cuts <video> [--sheet] [--out file]\npimedia measure frames <video> [--range 0s,5s --every 0.5s | --times 0,1000] [--width 720] [--out dir]",
+	history: "pimedia history [projectDir] [--since mine|agent] [--since-agent] [--who person|agent|outside] [--limit 20]",
+	"catch-up": "pimedia catch-up [projectDir]   Summarize recent user edits and app turns since the last agent edit",
+	clean: "pimedia clean [projectDir] [--snapshots] [--dry-run]   Remove cache directories and optional snapshots",
 	preview: "pimedia preview <project|html|spec.json> [--out preview.mp4] [--duration 5s]",
 	pdf: "pimedia pdf <project|html> [--out doc.pdf] [--landscape] [--paper A4|Letter]",
 	"cache-clear": "pimedia cache-clear   Clear Studio segment cache",
@@ -785,6 +1084,12 @@ export async function main(rawArgs = process.argv.slice(2)) {
 				"  pimedia check|still|preview|render|pdf|cache-clear <projectOrHtmlOrJson> [flags...]",
 				"  pimedia media <browse|list|stats|albums|thumbnail|probe|analyze|frames|strip|contact-sheet|scene-cuts|scan|analyze-audio|exif|import|save> [args...]",
 				"  pimedia timeline|info <projectOrHtml>",
+				"  pimedia history|catch-up|clean [projectDir] [flags...]",
+				"  pimedia memory [add \"<note>\" | remove <index>] [--json]              (cross-session preferences)",
+				"  pimedia doctor [--json]                                              (environment & bundled assets check)",
+				"  pimedia snapshot|keyframes <projectOrHtml> [--review | --range a,b]  (review & range stills)",
+				"  pimedia beats|audio <file> [--json]                                  (local beat & loudness analysis)",
+				"  pimedia measure <cuts|frames> <video> [flags...]                     (scene cuts & frame extraction)",
 			].join("\n"),
 		);
 		return;
@@ -819,25 +1124,33 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		rest = rawArgs.slice(1);
 		group = "studio";
 		sub = "render";
-	} else if (group === "snapshot") {
+	} else if (group === "snapshot" || group === "keyframes") {
 		rest = rawArgs.slice(1);
 		group = "studio";
 		sub = "still";
-	} else if (group === "init" || group === "docs" || group === "lint") {
+	} else if (group === "init" || group === "docs" || group === "lint" || group === "history" || group === "catch-up" || group === "clean" || group === "doctor" || group === "beats" || group === "audio") {
 		rest = rawArgs.slice(1);
 		sub = undefined;
+	} else if (group === "memory") {
+		if (!sub || sub.startsWith("-")) {
+			rest = rawArgs.slice(1);
+			sub = "list";
+		}
 	}
 
 	const { pos, flags } = parseFlags(rest);
 
 	if (group === "init") {
-		const destDir = resolve(pos[0] || process.cwd());
+		const destDir = resolveInitDestDir(pos[0], process.cwd());
 		const width = flags.width !== undefined ? parseNumberFlag(flags.width, "width") : 1080;
 		const height = flags.height !== undefined ? parseNumberFlag(flags.height, "height") : 1920;
 		const fps = flags.fps !== undefined ? parseNumberFlag(flags.fps, "fps") : 30;
 		const duration = flags.duration !== undefined ? String(flags.duration) : "5s";
+		const slug = basename(destDir) || "video";
 		const title = flags.title !== undefined ? String(flags.title) : "Pi Studio Composition";
 		await mkdir(destDir, { recursive: true });
+		await mkdir(join(destDir, "compositions"), { recursive: true });
+		await mkdir(join(destDir, "assets"), { recursive: true });
 		let themeCss = null;
 		const filesWritten = [];
 		if (flags.theme) {
@@ -856,7 +1169,211 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		const html = buildScaffoldHtml({ title, width, height, fps, duration, themeCss });
 		await writeFile(indexPath, html, "utf8");
 		filesWritten.unshift(indexPath);
-		console.log(JSON.stringify({ ok: true, projectDir: destDir, entryHtml: indexPath, width, height, fps, duration, files: filesWritten }, null, 2));
+		const configPath = join(destDir, "hyperframes.json");
+		if (!existsSync(configPath)) {
+			await writeFile(configPath, `${JSON.stringify(DEFAULT_HYPERFRAMES_CONFIG, null, 2)}\n`, "utf8");
+			filesWritten.push(configPath);
+		}
+		const metaPath = join(destDir, "meta.json");
+		if (!existsSync(metaPath)) {
+			const meta = { id: slug, name: slug, createdAt: new Date().toISOString() };
+			await writeFile(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+			filesWritten.push(metaPath);
+		}
+		console.log(JSON.stringify({ ok: true, projectDir: destDir, entryHtml: indexPath, configPath, metaPath, width, height, fps, duration, files: filesWritten }, null, 2));
+		return;
+	}
+	if (group === "history") {
+		const projectDir = resolveMaybeLocal(pos[0] || process.cwd());
+		const limit = flags.limit !== undefined ? Math.max(1, parseNumberFlag(flags.limit, "limit")) : 20;
+		const sinceVal = typeof flags.since === "string" ? flags.since.trim().toLowerCase() : "";
+		const sinceAgent = Boolean(flags["since-agent"] || flags["since-ai"] || sinceVal === "mine" || sinceVal === "agent");
+		const whoFilter = typeof flags.who === "string" ? flags.who.trim().toLowerCase() : "";
+		const { historyId, entries } = await readProjectHistoryEntries(projectDir);
+		let filtered = entries;
+		if (sinceAgent) {
+			let lastAgentIdx = -1;
+			for (let i = entries.length - 1; i >= 0; i--) {
+				if (entries[i]?.who?.kind === "agent") {
+					lastAgentIdx = i;
+					break;
+				}
+			}
+			filtered = lastAgentIdx >= 0 ? entries.slice(lastAgentIdx + 1) : entries;
+		}
+		if (whoFilter) {
+			filtered = filtered.filter((e) => String(e?.who?.kind || "").toLowerCase() === whoFilter);
+		}
+		const sliced = filtered.slice(-limit);
+		console.log(JSON.stringify({ ok: true, projectDir, historyId, total: entries.length, count: sliced.length, entries: sliced }, null, 2));
+		return;
+	}
+	if (group === "memory") {
+		const file = getMemoryFilePath();
+		if (sub === "add") {
+			const text = pos.join(" ").trim();
+			if (!text) throw new Error('Usage: pimedia memory add "<note>"');
+			const existing = await readMemoryEntries();
+			const updated = await writeMemoryEntries([...existing, { text, createdAt: new Date().toISOString() }]);
+			console.log(JSON.stringify({ ok: true, file, count: updated.length, entries: updated }, null, 2));
+			return;
+		}
+		if (sub === "remove" || sub === "rm" || sub === "delete") {
+			const idx = parseNumberFlag(pos[0], "index");
+			const existing = await readMemoryEntries();
+			if (!Number.isInteger(idx) || idx < 1 || idx > existing.length) {
+				throw new Error(`Invalid memory index ${pos[0]} (valid: 1..${existing.length})`);
+			}
+			const kept = existing.filter((_, i) => i !== idx - 1);
+			const updated = await writeMemoryEntries(kept);
+			console.log(JSON.stringify({ ok: true, file, count: updated.length, entries: updated }, null, 2));
+			return;
+		}
+		if (sub === "clear") {
+			await writeMemoryEntries([]);
+			console.log(JSON.stringify({ ok: true, file, count: 0, entries: [] }, null, 2));
+			return;
+		}
+		const entries = await readMemoryEntries();
+		console.log(JSON.stringify({ ok: true, file, count: entries.length, entries }, null, 2));
+		return;
+	}
+	if (group === "doctor") {
+		const checks = {};
+		checks.node = { ok: true, version: process.version };
+		const runtimeDir = join(dirname(fileURLToPath(import.meta.url)), "runtime");
+		const lintPath = join(runtimeDir, "hf-lint.mjs.br");
+		checks.lint = { ok: existsSync(lintPath), path: existsSync(lintPath) ? lintPath : null };
+		const bundlePath = await findSkillAsset(join("hyperframes", "registry-bundle.json.br"));
+		const catalogPath = await findSkillAsset(join("hyperframes", "catalog-index.json"));
+		checks.registry = { ok: Boolean(bundlePath && catalogPath), bundlePath: bundlePath || null, catalogPath: catalogPath || null };
+		const themesDir = await findSkillAsset(join("hyperframes", "themes"));
+		checks.themes = { ok: Boolean(themesDir && existsSync(themesDir)), path: themesDir || null };
+		const shadersPath = join(runtimeDir, "shader-transitions.js");
+		checks.shaders = { ok: Boolean(shadersPath && existsSync(shadersPath)), path: shadersPath || null };
+		const sfxDir = await findSkillAsset(join("media-audio-sfx", "assets", "sfx"));
+		let sfxCount = 0;
+		if (sfxDir && existsSync(sfxDir)) {
+			try { sfxCount = (await readdir(sfxDir)).filter((f) => f.endsWith(".mp3")).length; } catch {}
+		}
+		checks.sfx = { ok: sfxCount > 0, count: sfxCount, path: sfxDir || null };
+		let bridge = { reachable: false };
+		try {
+			const health = await call("/app/health");
+			bridge = { reachable: true, ok: Boolean(health?.ok ?? true) };
+		} catch (err) {
+			bridge = { reachable: false, error: err?.message || String(err) };
+		}
+		checks.bridge = bridge;
+		const ok = Boolean(checks.node.ok && checks.lint.ok && checks.registry.ok && checks.themes.ok && checks.shaders.ok);
+		console.log(JSON.stringify({ ok, platform: "pi-android", checks }, null, 2));
+		return;
+	}
+	if (group === "beats" || group === "audio") {
+		if (!pos[0]) throw new Error(`Usage: pimedia ${group} <audioOrVideoFile> [--json]`);
+		const source = resolveMaybeLocal(pos[0]);
+		const body = { source };
+		if (flags["no-beats"]) body.includeBeats = false;
+		if (flags.timeline) body.includeTimeline = true;
+		if (flags.full) body.full = true;
+		if (flags["speech-mode"]) body.speechMode = String(flags["speech-mode"]);
+		console.log(JSON.stringify(await call("/app/media/analyze_audio", body), null, 2));
+		return;
+	}
+	if (group === "measure") {
+		if (sub === "cuts" || sub === "scene-cuts" || sub === "scene_cuts") {
+			if (!pos[0]) throw new Error("Usage: pimedia measure cuts <video> [--sheet] [--out file]");
+			const body = { source: resolveMaybeLocal(pos[0]) };
+			if (flags.sheet) body.contactSheet = true;
+			if (flags.out) body.outputPath = resolve(String(flags.out));
+			if (flags.threshold !== undefined) body.threshold = parseNumberFlag(flags.threshold, "threshold");
+			console.log(JSON.stringify(await call("/app/media/scene_cuts", body), null, 2));
+			return;
+		}
+		if (sub === "frames") {
+			if (!pos[0]) throw new Error("Usage: pimedia measure frames <video> [--range 0s,5s --every 0.5s | --times 0,1000] [--width 720] [--out dir]");
+			const body = { source: resolveMaybeLocal(pos[0]) };
+			if (flags.times) {
+				body.timesMs = String(flags.times).split(",").map((s) => parseDurationMs(s.trim(), "ms", "times"));
+			} else if (flags.range) {
+				const parts = String(flags.range).split(",").map((s) => s.trim()).filter(Boolean);
+				if (parts.length !== 2) throw new Error(`Invalid --range value (expected START,END): ${flags.range}`);
+				const startMs = parseDurationMs(parts[0], "auto", "range");
+				const endMs = parseDurationMs(parts[1], "auto", "range");
+				if (flags.every) {
+					const stepMs = Math.max(50, parseDurationMs(flags.every, "auto", "every"));
+					const timesMs = [];
+					for (let t = startMs; t <= endMs && timesMs.length < 60; t += stepMs) timesMs.push(Math.round(t));
+					if (timesMs.length === 0 || timesMs[timesMs.length - 1] < endMs) timesMs.push(Math.round(endMs));
+					body.timesMs = timesMs;
+				} else {
+					body.timesMs = computeRangeTimestampsMs(flags.range, flags.frames ?? 8);
+				}
+			} else if (flags.every || flags.interval) {
+				body.intervalMs = parseDurationMs(flags.every ?? flags.interval, "auto", "every");
+			}
+			if (flags.width !== undefined) body.width = parseNumberFlag(flags.width, "width");
+			if (flags.exact) body.exact = true;
+			if (flags.out) body.outputDir = resolve(String(flags.out));
+			console.log(JSON.stringify(await call("/app/media/frames", body), null, 2));
+			return;
+		}
+		throw new Error(`Unknown measure subcommand: ${sub || "(missing)"}. Use 'cuts' or 'frames'.`);
+	}
+	if (group === "catch-up") {
+		const projectDir = resolveMaybeLocal(pos[0] || process.cwd());
+		const turns = await readAppHistoryTurns(projectDir);
+		const { historyId, entries } = await readProjectHistoryEntries(projectDir);
+		let lastAgentIdx = -1;
+		for (let i = entries.length - 1; i >= 0; i--) {
+			if (entries[i]?.who?.kind === "agent") {
+				lastAgentIdx = i;
+				break;
+			}
+		}
+		const personEdits = (lastAgentIdx >= 0 ? entries.slice(lastAgentIdx + 1) : entries)
+			.filter((e) => e?.who?.kind === "person" || e?.who?.kind === "outside");
+		const changedFiles = [...new Set(personEdits.flatMap((e) => (e.files || []).map((f) => f.path)))].sort();
+		const recentTurns = turns.slice(-10);
+		console.log(JSON.stringify({
+			ok: true,
+			projectDir,
+			historyId,
+			turns: recentTurns,
+			personEdits: personEdits.map((e) => ({
+				id: e.id,
+				label: e.label,
+				who: e.who,
+				endedAt: e.endedAt,
+				files: (e.files || []).map((f) => f.path),
+				targets: e.targets || [],
+			})),
+			files: changedFiles,
+		}, null, 2));
+		return;
+	}
+	if (group === "clean") {
+		const projectDir = resolveMaybeLocal(pos[0] || process.cwd());
+		const dryRun = Boolean(flags["dry-run"]);
+		const includeSnapshots = Boolean(flags.snapshots);
+		const targets = [
+			{ what: "Video proxies", path: join(projectDir, ".transcode-cache") },
+			{ what: "Thumbnails cache", path: join(projectDir, ".thumbnails") },
+			{ what: "Waveform cache", path: join(projectDir, ".waveform-cache") },
+		];
+		if (includeSnapshots) {
+			targets.push(
+				{ what: "Snapshots", path: join(projectDir, ".hyperframes", "artifacts", "snapshots") },
+				{ what: "Check reports", path: join(projectDir, ".hyperframes", "artifacts", "checks") },
+			);
+		}
+		const removed = [];
+		for (const t of targets) {
+			if (!existsSync(t.path)) continue;
+			if (!dryRun) await rm(t.path, { recursive: true, force: true });
+			removed.push({ what: t.what, path: t.path });
+		}
+		console.log(JSON.stringify({ ok: true, dryRun, projectDir, removed }, null, 2));
 		return;
 	}
 
@@ -1028,10 +1545,14 @@ export async function main(rawArgs = process.argv.slice(2)) {
 				const entry = itemMap.get(name);
 				if (!entry) throw new Error(`Registry item not found: ${name}`);
 				const folder = registryFolderForType(entry.rawType);
-				const defaultSubdir = entry.type === "component" ? join("compositions", "components", name) : join("compositions", name);
+				const nearestCfg = findNearestHyperframesConfig(rawDestDir || process.cwd());
+				const hfConfig = nearestCfg ? await readHyperframesConfig(nearestCfg.projectRoot) : null;
+				const blocksDir = hfConfig?.paths?.blocks || "compositions";
+				const componentsDir = hfConfig?.paths?.components || join("compositions", "components");
+				const defaultSubdir = entry.type === "component" ? join(componentsDir, name) : join(blocksDir, name);
 				let destBase;
 				if (!rawDestDir) {
-					destBase = resolve(join(process.cwd(), defaultSubdir));
+					destBase = resolve(join(nearestCfg ? nearestCfg.projectRoot : process.cwd(), defaultSubdir));
 				} else {
 					const resolvedParent = resolve(rawDestDir);
 					// Isolate each template into `<destDir>/<name>/` unless `--flat` is requested
@@ -1093,6 +1614,14 @@ export async function main(rawArgs = process.argv.slice(2)) {
 					written.push(pf.outPath);
 				}
 				const entryHtml = written.find((p) => p.endsWith("/index.html")) || written.find((p) => /\.html?$/i.test(p)) || null;
+				if (nearestCfg && entryHtml) {
+					const relTarget = relative(nearestCfg.projectRoot, entryHtml).replace(/\\/g, "/");
+					await recordRegistryItemsInConfig(nearestCfg.projectRoot, [{
+						name,
+						type: entry.rawType || (entry.type === "component" ? "hyperframes:component" : "hyperframes:block"),
+						target: relTarget,
+					}]);
+				}
 				return { ok: true, source: sourceUsed, name, type: entry.type, destDir: destBase, entryHtml, fileCount: written.length, files: written };
 			};
 
@@ -1419,6 +1948,38 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		}
 		if (sub === "still" || sub === "pdf") {
 			const rawMultiAt = flags.at ?? flags.time ?? flags["time-ms"] ?? flags.timeMs;
+			if (sub === "still" && (flags.range !== undefined || flags.review)) {
+				let timesMs;
+				if (flags.range !== undefined) {
+					timesMs = computeRangeTimestampsMs(flags.range, flags.frames ?? 8);
+				} else {
+					const htmlTarget = body.htmlPath || (body.projectDir ? join(body.projectDir, "index.html") : null);
+					const htmlText = htmlTarget && existsSync(htmlTarget) ? await readFile(htmlTarget, "utf8") : "";
+					timesMs = computeReviewTimestampsMs(htmlText, Number(flags.frames) || 10);
+				}
+				const ext = flags.format ? String(flags.format).toLowerCase() : "png";
+				const defaultDir = body.projectDir
+					? join(body.projectDir, ".hyperframes", "artifacts", "snapshots")
+					: resolve(process.cwd(), ".hyperframes", "artifacts", "snapshots");
+				const outDir = flags.out ? resolve(String(flags.out)) : defaultDir;
+				await mkdir(outDir, { recursive: true });
+				const outputPaths = timesMs.map((tMs, idx) => {
+					const secLabel = Number((tMs / 1000).toFixed(3));
+					return join(outDir, `frame-${String(idx).padStart(2, "0")}-at-${secLabel}s.${ext}`);
+				});
+				const batchBody = {
+					...body,
+					timesMs,
+					outputDir: outDir,
+					outputPaths,
+				};
+				delete batchBody.timeMs;
+				delete batchBody.outputPath;
+				const res = await call("/app/studio/still", batchBody);
+				const done = res.jobId ? await waitJob(res.jobId) : res;
+				console.log(JSON.stringify(done, null, 2));
+				return;
+			}
 			if (sub === "still" && rawMultiAt !== undefined && String(rawMultiAt).includes(",")) {
 				const rawList = String(rawMultiAt)
 					.split(",")

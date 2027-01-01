@@ -1,45 +1,54 @@
 ---
 name: hyperframes-registry
-description: 461 ready-made HyperFrames blocks, components, and examples bundled 100% offline as editable HTML/CSS/JS source — transitions, overlays, titles, kinetic type, captions, charts, 3D, camera moves, UI motion. Search with `pimedia catalog` and install offline with `pimedia add`.
+description: 461 ready-made HyperFrames blocks and components installed offline as editable source - transitions, overlays, titles, kinetic type, captions, charts, map overlays, 3D, camera moves. Use it before hand-building any named visual (CRT scanlines, glitch, film grain, a chart); also for pimedia add and catalog.
 ---
 
-# HyperFrames Registry (461 Bundled Offline Items)
+# HyperFrames registry
 
-All **461 official HyperFrames items** (239 components, 213 blocks, 9 complete examples) plus the full searchable catalog index (`title`, `description`, `tags`) are **bundled locally inside Pi Android** (`registry-bundle.json.br` + `catalog-index.json`). Searching and installing work **100% offline in ~25 ms** with zero network requests and zero telemetry.
+Starting from an item is faster and usually better than writing the effect yourself, and an installed item is ordinary source in your project: change it, cut it down, restyle it.
 
-## Find & Install Offline
+## Find and install
+
+Searching is `catalog`, installing is `add` — all 461 items are bundled 100% offline in Pi Android (`registry-bundle.json.br`).
 
 ```bash
-# Search by English keywords, type, or tag (ranks name, title, tags, description):
-pimedia catalog --query "kinetic headline wipe" --json
-pimedia catalog --type block --tag transition --json
-pimedia catalog --type component --tag cursor --limit 20 --json
-
-# Install editable source files directly into your project (100% offline!):
-pimedia add <name> [destDir] --json
-pimedia add <name> ./compositions --vars '{"title":"Launch"}' --json
-
-# Optional: fetch latest upstream copy from GitHub (only if online refresh or large binary asset is needed):
-pimedia add <name> [destDir] --remote --json
+pimedia catalog --query "<what the beat should do, in English>" --json
+pimedia add <name> [destDir] --json        # prints the written files and the mount snippet
 ```
 
-Notes:
-- Query in **English** even when your video copy is Chinese — the catalog index (`catalog-index.json`) is indexed in English.
-- `pimedia registry search` and `pimedia registry add` are aliases for `pimedia catalog` and `pimedia add`.
-- Take the largest unit that fits (**block** > **component**), then customize copy, colors, and CSS variables in place rather than hand-authoring from scratch.
+- Query in English even when the video is not: the catalog is indexed in English, and another script returns `No searchable words in query`, which is not a gap.
+- Search and install are 100% local and send nothing. Pass `--remote` to `pimedia add` only if you explicitly want to fetch a newer revision from GitHub.
+- Narrow with `--type block|component|example` and `--tag <tag>`.
+- Nothing fits: note what was missing and hand-build cleanly following the `/hyperframes` contract.
 
-## Wiring Installed Items
+Search behaviour and matching details: `references/search.md`.
 
-- **Block**: Self-contained scene HTML (usually mounted or copied as a scene section with `data-start` and `data-duration`). See `references/wiring-blocks.md` and `examples/add-block.md`.
-- **Component**: Reusable motion primitive or UI widget. Copy its markup, `<style>`, and `<script>` into your composition and hook its timeline into GSAP / `hf-seek`. See `references/wiring-components.md` and `examples/add-component.md`.
-- **Example**: Complete multi-scene reference project (e.g. `kinetic-type`, `nyt-graph`, `product-promo`, `swiss-grid`, `vignelli`, `warm-grain`).
-- Beat-synced blocks take hit times from `media_library` `action: "analyze_audio"` (or `pimedia media analyze-audio <audioPath>`) minus the block's `data-start`.
+## What's in it
 
-## References (Bundled Locally)
+| Blocks: a scene with its own timeline | Examples |
+| --- | --- |
+| Transitions | `beat-freeze-cut`, `chromatic-radial-split`, `cinematic-zoom` |
+| Overlays and lower thirds | `camcorder-hud`, `editorial-flash-overlay`, `lt-clean-bar` |
+| Title cards and kinetic type | `canopy-part-title`, `code-slice-hero` |
+| Social, chat and UI cards | `ai-chat-reveal`, `chatgpt-exchange` |
+| Code, charts, data and maps | `code-diff`, `bar-chart-race`, `data-chart` |
+| 3D, shader and backgrounds | `app-showcase`, `aurora`, `blob` |
 
-- `references/discovery.md` — Category overview & naming conventions
-- `references/search.md` — Query phrasing tips & result interpretation
-- `references/wiring-blocks.md` / `references/wiring-components.md` — Integration patterns
-- `references/component-quality-bar.md` — Visual & deterministic quality checks
-- `references/demo-html-pattern.md` / `references/placeholder-material.md` / `references/install-locations.md`
-- `examples/add-block.md` / `examples/add-component.md`
+| Components: a snippet merged into your scene | Examples |
+| --- | --- |
+| Motion primitives and text effects | `agent-cursor`, `blur-in`, `bottom-up-letters` |
+| Caption styles | `caption-clip-wipe`, `caption-editorial-emphasis` |
+| Camera moves | `camera-shake`, `camera-scan-gate` |
+| Product demo and UI props | `before-after-wipe`, `browser-device-stage` |
+| Textures, particles and effects | `ascii-render-pass`, `grain-overlay` |
+
+## Wiring
+
+- **Block**: installs to `compositions/<name>.html`. Mount it with `data-composition-src`, `data-composition-id` matching the block's own id, `data-start` and the `data-duration` you need; the snippet `add` prints is the starting point. `references/wiring-blocks.md`.
+- **Component**: installs to `compositions/components/<name>.html`. Copy its markup, `<style>` and script into your scene, and follow its comment block if it hooks into your timeline. `references/wiring-components.md`.
+- Take the largest unit that fits, then edit it. Keep an installed item's ids prefixed as they are, so two items can't collide.
+- An item keeps its own variables; set them for one mount with `data-variable-values` on its host (`add --vars '{"title":"…"}'` writes that), and point its colour and font variables at your brand's.
+- Beat-synced blocks take hit times from `pimedia beats <audioFile> --json`: the beat times minus the mount's `data-start`.
+- Install paths come from `hyperframes.json` (`references/install-locations.md`).
+
+Starter templates in `references/templates.md`, quality bar in `references/component-quality-bar.md`.

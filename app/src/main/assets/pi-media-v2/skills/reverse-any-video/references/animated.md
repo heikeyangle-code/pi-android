@@ -6,7 +6,7 @@ In a hand-painted or 3D-animated film, character acting and the painted world ar
 
 - **Rebuild in editable HTML/CSS/SVG/GSAP/Canvas/WebGL:** typography, titles, handwriting reveals, logos, end cards, UI cards, charts, light overlays (flashes, glows, gradients), and parallax camera moves over still illustrations.
 - **Keep as trimmed `<video>` / `<img>` clips:** frame-by-frame character acting, organic fluid/smoke morphs, or dense hand-painted brushwork that code cannot faithfully draw.
-- **Hybrid shots:** keep the trimmed footage clip on the base layer (`data-in`, `data-out`, `data-playback-rate`) and layer editable HyperFrames titles, flashes, color looks (CSS `filter` / `mix-blend-mode`), and transitions on top.
+- **Hybrid shots:** keep the trimmed footage clip on the base layer (`data-in`, `data-out`, `data-playback-rate`) and layer editable HyperFrames titles, flashes, color looks (`data-color-grading` / `data-vfx` / `mix-blend-mode`), and transitions on top.
 
 ## Shot Workflow on Pi Android
 

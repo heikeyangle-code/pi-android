@@ -1,26 +1,28 @@
 ---
 name: remotion-to-hyperframes
-description: Bring existing video code or footage into HyperFrames and verify it frame by frame against the original - Remotion first, also Motion Canvas, Lottie, Three.js, p5.js, canvas or plain HTML/CSS animation, or renders from Manim, After Effects or Blender. Use to port, convert, migrate or reuse work made with another tool.
+description: Migrate a Remotion video project (TSX/JSX, Sequence, Series, useCurrentFrame, interpolate, spring, TransitionSeries, @remotion/lottie) into an editable HyperFrames project, checked against the original frame by frame. Use when importing, converting, porting or migrating Remotion code.
 ---
 
-# Import into HyperFrames
+# Remotion to HyperFrames
 
-HyperFrames is the container: its tracks, sub-compositions and variables are editable in Studio whatever runs inside a clip. Bring each part in at the highest level it supports and record which level you used.
+Turn a Remotion project into a HyperFrames project that renders to the same video and stays editable. Build to the `/hyperframes` contract; `pimedia check <project>` catches violations.
 
-| Level | For | How | Editable in Studio afterwards |
-| --- | --- | --- | --- |
-| Native | code that can become HTML + GSAP: most Remotion, HTML/CSS/GSAP animation, simple Motion Canvas | translate it, then verify frame by frame | every element; variables, catalog, presets apply |
-| Hosted | code that can draw any requested frame in a browser: canvas, p5.js, Three.js, Lottie, WebGL, other JS animation | keep the code and drive it from HyperFrames time | timing, position, exposed parameters |
-| Media | anything that outputs video or frames: Manim, After Effects, Blender, PIL, moviepy | render to a file and use it as a clip | cut, place, layer; not the pixels inside |
+## Pick a level per component
 
-Code that depends on wall-clock time, live physics or the network can only come in as media.
+| Remotion source | Level | Result |
+| --- | --- | --- |
+| `<AbsoluteFill>`, `<Sequence>`, `<Series>`, `<Loop>`, `<Freeze>`, `<TransitionSeries>`, `interpolate()`, `spring()`, `<Img>`, `<Video>`, `<Audio>`, `<Lottie>`, CSS/SVG | **Native** | Plain HTML, CSS and GSAP in a sub-composition under `compositions/` |
+| Three.js, Canvas 2D, D3, Mapbox, custom shaders, physics, imperative libs | **Hosted** | Keep the library code; HyperFrames drives its clock |
+| Server-side or network data fetched at render time, or a native binary | **Ask** | Stop and ask before dropping or freezing it |
 
-## Native: translate, then verify
+Prefer Native wherever it fits: a Native scene is fully editable as plain HTML/CSS/GSAP. Mix levels freely across scenes in one project.
 
-1. For Remotion, run `python3 <SKILL_DIR>/scripts/lint_source.py <source dir>` first. Blockers (`useState`, `useReducer`, `useEffect` with dependencies, async `calculateMetadata`, React UI kits such as MUI, Chakra, Mantine, antd, shadcn, Radix, NextUI) don't translate: host them or refactor them out, never approximate (`references/escape-hatch.md`). Warnings (`@remotion/lambda` config, `delayRender`, `useMemo`, custom hooks) are dropped and noted.
-2. Translate to the `/hyperframes` contract: one sub-composition per scene, times in seconds (`frame / fps`), asset paths root-relative. Each Remotion API's equivalent is in `references/api-map.md`. Put Remotion's render-page rule `* { box-sizing: border-box; }` once in the root `index.html` `<style>`: without it every bordered or padded element grows by its border and padding.
+## Native
+
+1. Read the entry (`Root.tsx` or `index.ts`) and every `<Composition>`'s `width`, `height`, `fps`, `durationInFrames` and `defaultProps`. Write them to the root composition. Read `calculateMetadata` if present.
+2. Convert frame numbers to seconds (`frame / fps`) and translate every visual element and animation using the tables below. Add `*, *::before, *::after { box-sizing: border-box; }` once in the root `index.html` `<style>`: without it every bordered or padded element grows by its border and padding.
 3. Keep it editable: the source's props become `data-composition-variables` bound with `data-var-text`, `data-var-src` or `var(--id)`; each `Sequence` becomes a timed clip or a sub-composition; a reused component becomes one sub-composition mounted several times with `data-variable-values`.
-4. Compare frame by frame: capture matching timestamps with `pimedia still . --at <t,...>` and `media_library` `frames` on `<original.mp4>` to inspect every scene and both sides of every cut side by side without a full render. After rendering, compare key timestamps between `<original.mp4>` and `<hf.mp4>` (checking framing, timing, colors, and cut boundaries against `references/eval.md`). Render the Remotion side with `Config.setVideoImageFormat("png")` and `Config.setColorSpace("bt709")` when comparing encoders directly.
+4. Compare frame by frame: extract reference frames with `pimedia measure frames <original.mp4> --times ...` and compare side-by-side against `pimedia snapshot <project> --at <t,…>` at those times without rendering; sample every scene and both sides of every cut. Then render with `pimedia render <project> -o hf.mp4` and visually verify key cuts and worst moments (`references/eval.md`).
 5. Write what didn't translate cleanly (dropped volume ramps, approximated presentations, substituted fonts) to `TRANSLATION_NOTES.md`.
 
 | Remotion | Read |
@@ -34,7 +36,7 @@ Code that depends on wall-clock time, live physics or the network can only come 
 | `@remotion/google-fonts`, `Font.loadFont`, `@font-face` | `references/fonts.md` |
 | What can't be ported | `references/limitations.md` |
 
-Before hand-building a named visual the source used, search `pimedia catalog --query "<the visual, in English>" --json`: it ranks the whole registry with nothing installed.
+Before hand-building a named visual the source used, search `pimedia catalog --query "<the visual, in English>" --json`: it ranks the whole registry offline with nothing installed.
 
 ## Hosted
 
@@ -44,4 +46,4 @@ Keep the code and let HyperFrames own the clock: it draws the frame for the time
 
 `<video class="clip" data-has-audio="true" src="assets/x.mp4" ...>`, or `muted` when it is silent. Nothing else is needed.
 
-In the final message, list each imported part with its level, what a person can change in Studio, and how the frame-by-frame comparison came out.
+In the final message, list each imported part with its level, what can be edited cleanly via variables/scenes, and how the frame-by-frame comparison came out.

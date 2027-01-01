@@ -519,3 +519,173 @@ test("pimedia lint and check --offline run bundled official @hyperframes/lint an
 
 
 
+
+test("pimedia init creates 1:1 upstream project structure (bare slug -> videos/<slug>, hyperframes.json, meta.json, compositions, assets)", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pimedia-init-std-"));
+	const env = { ...process.env, PIMEDIA_SKILLS_DIR: SKILLS_DIR };
+	try {
+		const out = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "init", "launch-promo", "--width", "1080", "--height", "1920", "--duration", "8s"], { env, cwd: dir })).stdout,
+		);
+		const expectedDir = join(dir, "videos", "launch-promo");
+		assert.equal(out.ok, true);
+		assert.equal(out.projectDir, expectedDir);
+		const hfCfg = JSON.parse(await readFile(join(expectedDir, "hyperframes.json"), "utf8"));
+		assert.equal(hfCfg.paths.blocks, "compositions");
+		assert.equal(hfCfg.paths.components, "compositions/components");
+		assert.equal(hfCfg.paths.assets, "assets");
+		assert.equal(hfCfg.media.autoProxy, true);
+		const meta = JSON.parse(await readFile(join(expectedDir, "meta.json"), "utf8"));
+		assert.equal(meta.id, "launch-promo");
+		const html = await readFile(join(expectedDir, "index.html"), "utf8");
+		assert.match(html, /data-composition-id="main"/);
+		assert.match(html, /meta name="viewport" content="width=1080, height=1920"/);
+		assert.match(html, /class="clip"/);
+		assert.match(html, /window\.__timelines\["main"\]/);
+		// `pimedia add` inside initialized project respects hyperframes.json#paths and records registryItems
+		const addOut = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "add", "mascot-rig"], { env, cwd: expectedDir })).stdout,
+		);
+		assert.equal(addOut.ok, true);
+		const updatedCfg = JSON.parse(await readFile(join(expectedDir, "hyperframes.json"), "utf8"));
+		assert.ok(Array.isArray(updatedCfg.registryItems) && updatedCfg.registryItems.some((x) => x.name === "mascot-rig"));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("pimedia history, catch-up, and clean follow upstream .hyperframes/history-id + app-history.jsonl contracts", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pimedia-hist-"));
+	const histRoot = await mkdtemp(join(tmpdir(), "pimedia-hist-root-"));
+	const env = { ...process.env, PIMEDIA_SKILLS_DIR: SKILLS_DIR, HYPERFRAMES_HISTORY_ROOT: histRoot };
+	try {
+		const histId = "11111111-2222-4333-8444-555555555555";
+		await mkdir(join(dir, ".hyperframes", "artifacts", "snapshots"), { recursive: true });
+		await mkdir(join(dir, ".transcode-cache"), { recursive: true });
+		await writeFile(join(dir, ".transcode-cache", "dummy.mp4"), "proxy", "utf8");
+		await writeFile(join(dir, ".hyperframes", "history-id"), `${histId}\n`, "utf8");
+		await writeFile(
+			join(dir, ".hyperframes", "app-history.jsonl"),
+			JSON.stringify({ at: "2026-12-30T10:00:00.000Z", engine: "pi", asked: "Tighten pacing", did: "Trimmed intro", files: ["index.html"] }) + "\n",
+			"utf8",
+		);
+		const home = join(histRoot, histId);
+		await mkdir(home, { recursive: true });
+		await writeFile(
+			join(home, "log.jsonl"),
+			[
+				JSON.stringify({ type: "baseline", files: { "index.html": "aaa" } }),
+				JSON.stringify({ type: "entry", entry: { id: "e1", who: { kind: "agent", name: "Pi" }, label: "Initial draft", startedAt: 1000, endedAt: 1001, files: [{ path: "index.html", before: "aaa", after: "bbb" }] } }),
+				JSON.stringify({ type: "entry", entry: { id: "e2", who: { kind: "person", name: "You" }, label: "Split clip", startedAt: 2000, endedAt: 2001, files: [{ path: "index.html", before: "bbb", after: "ccc" }], targets: [{ file: "index.html", hfId: "hf_1" }] } }),
+			].join("\n") + "\n",
+			"utf8",
+		);
+		const histOut = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "history", dir, "--since-agent"], { env })).stdout,
+		);
+		assert.equal(histOut.ok, true);
+		assert.equal(histOut.historyId, histId);
+		assert.equal(histOut.count, 1);
+		assert.equal(histOut.entries[0].id, "e2");
+
+		const catchOut = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "catch-up", dir], { env })).stdout,
+		);
+		assert.equal(catchOut.ok, true);
+		assert.equal(catchOut.turns.length, 1);
+		assert.equal(catchOut.personEdits.length, 1);
+		assert.deepEqual(catchOut.files, ["index.html"]);
+
+		const cleanDry = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "clean", dir, "--dry-run", "--snapshots"], { env })).stdout,
+		);
+		assert.equal(cleanDry.ok, true);
+		assert.ok(cleanDry.removed.length >= 2);
+		const cleanReal = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "clean", dir, "--snapshots"], { env })).stdout,
+		);
+		assert.equal(cleanReal.ok, true);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+		await rm(histRoot, { recursive: true, force: true });
+	}
+});
+
+
+test("pimedia memory, doctor, history --since mine, snapshot --review/--range, keyframes, beats/audio, and measure cuts/frames", async () => {
+	const workDir = await mkdtemp(join(tmpdir(), "pimedia-workflow-"));
+	const memFile = join(workDir, "memory.json");
+	const projectDir = join(workDir, "demo");
+	try {
+		const env = { ...process.env, HYPERFRAMES_MEMORY_FILE: memFile, PIMEDIA_SKILLS_DIR: SKILLS_DIR };
+		const add1 = await execFileAsync(process.execPath, [PIMEDIA_PATH, "memory", "add", "Always prefer editorial typography"], { env });
+		assert.equal(JSON.parse(add1.stdout).count, 1);
+		const add2 = await execFileAsync(process.execPath, [PIMEDIA_PATH, "memory", "add", "Keep captions concise"], { env });
+		assert.equal(JSON.parse(add2.stdout).count, 2);
+		const listed = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "memory", "--json"], { env })).stdout);
+		assert.equal(listed.count, 2);
+		assert.equal(listed.entries[0].text, "Always prefer editorial typography");
+		const afterRm = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "memory", "remove", "1"], { env })).stdout);
+		assert.equal(afterRm.count, 1);
+		assert.equal(afterRm.entries[0].text, "Keep captions concise");
+
+		const doc = JSON.parse(
+			(await execFileAsync(process.execPath, [PIMEDIA_PATH, "doctor", "--json"], { env: { ...env, PI_BRIDGE_URL: "http://127.0.0.1:1" } })).stdout,
+		);
+		assert.equal(doc.ok, true);
+		assert.equal(doc.checks.lint.ok, true);
+		assert.equal(doc.checks.registry.ok, true);
+		assert.equal(doc.checks.themes.ok, true);
+		assert.equal(doc.checks.shaders.ok, true);
+		assert.equal(doc.checks.sfx.ok, true);
+
+		await execFileAsync(process.execPath, [PIMEDIA_PATH, "init", projectDir, "--duration", "8s"], { env });
+		const hist = JSON.parse((await execFileAsync(process.execPath, [PIMEDIA_PATH, "history", projectDir, "--since", "mine"], { env })).stdout);
+		assert.equal(hist.ok, true);
+
+		const seen = [];
+		const srv = createServer((req, res) => {
+			let chunks = "";
+			req.on("data", (d) => (chunks += d));
+			req.on("end", () => {
+				const body = chunks ? JSON.parse(chunks) : {};
+				seen.push({ url: req.url, body });
+				res.writeHead(200, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ ok: true, endpoint: req.url, echo: body }));
+			});
+		});
+		await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+		const { port } = srv.address();
+		const bridgeFile = join(workDir, "device-bridge.json");
+		await writeFile(bridgeFile, JSON.stringify({ port, token: "test-tok", skillsDir: SKILLS_DIR }));
+		const bridgeEnv = { ...env, PI_ANDROID_BRIDGE_FILE: bridgeFile };
+		try {
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "snapshot", projectDir, "--review"], { env: bridgeEnv });
+			const revCall = seen.at(-1);
+			assert.equal(revCall.url, "/app/studio/still");
+			assert.ok(Array.isArray(revCall.body.timesMs) && revCall.body.timesMs.length >= 4);
+			assert.ok(revCall.body.outputDir.endsWith(join(".hyperframes", "artifacts", "snapshots")));
+
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "keyframes", projectDir, "--range", "1s,5s", "--frames", "5"], { env: bridgeEnv });
+			const rngCall = seen.at(-1);
+			assert.deepEqual(rngCall.body.timesMs, [1000, 2000, 3000, 4000, 5000]);
+
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "beats", join(workDir, "track.mp3"), "--json"], { env: bridgeEnv });
+			assert.equal(seen.at(-1).url, "/app/media/analyze_audio");
+
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "audio", join(workDir, "track.mp3"), "--json"], { env: bridgeEnv });
+			assert.equal(seen.at(-1).url, "/app/media/analyze_audio");
+
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "measure", "cuts", join(workDir, "ref.mp4")], { env: bridgeEnv });
+			assert.equal(seen.at(-1).url, "/app/media/scene_cuts");
+
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "measure", "frames", join(workDir, "ref.mp4"), "--range", "0s,2s", "--every", "0.5s"], { env: bridgeEnv });
+			assert.equal(seen.at(-1).url, "/app/media/frames");
+			assert.deepEqual(seen.at(-1).body.timesMs, [0, 500, 1000, 1500, 2000]);
+		} finally {
+			await new Promise((r) => srv.close(r));
+		}
+	} finally {
+		await rm(workDir, { recursive: true, force: true });
+	}
+});

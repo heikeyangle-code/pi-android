@@ -11,7 +11,7 @@ What is specific to HyperFrames, or was measured on shipped films, when one vide
 
 ## From a website
 
-- local screenshots/assets (via workspace or `media_library`) writes `screenshots/full-page.png`: a 1x plate of the whole page, taken after the scroll pass with sticky and fixed elements made static, pixel-exact for a 1920-wide viewport travelling down it. It is skipped above 16384 px tall (use `scroll-*.png`); pushing in past 1:1 needs its own 2x capture of that region.
+- local screenshots/assets (via workspace or `pimedia media`) writes `screenshots/full-page.png`: a 1x plate of the whole page, taken after the scroll pass with sticky and fixed elements made static, pixel-exact for a 1920-wide viewport travelling down it. It is skipped above 16384 px tall (use `scroll-*.png`); pushing in past 1:1 needs its own 2x capture of that region.
 - To show the site as it is, use its screenshots. Rebuilding the page in HTML drifts from the real layout; rebuild only the part that moves, or overlay captured assets at measured positions.
 - `--capture-budget` (default 120000 ms) bounds work after navigation; `--timeout` bounds navigation only. Videos are not downloaded: `capture --video <dir> --list`, then `--index N`. `asset-descriptions.md` has vision captions only when `OPENROUTER_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set.
 - "very little text content" with an empty asset catalog means the capture is unusable even when it says `ok: true`. A `logo-*.svg` name is a guess from page structure, not proof.
@@ -30,7 +30,7 @@ What is specific to HyperFrames, or was measured on shipped films, when one vide
 ## On music
 
 - Library music, HeyGen's included, comes as 15–30 s loops: loop the bed to the film with a 0.4 s fade-in and a 1.5 s fade-out. A track whose opening is a quiet build drains a short film: start from a stronger later section.
-- Trust beat times only on rhythmic stretches; on calm music the tracker invents a metronome, often at double tempo (`pimedia beats` reports `bpmConfidence`). Cut there on phrase and energy changes; `pimedia media analyze-audio --only sections,onsets,moments --json` finds them.
+- Trust beat times only on rhythmic stretches; on calm music the tracker invents a metronome, often at double tempo (`pimedia beats` reports `bpmConfidence`). Cut there on phrase and energy changes; `pimedia audio --only sections,onsets,moments --json` finds them.
 - A move that must land on a hit starts 40–190 ms early; a reaction starts 0–45 ms after. The hit itself is a 0 ms `tl.set`: easing a hit kills it. Scenes tile the track with no gaps.
 - A word meant to be read holds at least one beat. Any single treatment goes stale after about 6 s: lengthen a section with a hold or a new treatment, never by slowing tweens. On rhythmic sections give footage one clip per strong beat; on calm ones one slow push from 1.0 to 1.08.
 

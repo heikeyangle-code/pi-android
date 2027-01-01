@@ -11,7 +11,7 @@ they gate translation quality.
 | Tool                       | Input                       | Output                                                                         |
 | -------------------------- | --------------------------- | ------------------------------------------------------------------------------ |
 | `scripts/lint_source.py`   | Remotion source dir or file | JSON findings + exit code (0 clean, 1 has blockers)                            |
-| side-by-side `pimedia still --at ...` + `media_library` `frames` visual inspection | original MP4, HF MP4        | per-frame SSIM, worst cell per frame, cuts, optional sheet. Exits 1 on failure |
+| side-by-side `pimedia snapshot --at ...` + `pimedia measure frames` visual inspection | original MP4, HF MP4        | per-frame SSIM, worst cell per frame, cuts, optional sheet. Exits 1 on failure |
 
 Run them in this order: **lint → render → diff → (if fail) read the sheet**.
 
@@ -43,7 +43,7 @@ mkdir -p diff && node "$HYPERFRAMES_CLI_ENTRY" diff ./remotion-src/out/baseline.
 # -> diff/summary.json, diff/ssim.log and the sheet named in the summary, if any
 ```
 
-Before rendering, side-by-side `pimedia still --at ...` + `media_library` `frames` visual inspection
+Before rendering, side-by-side `pimedia snapshot --at ...` + `pimedia measure frames` visual inspection
 scores the project at chosen times with no render.
 
 ## Reading `diff/summary.json`

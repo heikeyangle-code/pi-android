@@ -17,7 +17,7 @@ Sound is half of how a film feels, and the viewer notices a silent one before an
 
 ## 3. Music
 
-The person's own track first, as given. Else search the catalog (`media-audio-sfx`, `bgm`) with the film's feel and tempo, not its subject ("tense minimal pulse building to a bright drop, 120 bpm"), and read a few results before keeping one. Enter at the track's strongest bar, not a quiet intro; end on a bar line with a short fade under the end card.
+The person's own track first, as given. Else search the catalog (`/media-audio-sfx`, `bgm`) with the film's feel and tempo, not its subject ("tense minimal pulse building to a bright drop, 120 bpm"), and read a few results before keeping one. Enter at the track's strongest bar, not a quiet intro; end on a bar line with a short fade under the end card.
 
 With no music source (no `heygen` sign-in and no local model), deliver silent and say so in one line with how to add one. Do not spend the run building an audio chain or writing music in code: nobody can hear whether it is good.
 
@@ -33,7 +33,7 @@ Few and exact: every effect has a cause on screen, and too many read as a templa
 | pop               | a badge, chip or number landing                |
 | riser into impact | the payoff or the mark, once in the film       |
 
-- Place an effect so its first strong transient lands one frame after its picture (light arrives before sound; a sound early feels wrong sooner than one late). `pimedia media analyze-audio <file> --json` lists transients in `onsets.events`: line up the first with a `strength` of 0.5 or more, and cut any quieter lead-in before it with `data-media-start`. Not `moments.peak`: in a long sound the peak comes late (0.64 s into one explosion, 1.5 s into a sub drop), so lining it up plays the hit early. A riser into impact is the exception: it builds into its moment, so its peak is the hit.
+- Place an effect so its first strong transient lands one frame after its picture (light arrives before sound; a sound early feels wrong sooner than one late). `pimedia audio <file> --json` lists transients in `onsets.events`: line up the first with a `strength` of 0.5 or more, and cut any quieter lead-in before it with `data-media-start`. Not `moments.peak`: in a long sound the peak comes late (0.64 s into one explosion, 1.5 s into a sub drop), so lining it up plays the hit early. A riser into impact is the exception: it builds into its moment, so its peak is the hit.
 - Each hit sits 3-6 dB over the bed; a bed with most of its energy under 150 Hz plays as nothing on a phone speaker.
 - Put every effect on one lane (`format.md` Lanes).
 - Rotate two or three takes of a repeated sound; the same whoosh on every cut is the most common tell.
@@ -41,4 +41,4 @@ Few and exact: every effect has a cause on screen, and too many read as a templa
 
 ## 5. Levels
 
-Music under a voice sits around 0.14 volume; nothing clips (AI audio often does). Keep each file's true peak at −1 dBTP or lower and the mix around −16 to −14 LUFS for social, `pimedia normalize-audio` to match levels (`media-audio-sfx`). Check the rendered file with `pimedia media analyze-audio <video> --json`: sound present, hits where the picture hits, loudness in range. Say in the delivery note that it was measured, not heard (`review.md` §4).
+Music under a voice sits around 0.14 volume; nothing clips (AI audio often does). Keep each file's true peak at −1 dBTP or lower and the mix around −16 to −14 LUFS for social, `pimedia audio <file>` + `data-volume` / `data-fx-chain` loudness gain to match levels (`/media-audio-sfx`). Check the rendered file with `pimedia audio <video> --json`: sound present, hits where the picture hits, loudness in range. Say in the delivery note that it was measured, not heard (`review.md` §4).

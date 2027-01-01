@@ -1,36 +1,35 @@
 ---
 name: reverse-any-video
-description: Analyze and recreate any reference video frame-by-frame as an editable HyperFrames or Timeline project on Pi Android using native hardware `media_library` inspection (`inspect`, `scene_cuts`, `frames`, `strip`, `scan`, `analyze_audio`) and 3-Tier Media3 + HyperFrames `studio` rendering.
+description: Rebuild any video file as an editable HyperFrames project - motion graphics, talking heads, live action or AI-generated footage - checked against the original frame by frame. Use to reverse, recreate, remake, replicate or copy a video, or 「复刻这个视频」「照着这个视频做一个」.
 ---
 
-# Reverse & Recreate Any Video (On-Device)
+# Reverse a video
 
-Rebuild a reference video into an editable HyperFrames HTML project (or Media3 Timeline JSON) using Pi Android's native hardware analyzers and 3-Tier Media3 + HyperFrames Studio renderer — **100% locally on-device** with no paid cloud auth required.
+The result is a HyperFrames project whose render matches the original frame for frame and stays editable. Build to the `/hyperframes` contract and work with `pimedia` local media tools and your own eyes. Reverse videos the person has the right to use.
 
-## Step 1 — Measure the Reference Accurately
+Open by probing the video (`pimedia media probe <video>`) and scaffolding the project (`pimedia init <project> --width <w> --height <h> --fps <fps> --duration <dur>s`) following `references/start.md`. Resuming (a `REVERSE.md` or half-built project) opens the same. Rebuild the video as it is; remix it only when the person asks.
 
-1. **Exact canvas & cadence**: Run `media_library` `action: "inspect"` (or `pimedia media probe <video>`) to get exact `width`, `height`, `fps`, `durationMs`, and audio tracks. Set your root `<div data-composition-id="root" data-width="..." data-height="..." data-fps="..." data-duration="...">` to match exactly.
-2. **Shot boundaries**: Run `media_library` `action: "scene_cuts"` (or `pimedia media scene-cuts <video>`) to get every cut timestamp + a visual contact sheet of all shots.
-3. **Timeline overview**: Run `media_library` `action: "strip"` (`buckets: 12` or `beatAligned: true`) to see the whole pacing at a glance.
-4. **Beat & audio rhythm**: Run `media_library` `action: "analyze_audio"` to extract exact BPM, beat timestamps, speech intervals, and loudness.
-5. **Micro-timing inspection**: Around every entrance, exit, caption switch, or transition, pull exact consecutive frames with `media_library` `action: "frames"` (`timestampsMs: [...]`, `exact: true`), and optionally run `action: "scan"` with a `region: { x, y, w, h }` over a caption band or moving element to pinpoint exact switch frames.
+## The original decides the frame
 
-## Step 2 — Rebuild Every Layer Cleanly
+1. From `pimedia media probe <video>`: the root composition is that size exactly, `data-fps` is its rate (NTSC stays a fraction: `30000/1001`) and its duration is the video's frames ÷ fps, not the audio's length. `init`'s default canvas is wrong for most videos.
+2. `pimedia measure cuts <video>`: every cut with its frame, including jump cuts and punch-ins inside one take. Every shot starts at its listed time. Write times as frame ÷ fps rounded down (frame 83 at 30 fps is `2.766666`): `2.767` lands a frame late.
+3. The sound is the original's: play it as one `<audio src="assets/<video>">` over the whole film (no extracted or re-encoded track); every `<video>` clip is `muted`.
+4. Read consecutive frames wherever something changes: each cut, entrance, exit and transition, a few frames either side (`pimedia measure frames <video> --range a,b --every 0.05s --exact`). Sheets a second or a quarter apart miss 1–3-frame timing, which way things enter and leave, blurs and dissolves at cuts, and one-frame flashes.
 
-- **Typography, captions, cards, UI, charts, transitions, motion graphics**: Rebuild as clean deterministic HTML/CSS/SVG/GSAP (search the 461 bundled offline items first via `pimedia catalog --query "..."`).
-- **Original sound**: Reference the original video/audio directly via `<audio src="<video>" data-start="0s">` (muting rebuilt video clips with `data-has-audio="false"`) so audio stays sample-accurate without double re-encoding.
-- **Visual matching rules**: Read `references/match.md` for sizing text from ink bounds, crisp caption switch timing, glass/gradient/outline recipes, and motion blur.
-- **People / animated footage**: See `references/people.md` and `references/animated.md` for shot-layering and animation recreation craft.
+## Every layer
 
-## Step 3 — Verify Against the Original & Render
+- **A component** (text, captions, stickers, cards, UI and screen recordings, charts, maps) is rebuilt in HTML.
+- **A sub-asset** placed inside the frame (a photo, a clip, an album cover, a logo or app icon, the people in a photo or collage) is extracted from the original or supplied as a real asset in `assets/`; never redraw real logos by hand.
+- **A person on screen** (live-action / talking-head shots): `references/people.md`.
+- **An animated or painted film:** `references/animated.md`.
+- Never play the original's whole frame unchanged when rebuilding graphics layers.
 
-1. Run `studio` `action: "check"` to verify zero lint/asset errors and check render tier (`tier0_passthrough` / `tier1_media3_hardware` / `tier2_hyperframes_oes`).
-2. Spot-check critical timestamps with `studio` `action: "still"` at the same `timeMs` values you extracted from the reference video, and visually compare side by side.
-3. Render the final video with `studio` `action: "render"` (`verifyFrames: [...]`, `quality: "high"`, optional `saveToGallery: true`).
+What decides whether drawn things match, in `references/match.md`: text sized from its ink, caption switch frames from the caption band's pixels, hard switches, the backdrop, motion blur, and recipes for glass, gradient, sweeping fills and outlines. Look at every large word through its whole life before you build it.
 
-## Bundled Craft References
+## Check once, at the end
 
-- `references/start.md` — Project setup & handoff checklist
-- `references/match.md` — Ink-level typography, caption timing, backdrop & effect matching
-- `references/people.md` — Handling live-action & talking-head shots
-- `references/animated.md` — Handling illustrated & animated films
+1. While building, check a few moments without rendering a full video: `pimedia snapshot <project> --at t,t,…` compared directly against `pimedia measure frames <video> --times ... --exact`.
+2. When every shot has content: `pimedia check <project>` and fix its errors. Keep what the original itself does (its colours, its tiny text) even when `check` flags it. Then render locally with `pimedia render <project> -o <out.mp4> --quality high` and visually compare key cuts, transitions, duration, and audio alignment against the original.
+3. Fix what you see that is off: a missing cut or element, a wrong time, size, weight or colour. Render and verify once more, then stop.
+
+Work alone: one agent holding the whole film beats subagents that each re-watch it. Write a short `REVERSE.md` at the end: what is rebuilt vs kept as trimmed footage, what is approximate (a substituted font), and what you verified frame by frame. Hand over per `references/start.md`.

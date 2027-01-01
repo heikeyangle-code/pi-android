@@ -53,7 +53,7 @@ animations with the SVG renderer and does not run expressions. Expressions are
 JavaScript stored inside the animation file, and the full build runs them in
 the composition's page unless told not to.
 
-- Default, and always for an animation saved by local screenshots/assets (via workspace or `media_library`),
+- Default, and always for an animation saved by local screenshots/assets (via workspace or `pimedia media`),
   downloaded from a site, or otherwise not written by you: the light build.
 - The animation uses layer effects (fill, tint, stroke, drop shadow, blur,
   matte), which the light build does not draw: load the full build and pass
@@ -61,7 +61,7 @@ the composition's page unless told not to.
 - The full build with expressions running: only for an animation you authored
   yourself that needs them.
 
-local screenshots/assets (via workspace or `media_library`) saves animations as plain keyframe data. Expressions and
+local screenshots/assets (via workspace or `pimedia media`) saves animations as plain keyframe data. Expressions and
 the addresses of outside image, audio, data and font files are left out;
 embedded images stay.
 

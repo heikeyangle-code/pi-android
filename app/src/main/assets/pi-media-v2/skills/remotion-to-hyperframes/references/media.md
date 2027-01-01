@@ -45,7 +45,7 @@ didn't specify trim.
 ```
 
 Volume ramps become a `data-automation` volume lane on the `<audio>`
-(form in `media-audio-sfx` → `references/mixing.md`); `data-volume`
+(form in `/media-audio-sfx` → `references/mixing.md`); `data-volume`
 is the static baseline.
 
 ### Trim / playbackRate
