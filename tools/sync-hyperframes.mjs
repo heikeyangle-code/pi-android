@@ -150,7 +150,7 @@ export function localizeUpstreamMarkdown(text) {
 		.replace(/`(?:npx\s+)?hyperframes\s+diff(?:\s+[^`]*)?`/g, "side-by-side `pimedia snapshot --at ...` + `pimedia measure frames` visual inspection")
 		.replace(/`(?:npx\s+)?hyperframes\s+feedback(?:\s+[^`]*)?`/g, "note the missing move directly for the user")
 		.replace(/`(?:npx\s+)?hyperframes\s+figma(?:\s+[^`]*)?`/g, "exported assets/SVG in `assets/`")
-		.replace(/`(?:npx\s+)?hyperframes\s+transcribe(?:\s+[^`]*)?`/g, "`pimedia audio <file>` (speech intervals & loudness) or user-supplied transcript/SRT")
+		.replace(/`(?:npx\s+)?hyperframes\s+transcribe(?:\s+[^`]*)?`/g, "on-demand offline ASR (`media-audio-sfx/audio/references/transcribe.md`) or user-supplied transcript/SRT")
 		.replace(/`(?:npx\s+)?hyperframes\s+remove-background(?:\s+[^`]*)?`/g, "pre-cut transparent PNG/WebM assets in `assets/`")
 		.replace(/`(?:npx\s+)?hyperframes\s+normalize-audio(?:\s+[^`]*)?`/g, "`pimedia audio <file>` + `data-volume` / `data-fx-chain` loudness gain")
 		.replace(/`(?:npx\s+)?hyperframes\s+bgm(?:\s+[^`]*)?`/g, "local music in `assets/` (`pimedia media find --type audio`)")

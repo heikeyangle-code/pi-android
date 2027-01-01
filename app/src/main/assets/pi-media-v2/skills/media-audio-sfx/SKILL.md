@@ -36,6 +36,7 @@ Scan a piece you build or review once for concrete gaps (on-screen text with no 
 | Voiceover, music, sound effects, captions | `references/audio.md` |
 | Bundled SFX catalog & cue craft | `audio/references/sfx.md` |
 | Music pacing & beat sync | `audio/references/bgm.md` |
+| Transcription & offline ASR (`sherpa-onnx` + `SenseVoice-Small`) | `audio/references/transcribe.md` |
 | Caption timing & authoring | `audio/references/captions/authoring.md` |
 | Treatments, realtime effects, overlays, reveals | `references/media-treatments.md` |
 | Treatment recipes | `references/media-treatment-recipes.md` |
