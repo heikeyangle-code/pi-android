@@ -687,4 +687,89 @@ class StudioUnifiedWebCodecsTest {
         assertTrue(hubJs.contains("maxSamples=48&maxBytes=4194304"))
         assertTrue(hubJs.contains("demuxQueue.length > 18"))
     }
+
+    @Test
+    fun `StudioSpanCache isolates normal scenes for Atlas while keeping WebGL and grading scenes 1x1 safely`() {
+        val mixedGradingHtml = """<!doctype html><html><head><style>.title{font-size:48px}</style></head><body>
+            <div data-composition-id="root" data-duration="24">
+              <div data-scene-id="intro" data-start="0" data-duration="8"><video src="a.mp4"></video><h1 id="s1-title" class="title">Intro</h1></div>
+              <div data-scene-id="graded" data-start="8" data-duration="8" data-color-grading={exposure:0.2} data-vfx-chain="bloom"><video src="b.mp4"></video><hf-color-group id="cg1"><h1 id="s2-title">Graded</h1></hf-color-group></div>
+              <div data-scene-id="outro" data-start="16" data-duration="8"><video src="c.mp4"></video><h1 id="s3-title" class="title">Outro</h1></div>
+            </div>
+            <script>window.__hfSeek = function(ms){ var el = document.getElementById("s2-title"); if (el) el.style.opacity = "1"; };</script>
+        </body></html>""".trimIndent()
+        val ir1080 = StudioTimelineIr.TimelineIr(
+            compositionId = "root",
+            width = 1920,
+            height = 1080,
+            fps = 30,
+            durationMs = 24_000L,
+            hasHtmlGraphics = true,
+            assembledHtml = mixedGradingHtml,
+        )
+        val plan = StudioSpanCache.planCacheableScenes(ir1080)
+        assertNotNull(plan)
+        assertTrue("Mixed 1080p normal+grading timeline must unlock cold mixed Atlas gain", plan!!.hasMixedAtlasGain)
+        assertEquals(3, plan.scenes.size)
+        val intro = plan.scenes[0]
+        val graded = plan.scenes[1]
+        val outro = plan.scenes[2]
+        assertFalse(intro.isHeavyEffect)
+        assertTrue(intro.unlocksMultiTileAtlas)
+        assertNotNull(intro.isolatedHtml)
+        assertEquals(9, StudioTileAtlas.htmlWebGlMaxTiles(intro.isolatedHtml!!))
+        // Preserves all DOM IDs and <video> elements so global scripts & clip indices never break
+        assertTrue(intro.isolatedHtml!!.contains("id="s2-title""))
+        assertTrue(intro.isolatedHtml!!.contains("id="cg1""))
+        assertTrue(intro.isolatedHtml!!.contains("<video src="b.mp4">"))
+        assertFalse(intro.isolatedHtml!!.contains("data-color-grading"))
+        assertFalse(intro.isolatedHtml!!.contains("data-vfx-chain"))
+        assertFalse(intro.isolatedHtml!!.contains("<hf-color-group"))
+
+        assertTrue(graded.isHeavyEffect)
+        assertFalse(graded.unlocksMultiTileAtlas)
+        assertNull(graded.isolatedHtml)
+
+        assertFalse(outro.isHeavyEffect)
+        assertTrue(outro.unlocksMultiTileAtlas)
+        assertTrue(StudioSpanCache.shouldUsePerSceneCache(0, 3, 24_000L, isIterativeEdit = false, hasMixedAtlasGain = true))
+
+        // Upstream [data-composition-id] child slots with scene-local WebGL canvas -> isolated cleanly at 720p (3x3)
+        val mixedCompWebGlHtml = """<!doctype html><html><head></head><body>
+            <div data-composition-id="main" data-duration="16">
+              <div data-composition-id="scene-3d" data-start="0" data-duration="8"><canvas id="gl3d" width="1280" height="720"></canvas><script>var gl = document.getElementById("gl3d").getContext("webgl2");</script></div>
+              <div data-composition-id="scene-2d" data-start="8" data-duration="8"><div class="card">Fast 3x3 Atlas</div></div>
+            </div>
+        </body></html>""".trimIndent()
+        val ir720 = ir1080.copy(width = 1280, height = 720, durationMs = 16_000L, assembledHtml = mixedCompWebGlHtml)
+        val compPlan = StudioSpanCache.planCacheableScenes(ir720)
+        assertNotNull(compPlan)
+        assertTrue(compPlan!!.hasMixedAtlasGain)
+        assertTrue(compPlan.scenes[0].isHeavyEffect)
+        assertFalse(compPlan.scenes[1].isHeavyEffect)
+        assertTrue(compPlan.scenes[1].unlocksMultiTileAtlas)
+        assertTrue(compPlan.scenes[1].isolatedHtml!!.contains("data-pi-pruned-canvas="1""))
+        assertEquals(9, StudioTileAtlas.htmlWebGlMaxTiles(compPlan.scenes[1].isolatedHtml!!))
+
+        // Safety rail 1: global script touching canvas/webgl -> MUST NOT split for mixed Atlas
+        val globalWebGlHtml = """<!doctype html><html><head></head><body>
+            <div data-composition-id="root" data-duration="16">
+              <div data-scene-id="s1" data-start="0" data-duration="8"><canvas id="sharedGl"></canvas></div>
+              <div data-scene-id="s2" data-start="8" data-duration="8"><h1>Text</h1></div>
+            </div>
+            <script>var g = document.getElementById("sharedGl").getContext("webgl2");</script>
+        </body></html>""".trimIndent()
+        val globalPlan = StudioSpanCache.planCacheableScenes(ir720.copy(assembledHtml = globalWebGlHtml))
+        assertNotNull(globalPlan)
+        assertFalse("Global WebGL script must prevent mixed-scene isolation", globalPlan!!.hasMixedAtlasGain)
+
+        // Safety rail 2: 4K output stays 1x1 even for normal scenes -> MUST NOT waste cold split
+        val plan4k = StudioSpanCache.planCacheableScenes(ir1080.copy(width = 3840, height = 2160))
+        assertNotNull(plan4k)
+        assertFalse("4K cannot run multi-tile Atlas so hasMixedAtlasGain must be false", plan4k!!.hasMixedAtlasGain)
+
+        // Safety rail 3: cross-scene transitions -> planCacheableScenes must return null
+        val transHtml = mixedGradingHtml.replace("data-scene-id="graded"", "data-scene-id="graded" data-transition="crossfade"")
+        assertNull(StudioSpanCache.planCacheableScenes(ir1080.copy(assembledHtml = transHtml)))
+    }
 }

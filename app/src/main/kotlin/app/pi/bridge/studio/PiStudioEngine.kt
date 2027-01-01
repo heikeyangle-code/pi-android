@@ -1256,6 +1256,7 @@ object PiStudioEngine {
                 totalScenes = scenes.size,
                 totalDurationMs = ir.durationMs,
                 isIterativeEdit = isIterative,
+                hasMixedAtlasGain = scenePlan.hasMixedAtlasGain,
             )
         ) {
             StudioSpanCache.markSceneLayoutSeen(context, layoutKey)
@@ -1298,9 +1299,14 @@ object PiStudioEngine {
                     }
                 }
             }
+            val sceneIr = if (!scene.isHeavyEffect && !scene.isolatedHtml.isNullOrBlank()) {
+                ir.copy(assembledHtml = scene.isolatedHtml)
+            } else {
+                ir
+            }
             val sceneComp = StudioMedia3Pipeline.buildMedia3Composition(
                 context = context,
-                ir = ir,
+                ir = sceneIr,
                 plan = videoOnlyPlan,
                 baseDir = baseDir,
                 container = PiMuxerFactory.OutputContainer.MP4,

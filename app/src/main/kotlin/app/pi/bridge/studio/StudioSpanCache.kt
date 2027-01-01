@@ -7,6 +7,8 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -32,9 +34,10 @@ import kotlin.math.roundToLong
  */
 internal object StudioSpanCache {
 
-    private const val SPAN_CACHE_SALT = "pi-studio-span-v5-offscreen-bitmap-fast-atlas"
+    private const val SPAN_CACHE_SALT = "pi-studio-span-v6-mixed-scene-atlas-1x1-stamp"
     private const val MIN_COLD_SPLIT_TOTAL_MS = 10_000L
     private const val MIN_COLD_SPLIT_AVG_SCENE_MS = 3_000L
+    private const val MIN_MIXED_ATLAS_NORMAL_MS = 3_000L
     private val seenSceneLayouts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private const val MIN_SCENES = 2
     private const val MAX_SCENES = 8
@@ -46,11 +49,26 @@ internal object StudioSpanCache {
         RegexOption.IGNORE_CASE,
     )
 
+    private val GLOBAL_CANVAS_QUERY_REGEX = Regex(
+        """(?:\bgetContext\s*\(|\bquerySelector(?:All)?\s*\(\s*['"][^'"]*canvas\b|\bgetElementsByTagName\s*\(\s*['"]canvas['"])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val DECLARATIVE_HEAVY_ATTRS = listOf(
+        "data-color-grading",
+        "data-vfx-chain",
+        "data-color-group",
+        "data-motion-blur",
+    )
+
     internal data class CacheableScene(
         val id: String,
         val startMs: Long,
         val endMs: Long,
         val outerHtml: String,
+        val isHeavyEffect: Boolean = false,
+        val isolatedHtml: String? = null,
+        val unlocksMultiTileAtlas: Boolean = false,
     ) {
         val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
     }
@@ -58,6 +76,7 @@ internal object StudioSpanCache {
     internal data class SceneCachePlan(
         val sharedChromeHash: String,
         val scenes: List<CacheableScene>,
+        val hasMixedAtlasGain: Boolean = false,
     )
 
     /**
@@ -174,18 +193,14 @@ internal object StudioSpanCache {
 
         val doc = runCatching { Jsoup.parse(html) }.getOrNull() ?: return null
         doc.outputSettings().prettyPrint(false)
-        val sceneEls = doc.select("[data-scene-id]")
+        val (sceneAttr, sceneEls) = selectDisjointSceneElements(doc) ?: return null
         if (sceneEls.size !in MIN_SCENES..MAX_SCENES) return null
 
-        // Reject nested [data-scene-id] elements so each scene subtree is cleanly disjoint.
-        for (el in sceneEls) {
-            if (el.parents().any { it.hasAttr("data-scene-id") }) return null
-        }
-
-        val parsed = ArrayList<CacheableScene>(sceneEls.size)
+        val parsed = ArrayList<Pair<Int, CacheableScene>>(sceneEls.size)
         for ((idx, el) in sceneEls.withIndex()) {
-            val sid = el.attr("data-scene-id").trim().ifBlank { "scene_$idx" }
-            val startMs = parseFlexibleTimeMs(el.attr("data-start")) ?: return null
+            val sid = el.attr(sceneAttr).trim().ifBlank { "scene_$idx" }
+            val startRaw = el.attr("data-hf-comp-start-sec").trim().ifEmpty { el.attr("data-start").trim() }
+            val startMs = parseFlexibleTimeMs(startRaw) ?: return null
             val endRaw = el.attr("data-end").trim()
             val durRaw = el.attr("data-duration").trim()
             val endMs = when {
@@ -196,45 +211,190 @@ internal object StudioSpanCache {
             if (startMs < 0L || endMs <= startMs || (endMs - startMs) < MIN_SCENE_DURATION_MS) {
                 return null
             }
+            val outer = el.outerHtml()
             parsed.add(
-                CacheableScene(
+                idx to CacheableScene(
                     id = sid,
                     startMs = startMs,
                     endMs = endMs.coerceAtMost(ir.durationMs),
-                    outerHtml = el.outerHtml(),
+                    outerHtml = outer,
+                    isHeavyEffect = StudioTileAtlas.htmlWebGlMaxTiles(outer) <= 1,
                 ),
             )
         }
-        val sorted = parsed.sortedBy { it.startMs }
-        if (sorted.first().startMs > 20L) return null
-        if (abs(sorted.last().endMs - ir.durationMs) > 50L) return null
+        val sorted = parsed.sortedBy { it.second.startMs }
+        if (sorted.first().second.startMs > 20L) return null
+        if (abs(sorted.last().second.endMs - ir.durationMs) > 50L) return null
         for (i in 1 until sorted.size) {
-            val prev = sorted[i - 1]
-            val cur = sorted[i]
+            val prev = sorted[i - 1].second
+            val cur = sorted[i].second
             // Must be contiguous and non-overlapping (within 20ms rounding tolerance).
             if (cur.startMs < prev.endMs - 20L || cur.startMs > prev.endMs + 20L) {
                 return null
             }
         }
 
-        // Compute shared chrome hash by blanking out each scene element's inner HTML in a clone.
+        // Compute shared chrome by blanking out each scene element's inner HTML and scene-local
+        // declarative heavy attributes in a clone so we can verify whether shared chrome is WebGL-free.
         val chromeDoc = doc.clone()
         chromeDoc.outputSettings().prettyPrint(false)
-        for (el in chromeDoc.select("[data-scene-id]")) {
+        val chromeSceneEls = selectDisjointSceneElements(chromeDoc)?.second ?: emptyList()
+        for (el in chromeSceneEls) {
             el.empty()
+            for (attr in DECLARATIVE_HEAVY_ATTRS) el.removeAttr(attr)
+            if (el.tagName().equals("hf-color-group", ignoreCase = true)) el.tagName("div")
         }
-        val sharedChromeHash = sha256Hex(chromeDoc.outerHtml(), len = 24)
+        val chromeHtml = chromeDoc.outerHtml()
+        val sharedChromeHash = sha256Hex(chromeHtml, len = 24)
+        val chromeIsWebGlClean = StudioTileAtlas.htmlWebGlMaxTiles(chromeHtml) > 1
+        val globalScriptsText = chromeDoc.select("script").joinToString("\n") { it.data() }
+        val globalTouchesCanvas = GLOBAL_CANVAS_QUERY_REGEX.containsMatchIn(globalScriptsText)
+        val hasAnyHeavyScene = sorted.any { it.second.isHeavyEffect }
+        val hasAnyNormalScene = sorted.any { !it.second.isHeavyEffect }
+        val canAttemptMixedIsolation = chromeIsWebGlClean && hasAnyHeavyScene && hasAnyNormalScene
 
-        // Normalize exact contiguous boundaries covering [0, ir.durationMs] without overlap.
+        // Normalize exact contiguous boundaries covering [0, ir.durationMs] without overlap,
+        // and build provably-clean isolated HTML for normal scenes in mixed WebGL/grading timelines.
+        val safeFps = ir.fps.coerceIn(1, 120)
         val normalized = ArrayList<CacheableScene>(sorted.size)
+        var normalAtlasDurationMs = 0L
         for (i in sorted.indices) {
-            val s = sorted[i]
+            val (origDomIdx, s) = sorted[i]
             val exactStart = if (i == 0) 0L else normalized[i - 1].endMs
             val exactEnd = if (i == sorted.lastIndex) ir.durationMs else s.endMs
-            if (exactEnd - exactStart < MIN_SCENE_DURATION_MS) return null
-            normalized.add(s.copy(startMs = exactStart, endMs = exactEnd))
+            val exactDur = exactEnd - exactStart
+            if (exactDur < MIN_SCENE_DURATION_MS) return null
+            var isoHtml: String? = null
+            var unlocksAtlas = false
+            if (canAttemptMixedIsolation && !s.isHeavyEffect) {
+                val candidate = buildIsolatedNormalSceneHtml(
+                    doc = doc,
+                    targetDomIdx = origDomIdx,
+                    targetSceneId = s.id,
+                    globalScriptsText = globalScriptsText,
+                    globalTouchesCanvas = globalTouchesCanvas,
+                )
+                if (candidate != null && StudioTileAtlas.htmlWebGlMaxTiles(candidate) > 1) {
+                    val estFrames = max(1, ((exactDur * safeFps + 500L) / 1000L).toInt())
+                    val layout = StudioTileAtlas.selectAtlasLayout(
+                        tileW = ir.width,
+                        tileH = ir.height,
+                        html = candidate,
+                        totalFrames = estFrames,
+                        staticSinglePaint = false,
+                        transparentBackground = false,
+                        authoredW = ir.authoredWidth,
+                        authoredH = ir.authoredHeight,
+                    )
+                    if (layout.isTiled) {
+                        isoHtml = candidate
+                        unlocksAtlas = true
+                        normalAtlasDurationMs += exactDur
+                    }
+                }
+            }
+            normalized.add(
+                s.copy(
+                    startMs = exactStart,
+                    endMs = exactEnd,
+                    isolatedHtml = isoHtml,
+                    unlocksMultiTileAtlas = unlocksAtlas,
+                ),
+            )
         }
-        return SceneCachePlan(sharedChromeHash = sharedChromeHash, scenes = normalized)
+        val hasMixedAtlasGain = canAttemptMixedIsolation && normalAtlasDurationMs >= MIN_MIXED_ATLAS_NORMAL_MS
+        return SceneCachePlan(
+            sharedChromeHash = sharedChromeHash,
+            scenes = normalized,
+            hasMixedAtlasGain = hasMixedAtlasGain,
+        )
+    }
+
+    /**
+     * Selects 2..8 strictly disjoint scene elements, preferring explicit `[data-scene-id]` chapters
+     * and falling back to upstream HyperFrames timed child sub-compositions `[data-composition-id]`
+     * (excluding the top-level root composition).
+     */
+    private fun selectDisjointSceneElements(doc: Document): Pair<String, List<Element>>? {
+        val explicit = doc.select("[data-scene-id]")
+        if (explicit.size in MIN_SCENES..MAX_SCENES) {
+            if (explicit.any { el -> el.parents().any { it.hasAttr("data-scene-id") } }) return null
+            return "data-scene-id" to explicit
+        }
+        val allComps = doc.select("[data-composition-id]")
+        if (allComps.size < MIN_SCENES + 1) return null
+        val childComps = allComps.filter { el ->
+            val isRoot = el.parents().none { it.hasAttr("data-composition-id") }
+            !isRoot &&
+                (el.hasAttr("data-start") || el.hasAttr("data-hf-comp-start-sec")) &&
+                (el.hasAttr("data-duration") || el.hasAttr("data-end"))
+        }
+        if (childComps.size !in MIN_SCENES..MAX_SCENES) return null
+        val childSet = childComps.toSet()
+        if (childComps.any { el -> el.parents().any { it in childSet } }) return null
+        return "data-composition-id" to childComps
+    }
+
+    /**
+     * Builds a zero-null-error isolated HTML copy for a normal (non-WebGL) scene inside a mixed
+     * timeline:
+     *  - Keeps ALL DOM nodes, IDs, classes, and `<video>` elements intact so global scripts and
+     *    video clip indices never shift or throw null-reference errors.
+     *  - Tier 1 (always safe): strips declarative heavy attributes (`data-color-grading`,
+     *    `data-vfx-chain`, `data-color-group`, `data-motion-blur`) and renames `<hf-color-group>`
+     *    to `<div>` on all OTHER (inactive) scenes so `hf-color-grading.js` / `hf-vfx.js` are not
+     *    even loaded during this normal scene.
+     *  - Tier 2 (strictly verified): converts non-video `<canvas>` elements inside OTHER inactive
+     *    scenes into `<div data-pi-pruned-canvas="1">` (preserving id/class/style) ONLY when global
+     *    scripts do not touch canvas/getContext or that canvas ID, and removes WebGL/canvas scripts
+     *    scoped strictly inside those inactive scenes.
+     */
+    private fun buildIsolatedNormalSceneHtml(
+        doc: Document,
+        targetDomIdx: Int,
+        targetSceneId: String,
+        globalScriptsText: String,
+        globalTouchesCanvas: Boolean,
+    ): String? {
+        val isoDoc = doc.clone()
+        isoDoc.outputSettings().prettyPrint(false)
+        val sceneEls = selectDisjointSceneElements(isoDoc)?.second ?: return null
+        if (targetDomIdx !in sceneEls.indices) return null
+        for ((idx, otherEl) in sceneEls.withIndex()) {
+            if (idx == targetDomIdx) continue
+            // Tier 1: strip declarative grading/VFX/motion-blur attributes across inactive scene
+            for (attr in DECLARATIVE_HEAVY_ATTRS) otherEl.removeAttr(attr)
+            if (otherEl.tagName().equals("hf-color-group", ignoreCase = true)) otherEl.tagName("div")
+            for (desc in otherEl.allElements) {
+                if (desc === otherEl) continue
+                for (attr in DECLARATIVE_HEAVY_ATTRS) desc.removeAttr(attr)
+                if (desc.tagName().equals("hf-color-group", ignoreCase = true)) desc.tagName("div")
+            }
+            // Tier 2: neutralize inactive non-video <canvas> + inactive scene-scoped WebGL <script>
+            val canvases = otherEl.select("canvas")
+            for (canvas in canvases) {
+                if (canvas.attr("data-pi-video").trim() == "1") continue
+                val cid = canvas.id().trim()
+                val referencedGlobally = globalTouchesCanvas || (cid.isNotEmpty() && globalScriptsText.contains(cid))
+                if (referencedGlobally) return null
+                canvas.tagName("div")
+                canvas.attr("data-pi-pruned-canvas", "1")
+            }
+            val innerScripts = otherEl.select("script")
+            val hasHeavyInnerScript = innerScripts.any { sc ->
+                StudioTileAtlas.htmlWebGlMaxTiles(sc.outerHtml()) <= 1 || sc.data().contains("getContext", ignoreCase = true)
+            }
+            if (hasHeavyInnerScript) {
+                // Refuse to strip scripts if any inactive scene script references the active target scene ID.
+                if (targetSceneId.isNotBlank() && innerScripts.any { it.data().contains(targetSceneId) }) {
+                    return null
+                }
+                // Remove all scripts strictly inside the inactive heavy scene together so sibling
+                // scripts in that inactive scene cannot throw ReferenceError on pruned WebGL vars.
+                for (sc in innerScripts) sc.remove()
+            }
+        }
+        return isoDoc.outerHtml()
     }
 
     /**
@@ -294,7 +454,7 @@ internal object StudioSpanCache {
         fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
         feed("$SPAN_CACHE_SALT|V|${ir.width}x${ir.height}|${ir.fps}|${ir.videoMime}|${ir.quality}|$lockedVideoBitrateBps|${ir.hdrMode}|${ir.iFrameIntervalSec}|${ir.maxBFrames}|${ir.portraitEncoding}|${ir.backgroundColorArgb}|")
         feed("CHROME:$sharedChromeHash|")
-        feed("SCENE:${scene.id}:${scene.startMs}:${scene.endMs}:${scene.outerHtml}|")
+        feed("SCENE:${scene.id}:${scene.startMs}:${scene.endMs}:${if (scene.unlocksMultiTileAtlas) 1 else 0}:${scene.outerHtml}|")
         for (ve in ir.videoEffects) {
             val efStart = ve.startMs ?: 0L
             val efEnd = ve.endMs ?: ir.durationMs
@@ -401,9 +561,11 @@ internal object StudioSpanCache {
         totalScenes: Int,
         totalDurationMs: Long,
         isIterativeEdit: Boolean,
+        hasMixedAtlasGain: Boolean = false,
     ): Boolean {
         if (totalScenes < MIN_SCENES) return false
         if (cachedSceneHits > 0) return true
+        if (hasMixedAtlasGain) return true
         if (!isIterativeEdit) return false
         return totalDurationMs >= MIN_COLD_SPLIT_TOTAL_MS &&
             (totalDurationMs / totalScenes.toLong()) >= MIN_COLD_SPLIT_AVG_SCENE_MS
