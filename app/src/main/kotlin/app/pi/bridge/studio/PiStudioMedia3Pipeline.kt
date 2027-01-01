@@ -40,6 +40,7 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.StudioVfrClockAssetLoader
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import app.pi.bridge.DeviceActionException
@@ -620,10 +621,11 @@ internal object StudioMedia3Pipeline {
             ir.fps
         }
 
-        // Native VFR PTS preservation for sequential 1x SDR real-footage clips (<=1080p) when the
-        // target fps matches the source (or was not explicitly overridden): feed Media3 the real
-        // video sequence without setFrameRate() and drive WebView/Tile Atlas with the exact
-        // pre-scanned source PTS table so output matches main's 0-drop / 0-duplicate smoothness.
+        // Native VFR PTS preservation for sequential 1x real-footage clips (including 4K/60/120fps)
+        // when the target fps matches the source (or was not explicitly overridden): drive Media3
+        // via the zero-decode StudioVfrClockAssetLoader (or real videoSeq when raw span passthrough
+        // is active) and drive WebView/Tile Atlas with the exact same pre-scanned source PTS table
+        // so output matches main's 0-drop / 0-duplicate smoothness with zero double-decode.
         val canUseNativeVfrVideoTrack = useUnifiedChromiumVideo &&
             !motionBlurEnabled &&
             segmentOffsetMs == 0L &&
@@ -638,11 +640,6 @@ internal object StudioMedia3Pipeline {
                         break
                     }
                     if (abs(clip.speed - 1f) >= 0.01f || clip.speedSegments.isNotEmpty()) {
-                        allOk = false
-                        break
-                    }
-                    // Keep 4K on single-decoder clock track to avoid 2x 4K HW decoder contention.
-                    if (probe.width.toLong() * probe.height.toLong() > 1920L * 1080L * 11L / 10L) {
                         allOk = false
                         break
                     }
@@ -692,7 +689,7 @@ internal object StudioMedia3Pipeline {
                 StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
             }
         } else if (useUnifiedChromiumVideo) {
-            if (useSpanRawPassthrough || useNativeVfrVideoTrack) {
+            if (useSpanRawPassthrough) {
                 // Level 1 Span-Aware Smart Rendering: feed Media3 hardware-decoded real video frames
                 // (with blank clock padding for any gaps before/after clips) so clean footage spans
                 // bypass WebView + WebCodecs completely at 120-180fps hardware speed!
@@ -732,6 +729,29 @@ internal object StudioMedia3Pipeline {
                     )
                 }
                 sequences.add(videoSeq.build())
+            } else if (useNativeVfrVideoTrack && nativeVfrFrameTimesUs != null) {
+                // Zero-decode VFR clock track: emits the exact pre-scanned source PTS array into
+                // Media3 without opening a second hardware video decoder, guaranteeing 0us drift
+                // between Media3 output timestamps and WebView/Tile Atlas frame sampling.
+                val vfrClockDurationMs = segmentDurationMs.coerceAtLeast(100L)
+                val vfrClockUri = StudioVfrClockAssetLoader.registerClock(
+                    timestampsUs = nativeVfrFrameTimesUs,
+                    durationUs = vfrClockDurationMs * 1000L,
+                    colorArgb = ir.backgroundColorArgb,
+                )
+                val vfrClockItem = MediaItem.Builder()
+                    .setUri(vfrClockUri)
+                    .setImageDurationMs(vfrClockDurationMs)
+                    .build()
+                sequences.add(
+                    EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                        .addItem(
+                            EditedMediaItem.Builder(vfrClockItem)
+                                .setRemoveAudio(true)
+                                .build(),
+                        )
+                        .build(),
+                )
             } else {
                 // Lightweight clock track drives exact output timestamps into WebViewOesCompositeEffect;
                 // all <video> tracks are hardware-decoded via WebCodecs inside Chromium, and all <video>

@@ -14,6 +14,7 @@ import androidx.media3.common.util.Clock
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.DefaultVideoFrameProcessor
+import androidx.media3.transformer.AssetLoader
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultAssetLoaderFactory
@@ -23,6 +24,7 @@ import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.StudioVfrClockAssetLoaderFactory
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import app.pi.bridge.DeviceActionException
@@ -262,12 +264,14 @@ internal object StudioTransformerRunner {
                         .setEnableDecoderFallback(true)
                         .setShouldConfigureOperatingRate(true)
                         .build()
-                    val assetLoaderFactory = DefaultAssetLoaderFactory(
+                    val defaultAssetLoaderFactory = DefaultAssetLoaderFactory(
                         context,
                         decoderFactory,
                         Clock.DEFAULT,
                         /* logSessionId= */ null,
                     )
+                    val assetLoaderFactory: AssetLoader.Factory =
+                        StudioVfrClockAssetLoaderFactory(defaultAssetLoaderFactory)
                     val builder = Transformer.Builder(context)
                         .setLooper(txThread.looper)
                         .setUsePlatformDiagnostics(false)

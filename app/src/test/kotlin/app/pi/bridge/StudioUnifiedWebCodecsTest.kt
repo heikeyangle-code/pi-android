@@ -1,5 +1,8 @@
 package app.pi.bridge
 
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.StudioVfrClockAssetLoader
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.studio.StudioBinaryDemuxer
 import app.pi.bridge.studio.StudioTransformerRunner
@@ -752,5 +755,60 @@ class StudioUnifiedWebCodecsTest {
         assertEquals(30, irImplicit.fps)
         assertTrue(irExplicit.hasExplicitFps)
         assertEquals(60, irExplicit.fps)
+    }
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun `StudioVfrClockAssetLoader ArrayTimestampIterator emits exact VFR PTS sequence and copyOf resets cleanly`() {
+        val vfr = longArrayOf(0L, 16_667L, 35_000L, 51_200L, 84_533L)
+        val it = StudioVfrClockAssetLoader.ArrayTimestampIterator(vfr)
+        assertEquals(84_533L, it.getLastTimestampUs())
+
+        val collected = ArrayList<Long>()
+        while (it.hasNext()) {
+            collected.add(it.next())
+        }
+        assertArrayEquals(vfr, collected.toLongArray())
+        assertFalse(it.hasNext())
+
+        val copy = it.copyOf()
+        assertTrue(copy.hasNext())
+        assertEquals(0L, copy.next())
+        assertEquals(16_667L, copy.next())
+        assertEquals(84_533L, copy.getLastTimestampUs())
+
+        val empty = StudioVfrClockAssetLoader.ArrayTimestampIterator(LongArray(0))
+        assertFalse(empty.hasNext())
+        assertEquals(C.TIME_UNSET, empty.getLastTimestampUs())
+    }
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun `StudioVfrClockAssetLoader registry resolves, clamps durationUs, evicts oldest beyond cap, and unregisters`() {
+        val pts = longArrayOf(0L, 33_333L, 66_667L)
+        val id = StudioVfrClockAssetLoader.registerClockId(
+            timestampsUs = pts,
+            durationUs = 50_000L,
+            colorArgb = 0xFF000000.toInt(),
+        )
+        val spec = StudioVfrClockAssetLoader.resolveClockById(id)
+        assertNotNull(spec)
+        assertArrayEquals(pts, spec!!.timestampsUs)
+        assertEquals(66_668L, spec.durationUs)
+
+        StudioVfrClockAssetLoader.unregisterClockById(id)
+        assertNull(StudioVfrClockAssetLoader.resolveClockById(id))
+
+        // Bounded FIFO eviction (cap = 16)
+        val ids = (0 until 20).map { idx ->
+            StudioVfrClockAssetLoader.registerClockId(
+                timestampsUs = longArrayOf(0L, (idx + 1) * 10_000L),
+                durationUs = 100_000L,
+                colorArgb = 0xFF000000.toInt(),
+            )
+        }
+        assertNull(StudioVfrClockAssetLoader.resolveClockById(ids.first()))
+        assertNotNull(StudioVfrClockAssetLoader.resolveClockById(ids.last()))
+        ids.forEach { StudioVfrClockAssetLoader.unregisterClockById(it) }
     }
 }
