@@ -676,7 +676,7 @@ class StudioUnifiedWebCodecsTest {
             stampH = StudioTileAtlas.STAMP_HEIGHT_PX,
         )
         assertTrue(hostHtml.contains("height:1924px"))
-        assertTrue(hostHtml.contains("id="__pi_tile_stamp""))
+        assertTrue(hostHtml.contains("id=\"__pi_tile_stamp\""))
         assertTrue(hostHtml.contains("top:1920px"))
         assertTrue(hostHtml.contains("window.__piSetSingleStamp"))
         assertTrue(hostHtml.contains("window.__piStudioForceStampRepaint"))

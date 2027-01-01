@@ -758,6 +758,27 @@ internal object StudioClockWebCodecsJs {
           }
         }
       }
+      // Preroll pruning BEFORE snapshotting: if this output frame is older than the target
+      // window and another sample with a higher PTS inside the target window is already
+      // demuxed or still in-flight, this frame can never be selected — close it with ZERO copy.
+      if (activeTargetUs > -1e14 && ts < activeTargetUs - activeEpsUs) {
+        var limitPrune = activeTargetUs + activeEpsUs;
+        var closerComing = false;
+        for (var dq = 0; dq < demuxQueue.length; dq++) {
+          var dp = demuxQueue[dq].ptsUs;
+          if (dp > ts && dp <= limitPrune) { closerComing = true; break; }
+        }
+        if (!closerComing) {
+          for (var iq = 0; iq < inFlightPts.length; iq++) {
+            var ip = inFlightPts[iq].ptsUs;
+            if (ip > ts && ip <= limitPrune) { closerComing = true; break; }
+          }
+        }
+        if (closerComing) {
+          try { vf.close(); } catch(_){}
+          return;
+        }
+      }
       var entry = null;
       try {
         var bmp = null;
@@ -1481,7 +1502,11 @@ internal object StudioClockWebCodecsJs {
         if (retired || meta.loop) return;
         var startMs = Number(meta.timelineStartMs) || 0;
         var durMs = (typeof meta.durationMs === 'number' && meta.durationMs > 0) ? meta.durationMs : null;
-        if (durMs !== null && (startMs + durMs) < (minTimelineMs - 500)) {
+        // A clip is inactive at minTimelineMs once its end <= minTimelineMs (active window is
+        // [start, end)). Retire it BEFORE the next scene's decoders call ensureDecoderReady so
+        // its HW slot is released and the new scene gets hardware decoding instead of being
+        // forced onto a slow software decoder for its entire duration.
+        if (durMs !== null && (startMs + durMs) <= (minTimelineMs + 1)) {
           retireResources();
         }
       },
