@@ -25,7 +25,7 @@ internal object StudioClockSeekJs {
     } catch(_){}
   }
 
-  function __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, seekToken, notifyWhenSync, stampSeq, seekGen){
+  function __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, seekToken, notifyWhenSync){
     var pendingPromises = [];
     try {
       // If a timed clip/badge/stamp just became visible (display:none -> visible),
@@ -320,8 +320,6 @@ internal object StudioClockSeekJs {
         __piLastVisualSig = null;
         window.__piStudioSeekPending = pendingPromises.length;
         Promise.all(pendingPromises.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
-          if (seekGen && seekGen !== __piSeekGen) return;
-          if (stampSeq > 0) __piApplySingleStamp(stampSeq);
           window.__piStudioSeekPending = 0;
           __piNotifyNativeSeek(seekToken, 1);
         });
@@ -336,7 +334,6 @@ internal object StudioClockSeekJs {
       __piPaintedOnce = true;
       __piLastClipSig = clipSig;
       __piLastVisualSig = visualSig;
-      if (stampSeq > 0) __piApplySingleStamp(stampSeq);
       if (notifyWhenSync) __piNotifyNativeSeek(seekToken, 1);
       if (__piReportDirtyBand) {
         return '1:' + computeVisibleVerticalBand();
@@ -348,10 +345,9 @@ internal object StudioClockSeekJs {
   }
 
   var __piSeekGen = 0;
-  window.__piStudioSeek = function(ms, forceRepaint, seekToken, stampSeq){
+  window.__piStudioSeek = function(ms, forceRepaint, seekToken){
     var myGen = ++__piSeekGen;
     var tok = Number(seekToken) || 0;
-    var sSeq = Number(stampSeq) || 0;
     window.__piStudioTimeMs = ms;
     var sec = ms / 1000.0;
     window.__hfThreeTime = sec;
@@ -362,16 +358,16 @@ internal object StudioClockSeekJs {
       window.__piVideoHub.seekSingle(document, window, ms).then(function(){
         if (myGen !== __piSeekGen) return;
         var clipSig = syncTimedClips(sec);
-        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true, sSeq, myGen);
+        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true);
       }, function(){
         if (myGen !== __piSeekGen) return;
         var clipSig = syncTimedClips(sec);
-        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true, sSeq, myGen);
+        __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true);
       });
       return '2';
     }
     var clipSigSync = syncTimedClips(sec);
-    return __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSigSync, tok, false, sSeq, myGen);
+    return __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSigSync, tok, false);
   };
 
   function silenceDomMedia(){

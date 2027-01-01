@@ -178,7 +178,6 @@ internal object StudioStillWebViewPool {
         }
         runCatching {
             host.webView.stopLoading()
-            host.webView.removeJavascriptInterface("__piStudioNative")
             host.webView.webViewClient = WebViewClient()
             host.webView.setBackgroundColor(Color.BLACK)
             host.webView.loadUrl("about:blank")

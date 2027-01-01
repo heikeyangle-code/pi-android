@@ -642,49 +642,4 @@ class StudioUnifiedWebCodecsTest {
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, true, listOf(clip), listOf(probe4k), 30, false))
         assertFalse(StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(true, false, listOf(clip.copy(loop = true)), listOf(probe4k), 30, false))
     }
-
-    @Test
-    fun `1x1 hardware single-frame 4px stamp crops UV cleanly and uses zero rAF`() {
-        val defaultSingle = StudioTileAtlas.AtlasLayout(1, 1, 1080, 1920)
-        assertEquals(0, defaultSingle.effectiveStampH)
-        assertEquals(1920, defaultSingle.atlasH)
-
-        val stamped = defaultSingle.withSingleFrameStamp()
-        assertFalse(stamped.isTiled)
-        assertEquals(StudioTileAtlas.STAMP_HEIGHT_PX, stamped.effectiveStampH)
-        assertEquals(1080, stamped.atlasW)
-        assertEquals(1924, stamped.atlasH)
-
-        val uv = StudioTileAtlas.computeTileUvBounds(stamped, 0)
-        val stampUv = StudioTileAtlas.computeTileStampUv(stamped, 0)
-        val stripBoundaryV = StudioTileAtlas.STAMP_HEIGHT_PX.toFloat() / stamped.atlasH.toFloat()
-        assertTrue("Content vMin (${uv[1]}) must stay strictly above bottom 4px stamp strip ($stripBoundaryV)", uv[1] > stripBoundaryV)
-        assertTrue("Stamp center v (${stampUv[1]}) must sit inside bottom 4px strip", stampUv[1] > 0f && stampUv[1] < stripBoundaryV)
-
-        // 4096x4096 edge case must NOT exceed MAX_ATLAS_DIM
-        val huge = StudioTileAtlas.AtlasLayout(1, 1, 4096, 4096).withSingleFrameStamp()
-        assertEquals(0, huge.effectiveStampH)
-
-        val hostHtml = StudioTileAtlas.buildScaledViewportHostHtml(
-            authoredW = 1080,
-            authoredH = 1920,
-            renderW = 1080,
-            renderH = 1920,
-            innerUrl = "https://pi.local/local/index.html",
-            bgColorArgb = 0xFF000000.toInt(),
-            transparentBackground = false,
-            stampH = StudioTileAtlas.STAMP_HEIGHT_PX,
-        )
-        assertTrue(hostHtml.contains("height:1924px"))
-        assertTrue(hostHtml.contains("id=\"__pi_tile_stamp\""))
-        assertTrue(hostHtml.contains("top:1920px"))
-        assertTrue(hostHtml.contains("window.__piSetSingleStamp"))
-        assertTrue(hostHtml.contains("window.__piStudioForceStampRepaint"))
-        assertFalse("1x1 stamped host must not add requestAnimationFrame barrier", hostHtml.contains("requestAnimationFrame"))
-        assertFalse("1:1 unscaled host omits unnecessary CSS scale transform", hostHtml.contains("transform:scale("))
-
-        val hubJs = StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT
-        assertTrue(hubJs.contains("maxSamples=48&maxBytes=4194304"))
-        assertTrue(hubJs.contains("demuxQueue.length > 18"))
-    }
 }

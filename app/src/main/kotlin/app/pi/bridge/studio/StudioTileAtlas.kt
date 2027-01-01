@@ -34,21 +34,10 @@ internal object StudioTileAtlas {
     ) {
         val batchSize: Int get() = cols * rows
         val isTiled: Boolean get() = batchSize > 1
-        val effectiveStampH: Int get() = stampH.coerceAtLeast(0)
+        val effectiveStampH: Int get() = if (isTiled) stampH.coerceAtLeast(0) else 0
         val tileStrideH: Int get() = tileH + effectiveStampH
         val atlasW: Int get() = cols * tileW
         val atlasH: Int get() = rows * tileStrideH
-
-        /**
-         * Enables the 4px bottom GL verification strip on a 1x1 hardware layout when it fits
-         * inside [MAX_ATLAS_DIM], eliminating per-frame postVisualStateCallback IPC stalls
-         * with only +0.2% buffer height and zero multi-iframe WebGL context risk.
-         */
-        fun withSingleFrameStamp(): AtlasLayout {
-            if (isTiled) return this
-            if (tileW > MAX_ATLAS_DIM || (tileH + STAMP_HEIGHT_PX) > MAX_ATLAS_DIM) return this
-            return copy(stampH = STAMP_HEIGHT_PX)
-        }
     }
 
     private val PARENT_WINDOW_REGEX = Regex(
@@ -241,7 +230,7 @@ internal object StudioTileAtlas {
      * verification strip so stamp pixels never enter encoded video frames.
      */
     internal fun computeTileUvBounds(layout: AtlasLayout, tileIndex: Int): FloatArray {
-        if (!layout.isTiled && layout.effectiveStampH <= 0) return floatArrayOf(0f, 0f, 1f, 1f)
+        if (!layout.isTiled) return floatArrayOf(0f, 0f, 1f, 1f)
         val idx = tileIndex.coerceIn(0, layout.batchSize - 1)
         val col = idx % layout.cols
         val row = idx / layout.cols
@@ -707,75 +696,37 @@ $videoHubSetupBlock
         innerUrl: String,
         bgColorArgb: Int,
         transparentBackground: Boolean = false,
-        stampH: Int = 0,
     ): String {
         val safeAuthW = authoredW.coerceAtLeast(1)
         val safeAuthH = authoredH.coerceAtLeast(1)
         val safeOutW = renderW.coerceAtLeast(1)
         val safeOutH = renderH.coerceAtLeast(1)
-        val safeStampH = stampH.coerceAtLeast(0)
-        val hostH = safeOutH + safeStampH
-        val hasScale = needsViewportScale(safeAuthW, safeAuthH, safeOutW, safeOutH)
         val sx = safeOutW.toDouble() / safeAuthW.toDouble()
         val sy = safeOutH.toDouble() / safeAuthH.toDouble()
         val sxStr = String.format(Locale.US, "%.8f", sx)
         val syStr = String.format(Locale.US, "%.8f", sy)
-        val scaleCss = if (hasScale) "transform-origin:0 0;transform:scale($sxStr,$syStr);" else ""
         val rgbHex = String.format(Locale.US, "#%06x", bgColorArgb and 0x00FFFFFF)
         val bgCss = if (transparentBackground) "transparent" else rgbHex
         val safeUrl = escapeHtmlAttr(innerUrl)
-        val stampDiv = if (safeStampH > 0) {
-            """<div id="__pi_tile_stamp" style="position:fixed;left:0;top:${safeOutH}px;width:${STAMP_WIDTH_PX}px;height:${safeStampH}px;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;opacity:1;visibility:visible;"></div>"""
-        } else {
-            ""
-        }
         return """<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>
-html,body{margin:0;padding:0;width:${safeOutW}px;height:${hostH}px;overflow:hidden;background:$bgCss;}
-#__pi_scaled_frame{position:fixed;left:0;top:0;width:${safeAuthW}px;height:${safeAuthH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;${scaleCss}background:$bgCss;}
+html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:hidden;background:$bgCss;}
+#__pi_scaled_frame{position:fixed;left:0;top:0;width:${safeAuthW}px;height:${safeAuthH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;transform-origin:0 0;transform:scale($sxStr,$syStr);background:$bgCss;}
 </style>
 </head>
 <body>
-<iframe id="__pi_scaled_frame" src="$safeUrl" scrolling="no"></iframe>$stampDiv
+<iframe id="__pi_scaled_frame" src="$safeUrl" scrolling="no"></iframe>
 <script>
 (function(){
   var __piSy = $syStr;
   var __piOutH = $safeOutH;
-  var __piHostStampH = $safeStampH;
-  var __piActiveStampSeq = 0;
   var __piWaitStarted = false;
   var __piInnerKicked = false;
   window.__piStudioAssetsReady = false;
   window.__hfStartupError = '';
-
-  function encodeStampCss(seq, idx){
-    var s = (seq >>> 0) & 0xFFFFFF;
-    var r = (((s * 37 + idx * 53) & 0x3F) << 2) + 2;
-    var g = ((((s >>> 6) * 29 + idx * 71) & 0x3F) << 2) + 2;
-    var b = ((((s >>> 12) * 19 + idx * 97) & 0x3F) << 2) + 2;
-    return 'rgb(' + r + ',' + g + ',' + b + ')';
-  }
-
-  window.__piSetSingleStamp = function(seq){
-    var s = Number(seq) || 0;
-    if (__piHostStampH <= 0 || s <= 0) return;
-    __piActiveStampSeq = s;
-    try {
-      var el = document.getElementById('__pi_tile_stamp');
-      if (el) el.style.backgroundColor = encodeStampCss(s, 0);
-      var w = getCw();
-      if (w && typeof w.__piStudioNudgeCompositor === 'function') w.__piStudioNudgeCompositor();
-      if (document.body) void document.body.offsetHeight;
-    } catch(_){}
-  };
-
-  window.__piStudioForceStampRepaint = function(seq){
-    var targetSeq = Number(seq) || __piActiveStampSeq;
-    if (targetSeq > 0) window.__piSetSingleStamp(targetSeq);
-  };
 
   function notifyNativeReady(err){
     try {
@@ -862,10 +813,10 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${hostH}px;overflow:hidd
     pollReady();
   };
 
-  window.__piStudioSeek = function(ms, forceRepaint, seekToken, stampSeq){
+  window.__piStudioSeek = function(ms, forceRepaint, seekToken){
     var w = getCw();
     if (!w || typeof w.__piStudioSeek !== 'function') return '1';
-    var head = String(w.__piStudioSeek(ms, forceRepaint, seekToken, stampSeq));
+    var head = String(w.__piStudioSeek(ms, forceRepaint, seekToken));
     var p = head.split(':');
     if (p.length >= 3) {
       var t = parseInt(p[1], 10);
