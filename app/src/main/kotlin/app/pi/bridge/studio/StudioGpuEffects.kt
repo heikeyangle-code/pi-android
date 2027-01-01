@@ -220,7 +220,7 @@ object StudioGpuEffects {
                 }.getOrDefault(-1L)
 
                 private fun isSingleFrameStampActive(): Boolean =
-                    (hasDemuxVideos || !StudioTileAtlas.htmlIsHeavyDom(html)) &&
+                    hasDemuxVideos &&
                         !atlasLayout.isTiled &&
                         atlasLayout.effectiveStampH > 0 &&
                         !useBitmapAlphaOverlay &&
@@ -276,7 +276,7 @@ object StudioGpuEffects {
                         // Only video projects benefit from the 4px GL stamp host-iframe zero-IPC path.
                         // Pure-HTML renders keep the direct document (no extra iframe, no per-frame
                         // forced layout / GL stamp readback) so heavy DOM projects stay fast.
-                        if ((hasDemuxVideos || !StudioTileAtlas.htmlIsHeavyDom(html)) && !atlasLayout.isTiled && !staticSinglePaint && !transparentBackground && !StudioTileAtlas.htmlUsesParentWindow(html)) {
+                        if (hasDemuxVideos && !atlasLayout.isTiled && !staticSinglePaint && !transparentBackground && !StudioTileAtlas.htmlUsesParentWindow(html)) {
                             atlasLayout = atlasLayout.withSingleFrameStamp()
                         }
                         rebuildTileUvTable()
