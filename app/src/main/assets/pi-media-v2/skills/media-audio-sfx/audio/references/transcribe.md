@@ -29,6 +29,7 @@ Pi Android does **not** bundle ASR models inside `pimedia`. Choose the lightest 
 
 ### Invocation & Output Format
 ```bash
+ASR_DIR="$HOME/.cache/pi-asr"
 ffmpeg -y -i input.mp4 -ar 16000 -ac 1 -c:a pcm_s16le /tmp/asr.wav
 LD_LIBRARY_PATH="$ASR_DIR/lib" "$ASR_DIR/bin/sherpa-onnx-vad-with-offline-asr" \
   --silero-vad-model="$ASR_DIR/silero_vad.onnx" \

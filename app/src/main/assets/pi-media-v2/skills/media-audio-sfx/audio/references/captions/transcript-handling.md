@@ -49,5 +49,6 @@ var words = raw.filter(function (w) {
 
 1. Check the project folder for an existing `transcript.json`, `.srt`, or `.vtt` file.
 2. If you have speech audio without a transcript:
-   - Use `media_library` `analyze_audio` (`pimedia media analyze-audio <file>`) to get exact `speechRanges` intervals and align known script lines to spoken segments, **or**
-   - Call an external speech-to-text API (e.g. OpenAI or Groq Whisper with `timestamp_granularities[]=word`) if the user has an API key configured, and parse the JSON directly into the normalized word array above.
+   - **Known script**: use `media_library` `analyze_audio` (`pimedia media analyze-audio <file>`) to get exact `speechRanges` intervals and align known script lines to spoken segments;
+   - **Automatic offline ASR (recommended when no script exists)**: run `sherpa-onnx` + `silero_vad.onnx` + `SenseVoice-Small` on-device per [`../transcribe.md`](../transcribe.md) and normalize its `<start_sec> -- <end_sec>: <text>` output into the array above; **or**
+   - **Optional external API**: call OpenAI or Groq Whisper (`timestamp_granularities[]=word`) only if the user explicitly configured an API key.

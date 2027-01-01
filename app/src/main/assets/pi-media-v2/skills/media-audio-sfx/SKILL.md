@@ -17,7 +17,7 @@ Media lands as a local project file under `assets/`; renders never fetch from th
 | Beats, BPM, speech & loudness | `pimedia beats <file> --json` / `pimedia audio <file> --json` |
 | Scene cuts & exact frames | `pimedia measure cuts <video>` / `pimedia measure frames <video> --range a,b --every 0.5s` |
 | Grades, LUTs, looks & VFX | HTML `data-color-grading` / `--hf-color-grading-*` and `data-vfx` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`) |
-| Audio mixing, ducking & FX chains | `<audio>` `data-volume`, `data-fade-in`/`data-fade-out`, `data-duck`, `data-fx-chain` (15 Web Audio effects), and `<hf-audio-group>` buses (`hf-audio-fx.js`) |
+| Audio mixing, ducking & FX chains | `<audio>` `data-volume`, `data-fade-in`/`data-fade-out`, `data-auto-duck="true"`/`data-duck-windows`, `data-fx-chain` (15 Web Audio effects), and `<hf-audio-group>` buses (`hf-audio-fx.js`) |
 | Cutouts & logos | Pre-cut transparent PNG/WebM assets or real brand assets in `assets/` (never redraw real logos by hand) |
 
 ## Looks on real footage
