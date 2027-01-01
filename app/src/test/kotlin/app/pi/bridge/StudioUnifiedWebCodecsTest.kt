@@ -957,4 +957,15 @@ class StudioUnifiedWebCodecsTest {
             assertTrue("PTS must strictly ascend at $i", shortOut[i] > shortOut[i - 1])
         }
     }
+
+    @Test
+    fun `StudioClockWebCodecsJs never expires active MediaCodec in-flight frames on decodeQueueSize zero`() {
+        val js = StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT
+        assertFalse(
+            "zeroQueueIdleTicks hair-trigger must stay removed (causes premature inFlightPts purge & duplicate frames)",
+            js.contains("zeroQueueIdleTicks"),
+        )
+        assertTrue(js.contains("idleSilenceMs >= 350"))
+        assertTrue(js.contains("hasInFlightAtOrBefore(targetSrcUs)"))
+    }
 }

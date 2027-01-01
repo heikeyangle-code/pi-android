@@ -1320,8 +1320,7 @@ internal object StudioClockWebCodecsJs {
       activePruneGuardUs = pruneGuardUs;
       try {
         var deadline = Date.now() + 8000;
-        var zeroQueueIdleTicks = 0;
-        var noOutputIdleTicks = 0;
+        var lastActivityAtMs = Date.now();
         var lastSeenOutputSeq = decodedOutputSeq;
         while (!useFallbackFrames && !decoderDead && !isTargetResolved(targetSrcUs, bHorizonUs)) {
           if (Date.now() > deadline) {
@@ -1334,7 +1333,8 @@ internal object StudioClockWebCodecsJs {
           var needMoreChunks = !demuxEof && (
             maxFedPtsUs <= targetSrcUs + bHorizonUs ||
             hasDemuxAtOrBefore(targetSrcUs + bHorizonUs) ||
-            !hasDecodedAfter(targetSrcUs)
+            !hasDecodedAfter(targetSrcUs) ||
+            (hasInFlightAtOrBefore(targetSrcUs) && maxFedPtsUs < maxFeedCeilingUs)
           );
           if (needMoreChunks && demuxQueue.length === 0) {
             await fetchNextDemuxBatch(null);
@@ -1347,7 +1347,7 @@ internal object StudioClockWebCodecsJs {
             decoder.state === 'configured' &&
             decoder.decodeQueueSize < MAX_IN_FLIGHT_CHUNKS &&
             decodedQueue.length < MAX_DECODED_QUEUE &&
-            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || (!hasDecodedAfter(targetSrcUs) && demuxQueue[0].ptsUs <= maxFeedCeilingUs))
+            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || ((!hasDecodedAfter(targetSrcUs) || hasInFlightAtOrBefore(targetSrcUs)) && demuxQueue[0].ptsUs <= maxFeedCeilingUs))
           ) {
             var sample = demuxQueue.shift();
             try {
@@ -1390,37 +1390,29 @@ internal object StudioClockWebCodecsJs {
             break;
           }
 
+          var nowMs = Date.now();
           if (decodedOutputSeq !== lastSeenOutputSeq) {
             lastSeenOutputSeq = decodedOutputSeq;
-            noOutputIdleTicks = 0;
-          } else if (!fedAny) {
-            noOutputIdleTicks++;
-          } else {
-            noOutputIdleTicks = 0;
+            lastActivityAtMs = nowMs;
+          } else if (fedAny) {
+            lastActivityAtMs = nowMs;
           }
 
-          // If decoder drained its entire input queue with nothing left to emit, expire ONLY
-          // dropped-frame entries up to the ceil bracket (preserving future in-flight B-frames!).
-          var staleExpireLimit = Math.max(targetSrcUs + Math.round(frameDurUs), firstDecodedAfter(targetSrcUs));
-          if (!fedAny && decoder && decoder.decodeQueueSize === 0 && inFlightPts.length > 0) {
-            zeroQueueIdleTicks++;
-            if (zeroQueueIdleTicks >= 2 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
-              var keepIdx = 0;
-              for (var zi = 0; zi < inFlightPts.length; zi++) {
-                if (inFlightPts[zi].ptsUs > staleExpireLimit) inFlightPts[keepIdx++] = inFlightPts[zi];
-              }
-              inFlightPts.length = keepIdx;
-              if (isTargetResolved(targetSrcUs, bHorizonUs)) break;
+          // Expire genuinely dropped/corrupt in-flight entries (e.g. Open-GOP RASL frames
+          // silently discarded by hardware MediaCodec) ONLY after sustained TRUE silence
+          // (zero feeds AND zero decoder outputs for >= 350ms). Never expire on
+          // decodeQueueSize === 0 alone: Android MediaCodec drains JS decodeQueueSize to 0
+          // as soon as chunks enter its input ring buffer while 4-8 frames are still decoding.
+          var idleSilenceMs = nowMs - lastActivityAtMs;
+          if (!fedAny && inFlightPts.length > 0 && idleSilenceMs >= 350 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
+            var staleExpireLimit = Math.max(targetSrcUs + Math.round(frameDurUs), firstDecodedAfter(targetSrcUs));
+            var keepIdx = 0;
+            for (var zi = 0; zi < inFlightPts.length; zi++) {
+              if (inFlightPts[zi].ptsUs > staleExpireLimit) inFlightPts[keepIdx++] = inFlightPts[zi];
             }
-          } else if (noOutputIdleTicks >= 15 && inFlightPts.length > 0 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
-            var keepIdx2 = 0;
-            for (var ni = 0; ni < inFlightPts.length; ni++) {
-              if (inFlightPts[ni].ptsUs > staleExpireLimit) inFlightPts[keepIdx2++] = inFlightPts[ni];
-            }
-            inFlightPts.length = keepIdx2;
+            inFlightPts.length = keepIdx;
+            lastActivityAtMs = nowMs;
             if (isTargetResolved(targetSrcUs, bHorizonUs)) break;
-          } else {
-            zeroQueueIdleTicks = 0;
           }
 
           await waitSignal(fedAny ? 12 : 20);
