@@ -811,4 +811,115 @@ class StudioUnifiedWebCodecsTest {
         assertNotNull(StudioVfrClockAssetLoader.resolveClockById(ids.last()))
         ids.forEach { StudioVfrClockAssetLoader.unregisterClockById(it) }
     }
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun `StudioVfrClockAssetLoader preserves nominal frameRate in ClockSpec`() {
+        val pts = longArrayOf(0L, 16_667L, 33_333L)
+        val id = StudioVfrClockAssetLoader.registerClockId(
+            timestampsUs = pts,
+            durationUs = 50_000L,
+            colorArgb = 0xFF000000.toInt(),
+            frameRate = 60f,
+        )
+        val spec = StudioVfrClockAssetLoader.resolveClockById(id)
+        assertNotNull(spec)
+        assertEquals(60f, spec!!.frameRate, 0.001f)
+        StudioVfrClockAssetLoader.unregisterClockById(id)
+    }
+
+    @Test
+    fun `StudioTileAtlas computeTileUvBounds maps output pixel centers 1-to-1 with zero 0_5px inset`() {
+        val layout = StudioTileAtlas.AtlasLayout(cols = 2, rows = 2, tileW = 1920, tileH = 1080)
+        val uv0 = StudioTileAtlas.computeTileUvBounds(layout, 0)
+        // Tile 0 occupies x in [0, 1920], y in [0, 1080] inside 3840x2168
+        assertEquals(0f, uv0[0], 1e-6f)
+        assertEquals(1920f / 3840f, uv0[2], 1e-6f)
+        assertEquals(1f - 1080f / 2168f, uv0[1], 1e-6f)
+        assertEquals(1f, uv0[3], 1e-6f)
+
+        val uv3 = StudioTileAtlas.computeTileUvBounds(layout, 3)
+        // Tile 3 occupies x in [1920, 3840], y in [1084, 2164] inside 3840x2168
+        assertEquals(1920f / 3840f, uv3[0], 1e-6f)
+        assertEquals(1f, uv3[2], 1e-6f)
+        assertEquals(1f - 2164f / 2168f, uv3[1], 1e-6f)
+        assertEquals(1f - 1084f / 2168f, uv3[3], 1e-6f)
+    }
+
+    @Test
+    fun `StudioBinaryDemuxer normalizeClipPtsUs supports constant slow-mo scaling with ctts offset`() {
+        // 60fps source with 66.667ms ctts offset played at 0.5x slow-motion -> 30fps timeline PTS
+        val raw = listOf(66_667L, 83_333L, 100_000L, 116_667L)
+        val out = StudioBinaryDemuxer.normalizeClipPtsUs(
+            rawSamplePtsUs = raw,
+            inUs = 0L,
+            endUs = 100_000L,
+            clipStartTimelineUs = 0L,
+            speed = 0.5f,
+        )
+        assertArrayEquals(longArrayOf(0L, 33_332L, 66_666L, 100_000L), out)
+    }
+
+    @Test
+    fun `StudioBinaryDemuxer composeTimelineVfrPtsUs fills gaps, tiles loops, resolves overlaps, and slices segments`() {
+        // Leading gap [0, 100ms) at 30fps, VFR clip [100ms, 300ms) looped with 100ms span, trailing gap [300ms, 400ms)
+        val clipPts = longArrayOf(100_000L, 116_667L, 133_333L, 150_000L, 166_667L, 183_333L)
+        val composed = StudioBinaryDemuxer.composeTimelineVfrPtsUs(
+            totalDurationUs = 400_000L,
+            fallbackFps = 30,
+            vfrIntervals = listOf(
+                StudioBinaryDemuxer.VfrTimelineInterval(
+                    startUs = 100_000L,
+                    endUs = 300_000L,
+                    ptsUs = clipPts,
+                    loop = true,
+                    spanUs = 100_000L,
+                    priorityFps = 60f,
+                ),
+            ),
+        )
+        // Strictly ascending
+        for (i in 1 until composed.size) {
+            assertTrue("PTS must strictly ascend at $i", composed[i] > composed[i - 1])
+        }
+        // Leading gap ticks: 0, 33333, 66667
+        assertEquals(0L, composed[0])
+        assertEquals(33_333L, composed[1])
+        assertEquals(66_667L, composed[2])
+        // Loop cycle 0 starts at 100_000, cycle 1 starts at 200_000
+        assertTrue(composed.contains(100_000L))
+        assertTrue(composed.contains(200_000L))
+        assertTrue(composed.contains(283_333L))
+        // Trailing gap starts at 300_000
+        assertTrue(composed.contains(300_000L))
+
+        // Segment slice [150ms, 250ms) rebased to 0
+        val sliced = StudioBinaryDemuxer.composeTimelineVfrPtsUs(
+            totalDurationUs = 400_000L,
+            fallbackFps = 30,
+            vfrIntervals = listOf(
+                StudioBinaryDemuxer.VfrTimelineInterval(
+                    startUs = 100_000L,
+                    endUs = 300_000L,
+                    ptsUs = clipPts,
+                    loop = true,
+                    spanUs = 100_000L,
+                    priorityFps = 60f,
+                ),
+            ),
+            segmentOffsetUs = 150_000L,
+            segmentDurationUs = 100_000L,
+        )
+        assertEquals(0L, sliced[0])
+        assertEquals(16_667L, sliced[1])
+        assertTrue(sliced.last() < 100_000L)
+    }
+
+    @Test
+    fun `StudioClockWebCodecsJs applies firstPtsUs ctts offset and awaits loadConfig before computing Frame 0 srcUs`() {
+        val js = StudioClockWebCodecsJs.VIDEO_HUB_SCRIPT
+        assertTrue(js.contains("cfg.firstPtsUs"))
+        assertTrue(js.contains("if (!cfg)"))
+        assertTrue(js.contains("await loadConfig();"))
+    }
 }

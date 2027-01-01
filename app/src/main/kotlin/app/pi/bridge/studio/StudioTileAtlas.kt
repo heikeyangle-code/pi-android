@@ -241,11 +241,14 @@ internal object StudioTileAtlas {
         val htmlRight = (col + 1) * layout.tileW.toFloat()
         val htmlTop = row * strideH
         val htmlBottom = htmlTop + layout.tileH.toFloat()
-        val uMin = (htmlLeft + 0.5f) / atlasW
-        val uMax = (htmlRight - 0.5f) / atlasW
+        // Exact tile-edge UV bounds: in GLSL fragment i (0..tileW-1), vTexSamplingCoord.x = (i + 0.5) / tileW,
+        // so mix(uMin, uMax, vTexSamplingCoord.x) lands on (htmlLeft + i + 0.5) / atlasW — the exact dead center
+        // of texel (htmlLeft + i), with 0.5-texel safety margin from adjacent tiles/stamp and 0 scaling shimmer.
+        val uMin = htmlLeft / atlasW
+        val uMax = htmlRight / atlasW
         // HTML y=0 maps to pre-stMatrix GL v=1.0; HTML y=atlasH maps to v=0.0.
-        val vMax = 1f - (htmlTop + 0.5f) / atlasH
-        val vMin = 1f - (htmlBottom - 0.5f) / atlasH
+        val vMax = 1f - htmlTop / atlasH
+        val vMin = 1f - htmlBottom / atlasH
         return floatArrayOf(uMin, vMin, uMax, vMax)
     }
 

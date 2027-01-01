@@ -44,6 +44,7 @@ class StudioVfrClockAssetLoader private constructor(
         val timestampsUs: LongArray,
         val durationUs: Long,
         @ColorInt val colorArgb: Int,
+        val frameRate: Float = Format.NO_VALUE.toFloat(),
     )
 
     class ArrayTimestampIterator(
@@ -89,12 +90,15 @@ class StudioVfrClockAssetLoader private constructor(
             try {
                 val bitmap = Bitmap.createBitmap(CLOCK_BITMAP_SIZE, CLOCK_BITMAP_SIZE, Bitmap.Config.ARGB_8888)
                 bitmap.eraseColor(spec.colorArgb)
-                val inputFormat = Format.Builder()
+                val fmtBuilder = Format.Builder()
                     .setWidth(bitmap.width)
                     .setHeight(bitmap.height)
                     .setSampleMimeType(MimeTypes.IMAGE_RAW)
                     .setColorInfo(ColorInfo.SRGB_BT709_FULL)
-                    .build()
+                if (spec.frameRate.isFinite() && spec.frameRate > 0f) {
+                    fmtBuilder.setFrameRate(spec.frameRate)
+                }
+                val inputFormat = fmtBuilder.build()
                 progress = 50
                 listener.onTrackAdded(inputFormat, AssetLoader.SUPPORTED_OUTPUT_TYPE_DECODED)
                 scheduledExecutorService.submit { queueBitmapInternal(bitmap, inputFormat) }
@@ -170,6 +174,7 @@ class StudioVfrClockAssetLoader private constructor(
             timestampsUs: LongArray,
             durationUs: Long,
             @ColorInt colorArgb: Int,
+            frameRate: Float = Format.NO_VALUE.toFloat(),
         ): String {
             require(timestampsUs.isNotEmpty()) { "timestampsUs must not be empty" }
             val safeDurationUs = maxOf(durationUs, timestampsUs.last() + 1L, 1_000L)
@@ -178,6 +183,7 @@ class StudioVfrClockAssetLoader private constructor(
                 timestampsUs = timestampsUs,
                 durationUs = safeDurationUs,
                 colorArgb = colorArgb,
+                frameRate = frameRate,
             )
             synchronized(registryLock) {
                 while (registry.size >= MAX_REGISTERED_CLOCKS) {
@@ -193,7 +199,8 @@ class StudioVfrClockAssetLoader private constructor(
             timestampsUs: LongArray,
             durationUs: Long,
             @ColorInt colorArgb: Int,
-        ): Uri = Uri.parse("$URI_SCHEME://${registerClockId(timestampsUs, durationUs, colorArgb)}")
+            frameRate: Float = Format.NO_VALUE.toFloat(),
+        ): Uri = Uri.parse("$URI_SCHEME://${registerClockId(timestampsUs, durationUs, colorArgb, frameRate)}")
 
         fun resolveClockById(id: String?): ClockSpec? {
             if (id.isNullOrEmpty()) return null

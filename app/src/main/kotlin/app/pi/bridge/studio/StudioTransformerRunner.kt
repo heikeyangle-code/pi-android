@@ -42,6 +42,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import app.pi.bridge.MediaPathResolver
 import kotlin.math.abs
@@ -343,10 +344,11 @@ internal object StudioTransformerRunner {
                             val vSettingsBuilder = VideoEncoderSettings.Builder()
                                 .setiFrameIntervalSeconds(iFrameSec)
                             if (!useCodecDbLiteBitrate) {
+                                val effectiveBitrateFps = resolveEffectiveBitrateFps(ir, plan.clipProbes)
                                 val targetBps = bitrateOverrideBps ?: StudioSmartPlanner.resolveTargetBitrate(
                                     width = ir.width,
                                     height = ir.height,
-                                    fps = ir.fps,
+                                    fps = effectiveBitrateFps,
                                     quality = ir.quality,
                                     explicitBitrate = ir.bitrate,
                                     targetSizeMb = ir.targetSizeMb,
@@ -716,6 +718,31 @@ internal object StudioTransformerRunner {
             .put("verifyFrames", verifyArr)
         attachWarnings(result, ir, plan, runtimeWarnings)
         return result
+    }
+
+    /**
+     * Resolves the nominal output frame rate used for bitrate budgeting so 60fps/120fps real
+     * footage (including HTML templates with default `data-fps="30"`) receives a matching bitrate
+     * budget instead of being starved at 30fps.
+     */
+    internal fun resolveEffectiveBitrateFps(
+        ir: StudioTimelineIr.TimelineIr,
+        clipProbes: List<StudioSmartPlanner.StreamProbe?>,
+    ): Int {
+        if (ir.motionBlur?.enabled == true) return ir.fps
+        var maxSourceFps = 0f
+        for ((idx, clip) in ir.videoClips.withIndex()) {
+            if (clip.isImage) continue
+            if (StudioMedia3Effects.hasSpeedUp(clip.speed, clip.speedSegments) || clip.speedSegments.isNotEmpty()) {
+                continue
+            }
+            val probe = clipProbes.getOrNull(idx) ?: continue
+            if (!probe.valid || !probe.hasVideo || !probe.frameRate.isFinite() || probe.frameRate <= 1f) continue
+            val safeSpeed = if (clip.speed.isFinite() && clip.speed > 0.01f) clip.speed else 1f
+            val eff = if (safeSpeed < 0.99f) probe.frameRate * safeSpeed else probe.frameRate
+            if (eff > maxSourceFps) maxSourceFps = eff
+        }
+        return if (maxSourceFps > 1f) maxSourceFps.roundToInt().coerceIn(1, 120) else ir.fps
     }
 
     internal fun resolveInheritedTier2VideoMime(

@@ -471,6 +471,7 @@ internal object StudioBinaryDemuxer {
             var rotation: Int = 0
             var fps: Float = 30f
             var durationUs: Long = 0L
+            var firstPtsUs: Long = 0L
             var colorSpace: W3cColorSpace = W3cColorSpace(null, null, null, null)
             var csd0: ByteArray? = null
             var csd1: ByteArray? = null
@@ -600,6 +601,7 @@ internal object StudioBinaryDemuxer {
                 slot.videoTrackIndex = vTrack
                 if (!slot.configLoaded) {
                     populateMetadataLocked(slot, vFmt)
+                    slot.firstPtsUs = probeFirstPtsUsLocked(ext)
                 }
                 val maxIn = if (vFmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                     runCatching { vFmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0)
@@ -614,6 +616,31 @@ internal object StudioBinaryDemuxer {
             } catch (t: Throwable) {
                 runCatching { ext.release() }
                 throw t
+            }
+        }
+
+        /**
+         * Metadata-only peek of up to 16 initial samples (without reading payload bytes) to find
+         * the track's minimum non-negative presentation timestamp (handles B-frame ctts offsets
+         * like 33.3ms / 66.7ms on Android/iOS H.264/HEVC recordings), then rewinds to 0.
+         */
+        private fun probeFirstPtsUsLocked(ext: MediaExtractor): Long {
+            return try {
+                ext.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                var minPts = Long.MAX_VALUE
+                var count = 0
+                while (count < 16) {
+                    val ts = ext.sampleTime
+                    if (ts < 0L) break
+                    if (ts < minPts) minPts = ts
+                    count++
+                    if (!ext.advance()) break
+                }
+                ext.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                if (minPts != Long.MAX_VALUE && minPts > 0L) minPts else 0L
+            } catch (_: Throwable) {
+                runCatching { ext.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC) }
+                0L
             }
         }
 
@@ -704,6 +731,7 @@ internal object StudioBinaryDemuxer {
                     .put("rotation", slot.rotation)
                     .put("fps", slot.fps.toDouble())
                     .put("durationUs", slot.durationUs)
+                    .put("firstPtsUs", slot.firstPtsUs)
                     .put("colorPrimaries", slot.colorSpace.primaries ?: JSONObject.NULL)
                     .put("colorTransfer", slot.colorSpace.transfer ?: JSONObject.NULL)
                     .put("colorMatrix", slot.colorSpace.matrix ?: JSONObject.NULL)
@@ -975,12 +1003,16 @@ internal object StudioBinaryDemuxer {
     /**
      * Converts raw DTS-ordered container sample timestamps (which may be non-monotonic due to
      * B-frame pyramids) into a strictly ascending, deduplicated timeline PTS array in microseconds.
+     *
+     * Supports constant slow-motion (`speed in (0, 1)`) by scaling `(p - baseUs) / speed`, which
+     * is the exact inverse of `StudioClockWebCodecsJs.computeClipWindowState`.
      */
     internal fun normalizeClipPtsUs(
         rawSamplePtsUs: List<Long>,
         inUs: Long,
         endUs: Long?,
         clipStartTimelineUs: Long,
+        speed: Float = 1f,
     ): LongArray {
         if (rawSamplePtsUs.isEmpty()) return LongArray(0)
         val sorted = ArrayList<Long>(rawSamplePtsUs.size)
@@ -1003,35 +1035,174 @@ internal object StudioBinaryDemuxer {
         } else {
             null
         }
+        val safeSpeed = if (speed.isFinite() && speed > 0.01f) speed.toDouble() else 1.0
+        val useSpeedScale = kotlin.math.abs(safeSpeed - 1.0) >= 0.005
         val out = ArrayList<Long>(dedup.size)
+        var lastOut = Long.MIN_VALUE
         for (p in dedup) {
             if (inUs > 0L && p < inUs) continue
             if (maxUs != null && p > maxUs) break
-            out.add(clipStartTimelineUs + (p - baseUs).coerceAtLeast(0L))
+            val deltaUs = (p - baseUs).coerceAtLeast(0L)
+            val scaledDeltaUs = if (useSpeedScale) {
+                kotlin.math.round(deltaUs.toDouble() / safeSpeed).toLong()
+            } else {
+                deltaUs
+            }
+            val tlPts = clipStartTimelineUs + scaledDeltaUs
+            if (tlPts > lastOut) {
+                out.add(tlPts)
+                lastOut = tlPts
+            }
         }
         return out.toLongArray()
     }
 
+    internal data class VfrTimelineInterval(
+        val startUs: Long,
+        val endUs: Long,
+        val ptsUs: LongArray,
+        val loop: Boolean = false,
+        val spanUs: Long = 0L,
+        val priorityFps: Float = 30f,
+    )
+
+    /**
+     * Pure-JVM timeline VFR clock composer: merges native VFR clip intervals (including slow-mo,
+     * looped clips, and overlapping PiP/split-screen tracks via highest-fps primary selection)
+     * with CFR [fallbackFps] ticks for any leading/inter-clip/trailing gaps, image clips, or
+     * sped-up clip intervals, then optionally slices and rebases to `[segmentOffsetUs, segmentOffsetUs + segmentDurationUs)`.
+     */
+    internal fun composeTimelineVfrPtsUs(
+        totalDurationUs: Long,
+        fallbackFps: Int,
+        vfrIntervals: List<VfrTimelineInterval>,
+        segmentOffsetUs: Long = 0L,
+        segmentDurationUs: Long = totalDurationUs,
+    ): LongArray {
+        val safeTotalUs = totalDurationUs.coerceAtLeast(1_000L)
+        val safeFps = fallbackFps.coerceIn(1, 120)
+        val stepUs = (1_000_000.0 / safeFps.toDouble())
+        val minStepUs = kotlin.math.round(stepUs).toLong().coerceAtLeast(1_000L)
+
+        // Resolve overlaps by sorting by (startUs, -priorityFps) and carving non-overlapping spans.
+        val sorted = vfrIntervals
+            .filter { it.endUs > it.startUs && it.ptsUs.isNotEmpty() && it.startUs < safeTotalUs }
+            .sortedWith(compareBy<VfrTimelineInterval> { it.startUs }.thenByDescending { it.priorityFps })
+
+        val full = ArrayList<Long>(512)
+        var lastEmitted = Long.MIN_VALUE
+
+        fun emitCfrRange(fromUs: Long, toUs: Long) {
+            val start = fromUs.coerceAtLeast(0L)
+            val end = toUs.coerceAtMost(safeTotalUs)
+            if (end <= start) return
+            var k = 0L
+            while (true) {
+                val t = start + kotlin.math.round(k.toDouble() * stepUs).toLong()
+                if (t >= end) break
+                if (t > lastEmitted) {
+                    full.add(t)
+                    lastEmitted = t
+                }
+                k++
+            }
+        }
+
+        var cursorUs = 0L
+        for (iv in sorted) {
+            val ivStart = iv.startUs.coerceIn(0L, safeTotalUs)
+            val ivEnd = iv.endUs.coerceIn(0L, safeTotalUs)
+            if (ivEnd <= cursorUs) continue
+            if (ivStart > cursorUs) {
+                emitCfrRange(cursorUs, ivStart)
+                cursorUs = ivStart
+            }
+            val effectiveStart = cursorUs
+            if (iv.loop) {
+                val cycleSpanUs = iv.spanUs.coerceAtLeast(minStepUs)
+                var cycleOffsetUs = 0L
+                while (ivStart + cycleOffsetUs < ivEnd) {
+                    var emittedInCycle = false
+                    for (rawP in iv.ptsUs) {
+                        val p = rawP + cycleOffsetUs
+                        if (p < effectiveStart) continue
+                        if (p >= ivEnd) break
+                        if (p > lastEmitted) {
+                            full.add(p)
+                            lastEmitted = p
+                            emittedInCycle = true
+                        }
+                    }
+                    cycleOffsetUs += cycleSpanUs
+                    if (!emittedInCycle && ivStart + cycleOffsetUs >= ivEnd) break
+                }
+            } else {
+                for (p in iv.ptsUs) {
+                    if (p < effectiveStart) continue
+                    if (p >= ivEnd) break
+                    if (p > lastEmitted) {
+                        full.add(p)
+                        lastEmitted = p
+                    }
+                }
+            }
+            cursorUs = ivEnd
+        }
+        if (cursorUs < safeTotalUs) {
+            emitCfrRange(cursorUs, safeTotalUs)
+        }
+        if (full.isEmpty()) {
+            full.add(0L)
+        }
+
+        val segStart = segmentOffsetUs.coerceIn(0L, safeTotalUs)
+        val segEnd = (segStart + segmentDurationUs.coerceAtLeast(1_000L)).coerceAtMost(safeTotalUs)
+        if (segStart == 0L && segEnd >= safeTotalUs) {
+            return full.toLongArray()
+        }
+        val sliced = ArrayList<Long>(full.size)
+        var prevSliced = Long.MIN_VALUE
+        for (p in full) {
+            if (p < segStart) continue
+            if (p >= segEnd) break
+            val rebased = (p - segStart).coerceAtLeast(0L)
+            if (rebased > prevSliced) {
+                sliced.add(rebased)
+                prevSliced = rebased
+            }
+        }
+        if (sliced.isEmpty()) {
+            sliced.add(0L)
+        }
+        return sliced.toLongArray()
+    }
+
     /**
      * Zero-decode metadata-only PTS scan using Android `MediaExtractor` (`sampleTime` + `advance()`
-     * without reading any payload bytes). Returns the exact sorted timeline PTS table for sequential
-     * 1x real-footage clips so Unified WebCodecs + Tile Atlas can emit 1:1 native VFR timestamps
-     * with zero dropped frames and zero duplicate frames.
+     * without reading any payload bytes). Returns the exact sorted timeline PTS table for all
+     * non-sped-up real-footage clips (1x, slow-mo, looped, gapped, mixed with images, overlapping
+     * PiP/split-screen, and segmented renders), filling non-VFR spans at [fallbackFps].
      */
     internal fun extractTimelineVideoPtsUs(
         context: Context,
         baseDir: File?,
         sortedClipPairs: List<Pair<StudioTimelineIr.VideoClipIr, StudioSmartPlanner.StreamProbe?>>,
         totalDurationMs: Long,
+        fallbackFps: Int = 30,
+        segmentOffsetMs: Long = 0L,
+        segmentDurationMs: Long = totalDurationMs,
         requestCwd: String? = MediaPathResolver.currentRequestCwd(),
     ): LongArray? {
         if (sortedClipPairs.isEmpty()) return null
         val appContext = context.applicationContext
-        val combined = ArrayList<Long>(512)
         val maxSamplesPerClip = 120_000
-        var lastCombinedPts = Long.MIN_VALUE
+        val intervals = ArrayList<VfrTimelineInterval>(sortedClipPairs.size)
+
         for ((clip, probe) in sortedClipPairs) {
-            if (clip.isImage) return null
+            if (clip.isImage || probe == null || !probe.valid || !probe.hasVideo) continue
+            if (StudioMedia3Effects.hasSpeedUp(clip.speed, clip.speedSegments) || clip.speedSegments.isNotEmpty()) {
+                continue
+            }
             val uri = try {
                 MediaPathResolver.withRequestCwd(appContext, requestCwd) {
                     StudioSmartPlanner.resolveMediaUri(appContext, baseDir, clip.src)
@@ -1039,14 +1210,15 @@ internal object StudioBinaryDemuxer {
             } catch (_: Throwable) {
                 return null
             }
+            val safeSpeed = if (clip.speed.isFinite() && clip.speed > 0.01f) clip.speed else 1f
             val inUs = clip.inMs.coerceAtLeast(0L) * 1000L
-            val clipDurMs = when {
+            val timelineDurMs = StudioMedia3Pipeline.effectiveClipDurationMs(clip, probe).coerceAtLeast(1L)
+            val sourceSpanMs = when {
                 clip.outMs != null && clip.outMs > clip.inMs -> clip.outMs - clip.inMs
-                clip.durationMs != null && clip.durationMs > 0L -> clip.durationMs
-                probe != null && probe.durationMs > clip.inMs -> probe.durationMs - clip.inMs
-                else -> totalDurationMs
-            }.coerceAtLeast(1L)
-            val endUs = if (inUs > 0L) inUs + clipDurMs * 1000L else clipDurMs * 1000L
+                clip.loop && probe.durationMs > clip.inMs -> probe.durationMs - clip.inMs
+                else -> kotlin.math.ceil(timelineDurMs.toDouble() * safeSpeed.toDouble()).toLong().coerceAtLeast(1L)
+            }
+            val endUs = if (inUs > 0L) inUs + sourceSpanMs * 1000L else sourceSpanMs * 1000L
             val scanStopUs = endUs + 2_000_000L
             val rawPts = ArrayList<Long>(256)
             val ext = MediaExtractor()
@@ -1086,20 +1258,45 @@ internal object StudioBinaryDemuxer {
                 runCatching { ext.release() }
             }
             val clipStartUs = clip.timelineStartMs.coerceAtLeast(0L) * 1000L
+            val clipEndUs = clipStartUs + timelineDurMs * 1000L
             val normalized = normalizeClipPtsUs(
                 rawSamplePtsUs = rawPts,
                 inUs = inUs,
                 endUs = endUs,
                 clipStartTimelineUs = clipStartUs,
+                speed = safeSpeed,
             )
             if (normalized.isEmpty()) return null
-            for (p in normalized) {
-                if (p > lastCombinedPts) {
-                    combined.add(p)
-                    lastCombinedPts = p
-                }
+            val loopCycleTimelineUs = if (clip.loop) {
+                kotlin.math.round((sourceSpanMs * 1000.0) / safeSpeed.toDouble()).toLong().coerceAtLeast(1_000L)
+            } else {
+                0L
             }
+            val effFps = if (probe.frameRate.isFinite() && probe.frameRate > 1f) {
+                if (safeSpeed < 0.99f) probe.frameRate * safeSpeed else probe.frameRate
+            } else {
+                fallbackFps.toFloat()
+            }
+            intervals.add(
+                VfrTimelineInterval(
+                    startUs = clipStartUs,
+                    endUs = clipEndUs,
+                    ptsUs = normalized,
+                    loop = clip.loop,
+                    spanUs = loopCycleTimelineUs,
+                    priorityFps = effFps,
+                ),
+            )
         }
-        return if (combined.size >= 2) combined.toLongArray() else null
+
+        if (intervals.isEmpty()) return null
+        val composed = composeTimelineVfrPtsUs(
+            totalDurationUs = totalDurationMs.coerceAtLeast(1L) * 1000L,
+            fallbackFps = fallbackFps,
+            vfrIntervals = intervals,
+            segmentOffsetUs = segmentOffsetMs.coerceAtLeast(0L) * 1000L,
+            segmentDurationUs = segmentDurationMs.coerceAtLeast(1L) * 1000L,
+        )
+        return if (composed.size >= 2) composed else null
     }
 }

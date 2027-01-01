@@ -604,15 +604,27 @@ internal object StudioMedia3Pipeline {
         }
         val useSpanRawPassthrough = useUnifiedChromiumVideo && spanPlan != null && spanPlan.hasRawVideoSpans
 
-        // When the caller did not explicitly override fps, preserve the source video's nominal fps
-        // (e.g. 60fps phone footage must not be silently halved to default 30fps).
-        val effectiveUnifiedFps = if (useUnifiedChromiumVideo && !ir.hasExplicitFps) {
-            val probedFps = sortedClipPairs
-                .firstOrNull { !it.first.isImage && (it.second?.frameRate ?: 0f) > 1f }
-                ?.second
-                ?.frameRate
-            if (probedFps != null && probedFps.isFinite() && probedFps > 1f) {
-                probedFps.roundToInt().coerceIn(1, 120)
+        // Match main's behavior: never silently downsample 1x / slow-mo real-footage clips just
+        // because HTML boilerplate declares data-fps="30". Only motion blur or speed-up clips
+        // (matching main's EditedMediaItem.setFrameRate on hasSpeedUp) constrain output fps.
+        val effectiveUnifiedFps = if (useUnifiedChromiumVideo && !motionBlurEnabled) {
+            val maxSourceFps = sortedClipPairs
+                .filter { (clip, probe) ->
+                    !clip.isImage &&
+                        probe != null &&
+                        probe.valid &&
+                        probe.hasVideo &&
+                        probe.frameRate.isFinite() &&
+                        probe.frameRate > 1f &&
+                        !StudioMedia3Effects.hasSpeedUp(clip.speed, clip.speedSegments) &&
+                        clip.speedSegments.isEmpty()
+                }
+                .maxOfOrNull { (clip, probe) ->
+                    val safeSpeed = if (clip.speed.isFinite() && clip.speed > 0.01f) clip.speed else 1f
+                    if (safeSpeed < 0.99f) probe!!.frameRate * safeSpeed else probe!!.frameRate
+                }
+            if (maxSourceFps != null && maxSourceFps.isFinite() && maxSourceFps > 1f) {
+                maxSourceFps.roundToInt().coerceIn(1, 120)
             } else {
                 ir.fps
             }
@@ -620,42 +632,21 @@ internal object StudioMedia3Pipeline {
             ir.fps
         }
 
-        // Native VFR PTS preservation for sequential 1x real-footage clips (including 4K/60/120fps)
-        // when the target fps matches the source (or was not explicitly overridden): drive Media3
-        // via the zero-decode StudioVfrClockAssetLoader (or real videoSeq when raw span passthrough
-        // is active) and drive WebView/Tile Atlas with the exact same pre-scanned source PTS table
-        // so output matches main's 0-drop / 0-duplicate smoothness with zero double-decode.
+        // Native VFR PTS preservation matching main across all non-motion-blur real-footage
+        // compositions (including data-fps="30" templates with 60fps video, intro/outro/inter-clip
+        // gaps, image+video mixes, looped clips, slow-motion, overlapping PiP/split-screen tracks,
+        // and segmented renders). Sped-up / variable-speed clip spans and non-video gaps are filled
+        // cleanly at ir.fps while real-footage spans emit 1:1 native source PTS via zero-decode
+        // StudioVfrClockAssetLoader.
         val canUseNativeVfrVideoTrack = useUnifiedChromiumVideo &&
             !motionBlurEnabled &&
-            segmentOffsetMs == 0L &&
-            segmentDurationMs == ir.durationMs &&
-            sortedClipPairs.isNotEmpty() &&
-            run {
-                var cursorCheckMs = 0L
-                var allOk = true
-                for ((clip, probe) in sortedClipPairs) {
-                    if (clip.isImage || clip.loop || probe == null || !probe.valid || !probe.hasVideo) {
-                        allOk = false
-                        break
-                    }
-                    if (abs(clip.speed - 1f) >= 0.01f || clip.speedSegments.isNotEmpty()) {
-                        allOk = false
-                        break
-                    }
-                    if (ir.hasExplicitFps && probe.frameRate > 1f &&
-                        abs(probe.frameRate - ir.fps.toFloat()) > ir.fps.toFloat() * 0.15f
-                    ) {
-                        allOk = false
-                        break
-                    }
-                    val startMs = clip.timelineStartMs.coerceAtLeast(0L)
-                    if (abs(startMs - cursorCheckMs) > 2L) {
-                        allOk = false
-                        break
-                    }
-                    cursorCheckMs = startMs + effectiveClipDurationMs(clip, probe)
-                }
-                allOk && abs(cursorCheckMs - ir.durationMs) <= 60L
+            sortedClipPairs.any { (clip, probe) ->
+                !clip.isImage &&
+                    probe != null &&
+                    probe.valid &&
+                    probe.hasVideo &&
+                    !StudioMedia3Effects.hasSpeedUp(clip.speed, clip.speedSegments) &&
+                    clip.speedSegments.isEmpty()
             }
         val nativeVfrFrameTimesUs = if (canUseNativeVfrVideoTrack) {
             StudioBinaryDemuxer.extractTimelineVideoPtsUs(
@@ -663,6 +654,9 @@ internal object StudioMedia3Pipeline {
                 baseDir = baseDir,
                 sortedClipPairs = sortedClipPairs,
                 totalDurationMs = ir.durationMs,
+                fallbackFps = ir.fps,
+                segmentOffsetMs = segmentOffsetMs,
+                segmentDurationMs = segmentDurationMs,
             )
         } else {
             null
@@ -737,6 +731,7 @@ internal object StudioMedia3Pipeline {
                     timestampsUs = nativeVfrFrameTimesUs,
                     durationUs = vfrClockDurationMs * 1000L,
                     colorArgb = ir.backgroundColorArgb,
+                    frameRate = effectiveUnifiedFps.toFloat(),
                 )
                 val vfrClockItem = MediaItem.Builder()
                     .setUri(vfrClockUri)

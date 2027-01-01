@@ -1512,7 +1512,12 @@ internal object StudioClockWebCodecsJs {
       } else if (srcDurMs > 1) {
         srcMs = Math.min(srcMs, srcDurMs - 1);
       }
-      return { active: true, srcUs: Math.max(0, Math.round(srcMs * 1000)) };
+      // Align with StudioBinaryDemuxer.normalizeClipPtsUs: when inMs == 0, timeline PTS is
+      // zero-based relative to the stream's first frame PTS (ctts offset on B-frame MP4/HEVC).
+      var firstPtsUs = (inMs <= 0 && cfg && typeof cfg.firstPtsUs === 'number' && cfg.firstPtsUs > 0)
+        ? cfg.firstPtsUs
+        : 0;
+      return { active: true, srcUs: Math.max(0, Math.round(srcMs * 1000) + firstPtsUs) };
     }
 
     function retireResources(){
@@ -1559,7 +1564,12 @@ internal object StudioClockWebCodecsJs {
       seekIntoElement: function(el, targetWin, timelineMs, totalDurationMs, retainSnapForNextBatch){
         var st = computeClipWindowState(timelineMs, totalDurationMs);
         if (!st.active) return Promise.resolve(false);
-        pendingOp = pendingOp.then(function(){
+        pendingOp = pendingOp.then(async function(){
+          if (!cfg) {
+            await loadConfig();
+            st = computeClipWindowState(timelineMs, totalDurationMs);
+            if (!st.active) return false;
+          }
           return seekToSourceUsAndPaint(st.srcUs, el, targetWin, Boolean(retainSnapForNextBatch));
         }).catch(function(){ return false; });
         return pendingOp;
