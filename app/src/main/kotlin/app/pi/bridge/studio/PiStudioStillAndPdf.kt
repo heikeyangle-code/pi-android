@@ -24,6 +24,7 @@ import android.os.Message
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewTreeObserver
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -77,6 +78,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -159,6 +161,8 @@ internal object StudioStillAndPdfRenderer {
         val hostHealthyRef = AtomicBoolean(true)
         val useHardwareRef = AtomicBoolean(false)
         val visualSeq = AtomicLong(1L)
+        val pendingStillSeeks = ConcurrentHashMap<Int, CountDownLatch>()
+        val stillSeekSeq = AtomicInteger(0)
 
         val hasUnifiedVideo = demuxSession != null && demuxSession.hasVideoClips()
         val stripped = if (hasUnifiedVideo) {
@@ -382,19 +386,41 @@ internal object StudioStillAndPdfRenderer {
                         wvRef.set(wv)
                     }
                     val activeWv = wv
+                    val stillBridge = object {
+                        @JavascriptInterface
+                        fun onAssetsReady(errorMsg: String?) {
+                            if (disposed.get()) return
+                            if (!errorMsg.isNullOrBlank()) {
+                                errRef.compareAndSet(null, IllegalStateException(errorMsg))
+                            }
+                            readyLatch.countDown()
+                        }
+
+                        @JavascriptInterface
+                        fun onSeekDone(token: Int, statusCode: Int) {
+                            pendingStillSeeks.remove(token)?.countDown()
+                        }
+                    }
+                    activeWv.addJavascriptInterface(stillBridge, "__piStudioNative")
 
                     fun triggerAssetsReady() {
                         if (!readyTriggered.compareAndSet(false, true) || disposed.get()) return
-                        activeWv.evaluateJavascript("(function(){try{window.__piStudioWaitReady&&window.__piStudioWaitReady();}catch(e){}})();") {
+                        activeWv.evaluateJavascript("(function(){try{if(window.__piStudioAssetsReady===true)return '1';if(window.__piStudioWaitReady){window.__piStudioWaitReady();return '2';}return '1';}catch(e){return '1';}})();") { initial ->
+                            if (initial?.contains("1") == true) {
+                                readyLatch.countDown()
+                                return@evaluateJavascript
+                            }
+                            // Event-push onAssetsReady() normally wakes readyLatch immediately;
+                            // keep a gentle safety fallback poll in case a bare page omitted the shim.
                             var tries = 0
-                            fun pollAssets() {
-                                if (disposed.get() || tries >= 200) { readyLatch.countDown(); return }
+                            fun pollAssetsFallback() {
+                                if (disposed.get() || readyLatch.count == 0L || tries >= 80) { readyLatch.countDown(); return }
                                 tries++
                                 activeWv.evaluateJavascript("window.__piStudioAssetsReady === true ? '1' : '0'") { res ->
-                                    if (res?.contains("1") == true) readyLatch.countDown() else postMain(24L) { pollAssets() }
+                                    if (res?.contains("1") == true) readyLatch.countDown() else postMain(100L) { pollAssetsFallback() }
                                 }
                             }
-                            postMain(12L) { pollAssets() }
+                            postMain(120L) { pollAssetsFallback() }
                         }
                     }
 
@@ -431,6 +457,9 @@ internal object StudioStillAndPdfRenderer {
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                             hostHealthyRef.set(false)
                             errRef.compareAndSet(null, IllegalStateException("WebView render process exited during still capture"))
+                            for (k in ArrayList(pendingStillSeeks.keys)) {
+                                pendingStillSeeks.remove(k)?.countDown()
+                            }
                             val pooled = pooledHostRef.getAndSet(null)
                             if (pooled != null) {
                                 StudioStillWebViewPool.destroyOnMain(pooled)
@@ -544,7 +573,29 @@ internal object StudioStillAndPdfRenderer {
             }
 
             var cachedOverlay: Bitmap? = null
-            val seekPollTimeoutMs = if (hasUnifiedVideo) 12_000L else 6_000L
+            val seekWaitTimeoutMs = if (hasUnifiedVideo) 12_000L else 6_000L
+            fun runSeekAndWait(timeMs: Long, forceRepaint: Boolean): Int {
+                val tok = stillSeekSeq.incrementAndGet()
+                val latch = CountDownLatch(1)
+                pendingStillSeeks[tok] = latch
+                val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, $forceRepaint, $tok) : '1';")
+                val status = StudioWebViewClockShim.parseSeekFrameDirective(raw, outH).statusCode
+                if (status == 2) {
+                    val woke = latch.await(seekWaitTimeoutMs, TimeUnit.MILLISECONDS)
+                    pendingStillSeeks.remove(tok)
+                    if (!woke && !disposed.get() && errRef.get() == null) {
+                        // Safety fallback if native push missed
+                        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_000L)
+                        while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
+                            if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 500L)?.contains("1") == true) break
+                            Thread.sleep(12L)
+                        }
+                    }
+                } else {
+                    pendingStillSeeks.remove(tok)
+                }
+                return status
+            }
             try {
                 for ((idx, timeMs) in timesMs.withIndex()) {
                     errRef.get()?.let { throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still")) }
@@ -552,10 +603,9 @@ internal object StudioStillAndPdfRenderer {
                     // captured frame (JS returns status 3), reuse the cached bitmap and skip the whole
                     // seek/commit/PixelCopy chain. Only enabled for multi-frame batches.
                     val reusable = timesMs.size > 1 && cachedOverlay?.isRecycled == false
-                    var probeRanAsync = false
+                    var pass1Done = false
                     if (reusable) {
-                        val probeRaw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, false) : '1';")
-                        val probeStatus = StudioWebViewClockShim.parseSeekFrameDirective(probeRaw, outH).statusCode
+                        val probeStatus = runSeekAndWait(timeMs, forceRepaint = false)
                         if (probeStatus == 3) {
                             val copy = cachedOverlay!!.copy(Bitmap.Config.ARGB_8888, false)
                                 ?: throw IllegalStateException("静帧复用复制失败")
@@ -567,26 +617,14 @@ internal object StudioStillAndPdfRenderer {
                             }
                             continue
                         }
-                        if (probeStatus == 2) {
-                            probeRanAsync = true
-                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(seekPollTimeoutMs)
-                            while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
-                                if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
-                                Thread.sleep(12L)
-                            }
-                        }
+                        pass1Done = true
                     }
-                    // 2-pass seek: pass 1 reveals timed clips & decodes video/<img>; pass 2 locks CSS/GSAP animations.
-                    val seekPasses = if (probeRanAsync && hasUnifiedVideo) 1 else 2
+                    // 2-pass seek total: pass 1 reveals timed clips & decodes video/<img>; pass 2 locks
+                    // CSS/GSAP animations. When reusable probe already ran pass 1, run only 1 lock pass
+                    // (eliminating the redundant 3rd seek per frame on multi-frame review batches).
+                    val seekPasses = if (pass1Done) 1 else 2
                     repeat(seekPasses) {
-                        val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, true) : '1';")
-                        if (StudioWebViewClockShim.parseSeekFrameDirective(raw, outH).statusCode == 2) {
-                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(seekPollTimeoutMs)
-                            while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
-                                if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
-                                Thread.sleep(12L)
-                            }
-                        }
+                        runSeekAndWait(timeMs, forceRepaint = true)
                     }
 
                     val bmp = if (useHardware) {
@@ -632,6 +670,9 @@ internal object StudioStillAndPdfRenderer {
                 }
             }
             disposed.set(true)
+            for (k in ArrayList(pendingStillSeeks.keys)) {
+                pendingStillSeeks.remove(k)?.countDown()
+            }
             mainHandler.removeCallbacksAndMessages(callbackToken)
             val cleanLatch = CountDownLatch(1)
             mainHandler.post {

@@ -240,6 +240,7 @@ async function waitJob(jobId) {
 	};
 	process.on("SIGINT", onSignal);
 	process.on("SIGTERM", onSignal);
+	let pollAttempt = 0;
 	try {
 		while (true) {
 			const st = await call("/app/jobs/status", { jobId });
@@ -250,7 +251,9 @@ async function waitJob(jobId) {
 			if (st.status === "completed") return st.output || st;
 			if (st.status === "failed") throw new Error(st.error || `Job ${jobId} failed`);
 			if (st.status === "cancelled") throw new Error(`Job ${jobId} cancelled`);
-			await new Promise((r) => setTimeout(r, 250));
+			const pollDelayMs = pollAttempt < 4 ? 50 : pollAttempt < 12 ? 100 : 180;
+			pollAttempt += 1;
+			await new Promise((r) => setTimeout(r, pollDelayMs));
 		}
 	} finally {
 		process.off("SIGINT", onSignal);

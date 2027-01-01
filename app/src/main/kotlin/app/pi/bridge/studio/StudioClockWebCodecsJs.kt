@@ -944,7 +944,7 @@ internal object StudioClockWebCodecsJs {
     }
 
     function performDemuxFetch(seekUs, gen){
-      var qs = '?maxSamples=24&maxBytes=3145728&format=' + streamFormat;
+      var qs = '?maxSamples=48&maxBytes=4194304&format=' + streamFormat;
       if (typeof seekUs === 'number' && isFinite(seekUs)) {
         qs += '&seekUs=' + Math.max(0, Math.floor(seekUs));
       }
@@ -965,7 +965,7 @@ internal object StudioClockWebCodecsJs {
 
     function prefetchDemuxIfNeeded(){
       if (retired || useFallbackFrames || decoderDead || demuxEof || !hasEverSeeked) return;
-      if (prefetchPromise || demuxQueue.length > 10) return;
+      if (prefetchPromise || demuxQueue.length > 18) return;
       var gen = demuxGeneration;
       var p = performDemuxFetch(null, gen);
       prefetchPromise = p;

@@ -82,6 +82,7 @@ object StudioGpuEffects {
     private class SingleFramePrefetchJob(
         val targetMs: Long,
         val token: Int,
+        val stampSeq: Int = 0,
         val latch: CountDownLatch = CountDownLatch(1),
         val error: AtomicReference<Throwable?> = AtomicReference(null),
         val unchanged: AtomicBoolean = AtomicBoolean(false),
@@ -218,8 +219,15 @@ object StudioGpuEffects {
                     info.availMem
                 }.getOrDefault(-1L)
 
+                private fun isSingleFrameStampActive(): Boolean =
+                    !atlasLayout.isTiled &&
+                        atlasLayout.effectiveStampH > 0 &&
+                        !useBitmapAlphaOverlay &&
+                        !transparentBackground &&
+                        !staticSinglePaint
+
                 private fun rebuildTileUvTable() {
-                    tileUvTable = if (atlasLayout.isTiled) {
+                    tileUvTable = if (atlasLayout.isTiled || atlasLayout.effectiveStampH > 0) {
                         Array(atlasLayout.batchSize) { idx ->
                             StudioTileAtlas.computeTileUvBounds(atlasLayout, idx)
                         }
@@ -229,7 +237,7 @@ object StudioGpuEffects {
                 }
 
                 private fun disableAtlasLayout() {
-                    if (atlasLayout.isTiled) {
+                    if (atlasLayout.isTiled || atlasLayout.effectiveStampH > 0) {
                         atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH, stampH = 0)
                         surfaceTexture.setDefaultBufferSize(renderW, renderH)
                         loadedBatchStartFrame = Int.MIN_VALUE
@@ -264,8 +272,11 @@ object StudioGpuEffects {
                             authoredW = authoredWidth,
                             authoredH = authoredHeight,
                         )
+                        if (!atlasLayout.isTiled && !staticSinglePaint && !transparentBackground && !StudioTileAtlas.htmlUsesParentWindow(html)) {
+                            atlasLayout = atlasLayout.withSingleFrameStamp()
+                        }
                         rebuildTileUvTable()
-                        if (atlasLayout.isTiled) {
+                        if (atlasLayout.isTiled || atlasLayout.effectiveStampH > 0) {
                             gl.configureOesNearestFilter()
                         }
                         surfaceTexture.setDefaultBufferSize(atlasLayout.atlasW, atlasLayout.atlasH)
@@ -539,7 +550,8 @@ object StudioGpuEffects {
                                 maxVideoCanvasDim = maxVideoCanvasDim,
                             )
                             targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
-                        } else if (useScaledIframe) {
+                        } else if (useScaledIframe || isSingleFrameStampActive()) {
+                            val hostStampH = if (isSingleFrameStampActive()) atlasLayout.effectiveStampH else 0
                             preparedTileHtmlBytes = StudioWebViewClockShim.injectDeterministicClockShim(
                                 html = preparedSourceHtml,
                                 authoredW = authoredWidth,
@@ -562,6 +574,7 @@ object StudioGpuEffects {
                                 innerUrl = tileUrl,
                                 bgColorArgb = bgColorArgb,
                                 transparentBackground = transparentBackground,
+                                stampH = hostStampH,
                             )
                             targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
                         } else {
@@ -1156,10 +1169,19 @@ object StudioGpuEffects {
                     }
                     val wv = webViewRef.get() ?: return
                     val token = nextSingleSeekToken()
-                    val job = SingleFramePrefetchJob(targetMs = targetMs, token = token)
+                    val singleStamped = isSingleFrameStampActive()
+                    val stampSeq = if (singleStamped) nextAtlasBatchSeq() else 0
+                    val job = SingleFramePrefetchJob(targetMs = targetMs, token = token, stampSeq = stampSeq)
                     activeSinglePrefetch = job
 
                     fun commitAndRelease() {
+                        if (singleStamped) {
+                            // Zero-IPC fast path: awaitAtlasBatchSeq(job.stampSeq) verifies the 4px GL
+                            // pixel stamp directly without an extra postVisualStateCallback round-trip.
+                            runCatching { wv.invalidate() }
+                            job.latch.countDown()
+                            return
+                        }
                         val committed = AtomicBoolean(false)
                         fun onCommitted() {
                             if (committed.compareAndSet(false, true)) {
@@ -1210,7 +1232,7 @@ object StudioGpuEffects {
                             job.latch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token) : '1';"
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMs, false, $token, $stampSeq) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 2) return@evaluateJavascript
@@ -1233,19 +1255,23 @@ object StudioGpuEffects {
                     if (!completed || job.error.get() != null) return false
                     if (abs(job.targetMs - globalMs) > 1L) return false
                     if (!job.unchanged.get()) {
-                        var toDrain = 1
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                frameLock.wait(200)
+                        if (job.stampSeq > 0 && isSingleFrameStampActive()) {
+                            if (!awaitAtlasBatchSeq(job.stampSeq, 2500L)) return false
+                        } else {
+                            var toDrain = 1
+                            synchronized(frameLock) {
+                                if (!frameAvailable.get()) {
+                                    frameLock.wait(200)
+                                }
+                                frameAvailable.set(false)
+                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
                             }
-                            frameAvailable.set(false)
-                            toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
+                            repeat(toDrain) {
+                                runCatching { surfaceTexture.updateTexImage() }
+                            }
+                            runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
+                            hasRenderedOverlayFrame = true
                         }
-                        repeat(toDrain) {
-                            runCatching { surfaceTexture.updateTexImage() }
-                        }
-                        runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
-                        hasRenderedOverlayFrame = true
                     }
                     lastSeekMs = globalMs.toDouble()
                     return true
@@ -1271,6 +1297,9 @@ object StudioGpuEffects {
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
                     val token = nextSingleSeekToken()
+                    val singleStamped = isSingleFrameStampActive()
+                    val stampSeq = if (singleStamped) nextAtlasBatchSeq() else 0
+                    val frameStartMs = android.os.SystemClock.uptimeMillis()
                     if (!useBitmapAlphaOverlay) {
                         var staleCount = 0
                         synchronized(frameLock) {
@@ -1301,6 +1330,11 @@ object StudioGpuEffects {
                                 forceFullBand = useFullBand,
                             )
                             hasRenderedOverlayFrame = true
+                            jsLatch.countDown()
+                        } else if (singleStamped) {
+                            // Zero-IPC fast path: awaitAtlasBatchSeq(stampSeq) verifies the 4px GL
+                            // pixel stamp directly without an extra postVisualStateCallback round-trip.
+                            runCatching { wv.invalidate() }
                             jsLatch.countDown()
                         } else {
                             val committed = AtomicBoolean(false)
@@ -1352,7 +1386,7 @@ object StudioGpuEffects {
                             jsLatch.countDown()
                             return@postMainDelayed
                         }
-                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMsJs, false, $token) : '1';"
+                        val js = "window.__piStudioSeek ? window.__piStudioSeek($targetMsJs, false, $token, $stampSeq) : '1';"
                         wv.evaluateJavascript(js) { rawRes ->
                             val directive = StudioWebViewClockShim.parseSeekFrameDirective(rawRes, renderH)
                             if (directive.statusCode == 2) {
@@ -1383,19 +1417,34 @@ object StudioGpuEffects {
                     if (useBitmapAlphaOverlay) {
                         alphaRasterizer.uploadIfDirty(gl.overlay2dTexId, renderW, renderH)
                     } else if (!unchangedRef.get()) {
-                        var toDrain = 1
-                        synchronized(frameLock) {
-                            if (!frameAvailable.get()) {
-                                frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
+                        if (singleStamped && stampSeq > 0) {
+                            val verified = awaitAtlasBatchSeq(stampSeq, if (!hasRenderedOverlayFrame) 4000L else 2500L)
+                            if (verified) {
+                                val elapsedMs = (android.os.SystemClock.uptimeMillis() - frameStartMs).coerceAtLeast(1L)
+                                batchDurationEmaMs = StudioTileAtlas.updateBatchDurationEmaMs(batchDurationEmaMs, elapsedMs)
+                            } else {
+                                // Resilient fallback: latch latest SurfaceTexture image if GPU timed out.
+                                runCatching {
+                                    surfaceTexture.updateTexImage()
+                                    surfaceTexture.getTransformMatrix(stMatrix)
+                                }
+                                hasRenderedOverlayFrame = true
                             }
-                            frameAvailable.set(false)
-                            toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
+                        } else {
+                            var toDrain = 1
+                            synchronized(frameLock) {
+                                if (!frameAvailable.get()) {
+                                    frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
+                                }
+                                frameAvailable.set(false)
+                                toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
+                            }
+                            repeat(toDrain) {
+                                runCatching { surfaceTexture.updateTexImage() }
+                            }
+                            runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
+                            hasRenderedOverlayFrame = true
                         }
-                        repeat(toDrain) {
-                            runCatching { surfaceTexture.updateTexImage() }
-                        }
-                        runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
-                        hasRenderedOverlayFrame = true
                     }
                 }
 
@@ -1444,7 +1493,11 @@ object StudioGpuEffects {
                     var kickAtlasBatchStart = -1
                     var drewMotionBlur = false
                     if (useMotionBlur && mbCfg != null) {
-                        currentTileBounds = fullTileBounds
+                        currentTileBounds = if (atlasLayout.isTiled || atlasLayout.effectiveStampH > 0) {
+                            tileUvTable[0]
+                        } else {
+                            fullTileBounds
+                        }
                         val sampleTimes = StudioSubCompositionAssembler.computeMotionBlurSampleTimesMsPrecise(
                             config = mbCfg,
                             frameIndex = frameIndex,
@@ -1522,7 +1575,7 @@ object StudioGpuEffects {
                             kickAtlasBatchStart = batchStart + atlasLayout.batchSize
                         }
                     } else {
-                        currentTileBounds = if (atlasLayout.isTiled) {
+                        currentTileBounds = if (atlasLayout.isTiled || atlasLayout.effectiveStampH > 0) {
                             tileUvTable[0]
                         } else {
                             fullTileBounds
