@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @OptIn(UnstableApi::class)
 @UnstableApi
 class StudioVfrClockAssetLoader private constructor(
+    private val clockId: String?,
     private val spec: ClockSpec,
     private val listener: AssetLoader.Listener,
 ) : AssetLoader {
@@ -152,6 +153,7 @@ class StudioVfrClockAssetLoader private constructor(
     override fun release() {
         released.set(true)
         progressState = Transformer.PROGRESS_STATE_NOT_STARTED
+        unregisterClockById(clockId)
         scheduledExecutorService.shutdownNow()
     }
 
@@ -219,8 +221,14 @@ class StudioVfrClockAssetLoader private constructor(
             unregisterClockById(id)
         }
 
-        internal fun create(spec: ClockSpec, listener: AssetLoader.Listener): StudioVfrClockAssetLoader {
-            return StudioVfrClockAssetLoader(spec, listener)
+        internal fun extractClockId(uri: Uri?): String? {
+            if (uri == null || uri.scheme != URI_SCHEME) return null
+            return uri.host?.takeIf { it.isNotEmpty() }
+                ?: uri.schemeSpecificPart?.removePrefix("//")?.takeIf { it.isNotEmpty() }
+        }
+
+        internal fun create(clockId: String?, spec: ClockSpec, listener: AssetLoader.Listener): StudioVfrClockAssetLoader {
+            return StudioVfrClockAssetLoader(clockId, spec, listener)
         }
     }
 }
@@ -241,9 +249,10 @@ class StudioVfrClockAssetLoaderFactory(
         compositionSettings: AssetLoader.CompositionSettings,
     ): AssetLoader {
         val uri = editedMediaItem.mediaItem.localConfiguration?.uri
-        val spec = StudioVfrClockAssetLoader.resolveClock(uri)
+        val clockId = StudioVfrClockAssetLoader.extractClockId(uri)
+        val spec = StudioVfrClockAssetLoader.resolveClockById(clockId)
         if (spec != null) {
-            return StudioVfrClockAssetLoader.create(spec, listener)
+            return StudioVfrClockAssetLoader.create(clockId, spec, listener)
         }
         return delegate.createAssetLoader(editedMediaItem, looper, listener, compositionSettings)
     }
