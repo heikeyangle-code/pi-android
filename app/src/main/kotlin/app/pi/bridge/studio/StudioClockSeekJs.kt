@@ -352,19 +352,22 @@ internal object StudioClockSeekJs {
     var sec = ms / 1000.0;
     window.__hfThreeTime = sec;
     window.__hfTypegpuTime = sec;
-    var clipSig = syncTimedClips(sec);
     if (window.__piVideoHub && typeof window.__piVideoHub.hasClips === 'function' && window.__piVideoHub.hasClips() && !window.__piAtlasManagedVideo) {
+      // Paint video canvases BEFORE syncTimedClips reveals newly-active scenes (zero blank flash).
       window.__piStudioSeekPending = 1;
       window.__piVideoHub.seekSingle(document, window, ms).then(function(){
         if (myGen !== __piSeekGen) return;
+        var clipSig = syncTimedClips(sec);
         __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true);
       }, function(){
         if (myGen !== __piSeekGen) return;
+        var clipSig = syncTimedClips(sec);
         __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, true);
       });
       return '2';
     }
-    return __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSig, tok, false);
+    var clipSigSync = syncTimedClips(sec);
+    return __piFinishSeekAfterVideo(ms, sec, forceRepaint, clipSigSync, tok, false);
   };
 
   function silenceDomMedia(){

@@ -477,15 +477,21 @@ internal object StudioClockWebCodecsJs {
     var heldHwSlots = 0;
 
     // Pure PTS-sorted reorder queue populated ONLY by VideoDecoder.output (which NEVER
-    // mutates any DOM <canvas>). At most MAX_LIVE_VIDEO_FRAMES entry keeps a live VideoFrame;
-    // any additional frames are snapshotted into dedicated recycled GPU canvases and closed
-    // immediately so Android MediaCodec's small output buffer pool can NEVER deadlock.
-    var MAX_LIVE_VIDEO_FRAMES = 1;
-    var MAX_IN_FLIGHT_CHUNKS = 16;
-    var MAX_DECODED_QUEUE = 32;
+    // mutates any DOM <canvas>). MAX_LIVE_VIDEO_FRAMES = 0 guarantees EVERY hardware VideoFrame
+    // from Android MediaCodecVideoDecoder is synchronously snapshotted into an immutable standalone
+    // GPU ImageBitmap via OffscreenCanvas.transferToImageBitmap() and immediately closed before
+    // returning, eliminating Android TextureOwner/CodecImage shared-slot aliasing & pool deadlocks.
+    var MAX_LIVE_VIDEO_FRAMES = 0;
+    var MAX_IN_FLIGHT_CHUNKS = 14;
+    var MAX_DECODED_QUEUE = 28;
     var decodedQueue = [];
+    var captureCanvas = null;
+    var captureCtx = null;
+    var batchRetiredBitmaps = [];
+    var prevBatchRetiredBitmaps = [];
     var snapCanvasPool = [];
     var batchRetiredSnaps = [];
+    var prevBatchRetiredSnaps = [];
     var liveVideoFrameCount = 0;
 
     // Exact tracking of compressed chunks currently inside VideoDecoder so B-frame pyramids
@@ -504,6 +510,7 @@ internal object StudioClockWebCodecsJs {
     // for same-PTS duplicate-frame holds; ZERO shared mutable stagingCanvas!).
     var currentBatchId = 0;
     var lastPresentedEl = null;
+    var lastPresentedBitmap = null;
     var lastPresentedSnap = null;
     var lastPresentedBatchId = -1;
     var lastPresentedPtsUs = -1e15;
@@ -619,12 +626,27 @@ internal object StudioClockWebCodecsJs {
       }
     }
 
+    function closeBitmapList(list){
+      while (list.length > 0) {
+        var b = list.pop();
+        try { if (b && typeof b.close === 'function') b.close(); } catch(_){}
+      }
+    }
+
     function releaseEntry(entry, deferRecycle){
       if (!entry) return;
       if (entry.frame) {
         try { entry.frame.close(); } catch(_){}
         entry.frame = null;
         liveVideoFrameCount = Math.max(0, liveVideoFrameCount - 1);
+      }
+      if (entry.bitmap) {
+        if (deferRecycle) {
+          batchRetiredBitmaps.push(entry.bitmap);
+        } else {
+          try { if (typeof entry.bitmap.close === 'function') entry.bitmap.close(); } catch(_){}
+        }
+        entry.bitmap = null;
       }
       if (entry.canvas) {
         if (deferRecycle) {
@@ -640,12 +662,19 @@ internal object StudioClockWebCodecsJs {
     }
 
     function recycleRetiredSnaps(){
-      while (batchRetiredSnaps.length > 0) {
-        var c = batchRetiredSnaps.pop();
+      // Two-generation retirement ring: keep bitmaps/snaps alive across 1 extra batch so
+      // pipelined Atlas Batch K's Skia GPU flush NEVER sees a closed ImageBitmap or reused canvas.
+      closeBitmapList(prevBatchRetiredBitmaps);
+      prevBatchRetiredBitmaps = batchRetiredBitmaps;
+      batchRetiredBitmaps = [];
+      while (prevBatchRetiredSnaps.length > 0) {
+        var c = prevBatchRetiredSnaps.pop();
         if (snapCanvasPool.length < 16) {
           snapCanvasPool.push(c);
         }
       }
+      prevBatchRetiredSnaps = batchRetiredSnaps;
+      batchRetiredSnaps = [];
     }
 
     function clearDecodedQueue(){
@@ -729,16 +758,46 @@ internal object StudioClockWebCodecsJs {
           }
         }
       }
-      var entry;
-      if (liveVideoFrameCount < MAX_LIVE_VIDEO_FRAMES) {
-        liveVideoFrameCount++;
-        entry = { ptsUs: ts, frame: vf, canvas: null, ctx: null };
-      } else {
-        var snap = snapCanvasPool.length > 0 ? snapCanvasPool.pop() : document.createElement('canvas');
-        var sCtx = drawVideoFrameToCanvas(vf, snap, null);
+      var entry = null;
+      try {
+        var bmp = null;
+        if (typeof OffscreenCanvas === 'function') {
+          var dw0 = (cfg && cfg.displayWidth) || vf.displayWidth || vf.codedWidth || 640;
+          var dh0 = (cfg && cfg.displayHeight) || vf.displayHeight || vf.codedHeight || 360;
+          var dims0 = computeCanvasDims(dw0, dh0, maxCanvasDim);
+          if (!captureCanvas) {
+            captureCanvas = new OffscreenCanvas(dims0.w, dims0.h);
+            captureCtx = captureCanvas.getContext('2d', { alpha: false, willReadFrequently: false });
+          } else if (captureCanvas.width !== dims0.w || captureCanvas.height !== dims0.h) {
+            captureCanvas.width = dims0.w;
+            captureCanvas.height = dims0.h;
+            captureCtx = captureCanvas.getContext('2d', { alpha: false, willReadFrequently: false });
+          } else if (!captureCtx) {
+            captureCtx = captureCanvas.getContext('2d', { alpha: false, willReadFrequently: false });
+          }
+          if (captureCtx && typeof captureCanvas.transferToImageBitmap === 'function') {
+            captureCtx = drawVideoFrameToCanvas(vf, captureCanvas, captureCtx);
+            if (captureCtx) {
+              bmp = captureCanvas.transferToImageBitmap();
+            }
+          }
+        }
+        if (bmp) {
+          entry = { ptsUs: ts, frame: null, bitmap: bmp, canvas: null, ctx: null };
+        } else {
+          var snap = snapCanvasPool.length > 0 ? snapCanvasPool.pop() : document.createElement('canvas');
+          var sCtx = drawVideoFrameToCanvas(vf, snap, null);
+          // Fallback when OffscreenCanvas is unavailable: synchronously flush OOP-R PaintOpBuffer
+          // before closing vf so Android TextureOwner cannot overwrite the slot mid-copy.
+          if (sCtx && typeof sCtx.getImageData === 'function') {
+            try { sCtx.getImageData(0, 0, 1, 1); } catch(_){}
+          }
+          entry = { ptsUs: ts, frame: null, bitmap: null, canvas: snap, ctx: sCtx };
+        }
+      } finally {
         try { vf.close(); } catch(_){}
-        entry = { ptsUs: ts, frame: null, canvas: snap, ctx: sCtx };
       }
+      if (!entry) return;
       // Strict ascending PTS insertion (handles B-frame out-of-order MediaCodec output cleanly).
       if (decodedQueue.length === 0 || decodedQueue[decodedQueue.length - 1].ptsUs <= ts) {
         decodedQueue.push(entry);
@@ -950,6 +1009,10 @@ internal object StudioClockWebCodecsJs {
       firstSeekKeyPtsUs = -1e15;
       streamMinPtsUs = 1e15;
       hasDecodedAnySinceSeek = false;
+      if (lastPresentedBitmap) {
+        batchRetiredBitmaps.push(lastPresentedBitmap);
+        lastPresentedBitmap = null;
+      }
       if (lastPresentedSnap) {
         if (batchRetiredSnaps.length < 32) batchRetiredSnaps.push(lastPresentedSnap);
         lastPresentedSnap = null;
@@ -997,6 +1060,10 @@ internal object StudioClockWebCodecsJs {
           el.__piCtx2d.drawImage(bmp, 0, 0, el.width, el.height);
         }
         var pts = Math.floor(targetSrcUs);
+        if (lastPresentedBitmap) {
+          batchRetiredBitmaps.push(lastPresentedBitmap);
+          lastPresentedBitmap = null;
+        }
         if (lastPresentedSnap) {
           if (batchRetiredSnaps.length < 32) batchRetiredSnaps.push(lastPresentedSnap);
           lastPresentedSnap = null;
@@ -1028,6 +1095,10 @@ internal object StudioClockWebCodecsJs {
     }
 
     function retirePreviousPresentedSnap(){
+      if (lastPresentedBitmap) {
+        batchRetiredBitmaps.push(lastPresentedBitmap);
+        lastPresentedBitmap = null;
+      }
       if (lastPresentedSnap) {
         if (batchRetiredSnaps.length < 32) batchRetiredSnaps.push(lastPresentedSnap);
         lastPresentedSnap = null;
@@ -1037,30 +1108,27 @@ internal object StudioClockWebCodecsJs {
     function presentEntryToElement(entry, el, targetWin, retainSnapForNextBatch){
       if (!el || !entry) return false;
       var ts = entry.ptsUs;
+      var keepBitmap = null;
       var keepSnap = null;
-      var usedSnapCanvas = Boolean(!entry.frame && entry.canvas);
+      var usedDeferredResource = Boolean(entry.bitmap || entry.canvas);
       try {
-        if (entry.frame) {
-          if (retainSnapForNextBatch) {
-            // Preserve an isolated offscreen snapshot of the batch's last tile so any cross-batch
-            // duplicate hold on Batch K+1 tile 0 never reads (and later overwrites) this tile canvas.
-            var snap = snapCanvasPool.length > 0 ? snapCanvasPool.pop() : document.createElement('canvas');
-            drawVideoFrameToCanvas(entry.frame, snap, null);
-            keepSnap = snap;
-            if (el.width !== snap.width || el.height !== snap.height) {
-              el.width = snap.width;
-              el.height = snap.height;
-              el.__piCtx2d = el.getContext('2d', { alpha: false });
-            } else if (!el.__piCtx2d) {
-              el.__piCtx2d = el.getContext('2d', { alpha: false });
-            }
-            if (el.__piCtx2d) {
-              el.__piCtx2d.drawImage(snap, 0, 0, el.width, el.height);
-            }
-          } else {
-            var dCtx = drawVideoFrameToCanvas(entry.frame, el, el.__piCtx2d);
-            if (dCtx) el.__piCtx2d = dCtx;
+        if (entry.bitmap) {
+          var bmp = entry.bitmap;
+          if (el.width !== bmp.width || el.height !== bmp.height) {
+            el.width = bmp.width;
+            el.height = bmp.height;
+            el.__piCtx2d = el.getContext('2d', { alpha: false });
+          } else if (!el.__piCtx2d) {
+            el.__piCtx2d = el.getContext('2d', { alpha: false });
           }
+          if (el.__piCtx2d) {
+            el.__piCtx2d.drawImage(bmp, 0, 0, el.width, el.height);
+          }
+          // Retain the immutable GPU ImageBitmap as lastPresentedBitmap (zero extra copy!)
+          // so duplicate holds across tiles or batches never read back from DOM tile canvases.
+          keepBitmap = bmp;
+          entry.bitmap = null;
+          usedDeferredResource = false;
         } else if (entry.canvas) {
           var sc = entry.canvas;
           if (el.width !== sc.width || el.height !== sc.height) {
@@ -1078,10 +1146,11 @@ internal object StudioClockWebCodecsJs {
             keepSnap = sc;
             entry.canvas = null;
             entry.ctx = null;
-            usedSnapCanvas = false;
+            usedDeferredResource = false;
           }
         }
         retirePreviousPresentedSnap();
+        lastPresentedBitmap = keepBitmap;
         lastPresentedSnap = keepSnap;
         lastPresentedEl = el;
         lastPresentedBatchId = currentBatchId;
@@ -1094,7 +1163,7 @@ internal object StudioClockWebCodecsJs {
       } finally {
         // Never recycle a snap canvas that was just drawn onto a DOM tile until the next batch
         // (after Blink/Skia has flushed & committed this batch to Viz).
-        releaseEntry(entry, usedSnapCanvas);
+        releaseEntry(entry, usedDeferredResource);
       }
     }
 
@@ -1105,7 +1174,10 @@ internal object StudioClockWebCodecsJs {
         return false;
       }
       var copySource = null;
-      if (lastPresentedSnap && lastPresentedSnap.width > 0 && lastPresentedSnap.height > 0) {
+      if (lastPresentedBitmap && lastPresentedBitmap.width > 0 && lastPresentedBitmap.height > 0) {
+        // Immutable standalone GPU ImageBitmap: zero tile-to-tile aliasing and zero extra copy!
+        copySource = lastPresentedBitmap;
+      } else if (lastPresentedSnap && lastPresentedSnap.width > 0 && lastPresentedSnap.height > 0) {
         // Offscreen immutable snapshot from previous batch/tile: zero tile-to-tile aliasing!
         copySource = lastPresentedSnap;
       } else if (lastPresentedEl && lastPresentedEl.width > 0 && lastPresentedEl.height > 0 && lastPresentedEl.__piLastPtsUs === lastPresentedPtsUs) {
@@ -1164,9 +1236,10 @@ internal object StudioClockWebCodecsJs {
       var fpsVal = (cfg && cfg.fps > 0) ? cfg.fps : 30;
       var frameDurUs = 1000000 / Math.max(1, fpsVal);
       var epsUs = Math.min(14000, Math.max(2500, Math.round(frameDurUs * 0.45)));
-      // Frame-count-bounded reorder horizon (~10 frames ahead, capped to [40ms..500ms]) so deep
-      // HEVC B-frame pyramids resolve completely at 24/30/60fps AND 120/240fps never hits MAX_DECODED_QUEUE.
-      var bHorizonUs = Math.min(500000, Math.max(40000, Math.round(frameDurUs * 10)));
+      // Frame-count-bounded reorder horizon (~8 frames ahead, capped to [40ms..350ms]) with a
+      // hard feed ceiling so HEVC B-frame pyramids resolve cleanly without MediaCodec buffer bloat.
+      var bHorizonUs = Math.min(350000, Math.max(40000, Math.round(frameDurUs * 8)));
+      var maxFeedCeilingUs = targetSrcUs + bHorizonUs + Math.round(frameDurUs * 4);
 
       // Guard against spurious hard-seeks when MP4 starts at non-zero PTS (e.g. ctts=33ms..67ms).
       var beforeFirstStreamPts = hasPresentedFrame && targetSrcUs < streamMinPtsUs - epsUs && targetSrcUs >= lastRequestedSrcUs - epsUs;
@@ -1209,7 +1282,7 @@ internal object StudioClockWebCodecsJs {
             decoder.state === 'configured' &&
             decoder.decodeQueueSize < MAX_IN_FLIGHT_CHUNKS &&
             decodedQueue.length < MAX_DECODED_QUEUE &&
-            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || !hasDecodedAfter(targetSrcUs + epsUs))
+            (maxFedPtsUs <= targetSrcUs + bHorizonUs || demuxQueue[0].ptsUs <= targetSrcUs + bHorizonUs || (!hasDecodedAfter(targetSrcUs + epsUs) && demuxQueue[0].ptsUs <= maxFeedCeilingUs))
           ) {
             var sample = demuxQueue.shift();
             try {
@@ -1362,8 +1435,17 @@ internal object StudioClockWebCodecsJs {
       prefetchPromise = null;
       clearDecodedQueue();
       inFlightPts.length = 0;
+      if (lastPresentedBitmap) {
+        try { if (typeof lastPresentedBitmap.close === 'function') lastPresentedBitmap.close(); } catch(_){}
+        lastPresentedBitmap = null;
+      }
+      closeBitmapList(batchRetiredBitmaps);
+      closeBitmapList(prevBatchRetiredBitmaps);
+      captureCanvas = null;
+      captureCtx = null;
       snapCanvasPool.length = 0;
       batchRetiredSnaps.length = 0;
+      prevBatchRetiredSnaps.length = 0;
       demuxQueue.length = 0;
       lastPresentedEl = null;
       lastPresentedSnap = null;

@@ -390,30 +390,14 @@ $videoHubSetupBlock
     }
   }
 
-  function commitBatchStampAndNotify(frames, seq, notifyWhenSync, useRafBarrier){
-    function finish(){
-      if (seq && seq !== __piActiveBatchSeq) return;
-      applyBatchStamp(frames, seq);
-      window.__piBatchUnchanged = 0;
-      window.__piStudioSeekPending = 0;
-      if (notifyWhenSync) notifyNativeSeek(seq, 1);
-    }
-    if (useRafBarrier && typeof window.requestAnimationFrame === 'function') {
-      var done = false;
-      var timer = setTimeout(function(){
-        if (done) return;
-        done = true;
-        finish();
-      }, 34);
-      window.requestAnimationFrame(function(){
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        finish();
-      });
-    } else {
-      finish();
-    }
+  function commitBatchStampAndNotify(frames, seq, notifyWhenSync){
+    // Blink commits Canvas2D + DOM + WebGL + stamp atomically on the single next BeginMainFrame;
+    // avoid adding a redundant requestAnimationFrame stall that doubles batch latency.
+    if (seq && seq !== __piActiveBatchSeq) return;
+    applyBatchStamp(frames, seq);
+    window.__piBatchUnchanged = 0;
+    window.__piStudioSeekPending = 0;
+    if (notifyWhenSync) notifyNativeSeek(seq, 1);
   }
 
   window.__piStudioForceStampRepaint = function(seq){
@@ -613,13 +597,13 @@ $videoHubSetupBlock
         __piPendingTimer = setTimeout(check, 2);
       } else {
         if (mySeq !== __piActiveBatchSeq) return;
-        commitBatchStampAndNotify(frames, mySeq, true, Boolean(window.__piVideoHub && window.__piVideoHub.hasClips && window.__piVideoHub.hasClips()));
+        commitBatchStampAndNotify(frames, mySeq, true);
       }
     }
     check();
   }
 
-  function runTileSeeksSync(frames, timesArr, forceRepaint, seq, forceChanged, notifyWhenSync, useRafBarrier){
+  function runTileSeeksSync(frames, timesArr, forceRepaint, seq, forceChanged, notifyWhenSync){
     var anyAsync = false;
     var allUnchanged = !forceChanged && !forceRepaint;
     var count = frames.length;
@@ -657,16 +641,7 @@ $videoHubSetupBlock
       return '2';
     }
     if (!allUnchanged) {
-      if (useRafBarrier) {
-        window.__piBatchUnchanged = 0;
-        window.__piStudioSeekPending = 1;
-        commitBatchStampAndNotify(frames, seq, notifyWhenSync, true);
-        return '2';
-      }
-      applyBatchStamp(frames, seq);
-      window.__piBatchUnchanged = 0;
-      window.__piStudioSeekPending = 0;
-      if (notifyWhenSync) notifyNativeSeek(seq, 1);
+      commitBatchStampAndNotify(frames, seq, notifyWhenSync);
       return '1';
     }
     window.__piBatchUnchanged = 1;
@@ -683,27 +658,19 @@ $videoHubSetupBlock
     var frames = getFrames();
     if (window.__piVideoHub && typeof window.__piVideoHub.hasClips === 'function' && window.__piVideoHub.hasClips()) {
       window.__piStudioSeekPending = 1;
-      var fallbackT = (Array.isArray(timesArr) && timesArr.length > 0) ? Number(timesArr[timesArr.length - 1]) : 0;
-      for (var ti = 0; ti < frames.length; ti++) {
-        try {
-          var tcw = frames[ti].contentWindow;
-          var tt = (Array.isArray(timesArr) && ti < timesArr.length) ? Number(timesArr[ti]) : fallbackT;
-          if (tcw && typeof tcw.__piSyncTimedClipsOnly === 'function') {
-            tcw.__piSyncTimedClipsOnly(tt);
-          }
-        } catch(_){}
-      }
+      // Decode & paint all active video canvases BEFORE runTileSeeksSync runs syncTimedClips
+      // so newly-entered scenes never composite with blank canvases while awaiting WebCodecs.
       window.__piVideoHub.seekBatch(frames, timesArr).then(function(anyVideoChanged){
         if (seq !== __piActiveBatchSeq) return;
-        runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint), true, true);
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, Boolean(anyVideoChanged || forceRepaint), true);
       }, function(err){
         if (seq !== __piActiveBatchSeq) return;
         window.__piBatchError = String(err && err.message || err || 'video batch seek failed');
-        runTileSeeksSync(frames, timesArr, forceRepaint, seq, true, true, true);
+        runTileSeeksSync(frames, timesArr, forceRepaint, seq, true, true);
       });
       return '2';
     }
-    return runTileSeeksSync(frames, timesArr, forceRepaint, seq, false, false, false);
+    return runTileSeeksSync(frames, timesArr, forceRepaint, seq, false, false);
   };
 
   window.__piStudioSeek = function(ms, forceRepaint){

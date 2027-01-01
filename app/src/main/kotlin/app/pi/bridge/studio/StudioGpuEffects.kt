@@ -902,10 +902,10 @@ object StudioGpuEffects {
                                     job.latch.countDown()
                                 }
                                 else -> {
-                                    awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                        if (timedOut) job.visualStateTimedOut.set(true)
-                                        job.latch.countDown()
-                                    }
+                                    // awaitAtlasBatchSeq(job.seq) verifies all tile GL pixel stamps directly;
+                                    // skipping redundant postVisualStateCallback avoids an extra IPC round-trip.
+                                    runCatching { wv.invalidate() }
+                                    job.latch.countDown()
                                 }
                             }
                         }
@@ -943,10 +943,8 @@ object StudioGpuEffects {
                                 job.latch.countDown()
                                 return@evaluateJavascript
                             }
-                            awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                if (timedOut) job.visualStateTimedOut.set(true)
-                                job.latch.countDown()
-                            }
+                            runCatching { wv.invalidate() }
+                            job.latch.countDown()
                         }
                     }
                 }
@@ -1076,10 +1074,8 @@ object StudioGpuEffects {
                                     jsLatch.countDown()
                                 }
                                 else -> {
-                                    awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                        if (timedOut) visualStateTimedOutRef.set(true)
-                                        jsLatch.countDown()
-                                    }
+                                    runCatching { wv.invalidate() }
+                                    jsLatch.countDown()
                                 }
                             }
                         }
@@ -1117,10 +1113,8 @@ object StudioGpuEffects {
                                 jsLatch.countDown()
                                 return@evaluateJavascript
                             }
-                            awaitAtlasVisualStateCommit(wv) { timedOut ->
-                                if (timedOut) visualStateTimedOutRef.set(true)
-                                jsLatch.countDown()
-                            }
+                            runCatching { wv.invalidate() }
+                            jsLatch.countDown()
                         }
                     }
                     val jsCompleted = jsLatch.await(10_000, TimeUnit.MILLISECONDS)
@@ -1521,16 +1515,10 @@ object StudioGpuEffects {
                         }
                         val tileIdx = (frameIndex - batchStart).coerceIn(0, tileUvTable.lastIndex)
                         currentTileBounds = tileUvTable[tileIdx]
-                        // For pure HTML, kick next batch right after slot 0's GL draw is flushed.
-                        // For video-backed Atlas (WebCodecs), wait until the LAST tile of the current
-                        // batch is drawn & flushed so Chromium never floods VirtualDisplay/SurfaceTexture
-                        // with intermediate half-updated tiles while slots 0..N-1 are still encoding!
-                        val shouldKickAtlas = if (hasDemuxVideos) {
-                            tileIdx == atlasLayout.batchSize - 1
-                        } else {
-                            isNewBatch
-                        }
-                        if (shouldKickAtlas) {
+                        // Kick next batch immediately on tile 0 (isNewBatch): webViewTexId remains pinned
+                        // to Batch K's GraphicBuffer during tiles 1..N-1 (updateTexImage only runs on isNewBatch),
+                        // so Chromium decodes & paints Batch K+1 into BufferQueue slot #2 in full parallel with Media3!
+                        if (isNewBatch) {
                             kickAtlasBatchStart = batchStart + atlasLayout.batchSize
                         }
                     } else {
