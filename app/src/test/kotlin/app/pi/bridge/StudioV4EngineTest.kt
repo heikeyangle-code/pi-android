@@ -1867,7 +1867,7 @@ class StudioV4EngineTest {
         )
         assertTrue(shim.contains("function __piDecodeImg("))
         assertTrue(shim.contains("window.__piStudioNudgeCompositor = function()"))
-        assertTrue(shim.contains("window.__piStudioSeek = function(ms, forceRepaint, seekToken)"))
+        assertTrue(shim.contains("window.__piStudioSeek = function(ms, forceRepaint, seekToken"))
         assertFalse(shim.contains("if (!im.complete && typeof im.decode === 'function')"))
     }
 

@@ -571,7 +571,7 @@ class StudioRenderOptimizationTest {
         assertTrue(previewHost.contains("width:720px;height:406px;overflow:hidden;"))
         assertTrue(previewHost.contains("width:1920px;height:1080px;"))
         assertTrue(previewHost.contains("transform-origin:0 0;transform:scale(0.37500000,0.37592593);"))
-        assertTrue(previewHost.contains("window.__piStudioSeek = function(ms, forceRepaint, seekToken)"))
+        assertTrue(previewHost.contains("window.__piStudioSeek = function(ms, forceRepaint, seekToken"))
         assertTrue(previewHost.contains("window.__piStudioWaitReady = function()"))
         assertTrue(previewHost.contains("window.__piStudioNudgeCompositor = function()"))
         assertTrue(previewHost.contains("window.__piDisposeVideoHub = function()"))
