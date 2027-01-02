@@ -448,7 +448,7 @@ object StudioSmartPlanner {
         if (ir.hasHtmlGraphics) {
             return PassthroughDecision(false, false, false, "has_overlays_or_html")
         }
-        if (ir.videoEffects.isNotEmpty() || ir.hdrMode != "auto") {
+        if (ir.videoEffects.isNotEmpty() || ir.hdrMode != "auto" || ir.fit != "contain") {
             return PassthroughDecision(false, false, false, "has_video_effects")
         }
         if (ir.iFrameIntervalSec != null || ir.maxBFrames != null || ir.portraitEncoding || ir.retainUltraHdr) {
@@ -465,6 +465,12 @@ object StudioSmartPlanner {
                     c.speedSegments.isNotEmpty() ||
                     c.flattenSlowMotion ||
                     c.videoEffects.isNotEmpty() ||
+                    c.fit != "contain" ||
+                    c.alpha < 0.999f ||
+                    abs(c.rotationDegrees) > 0.01f ||
+                    c.videoFadeInMs > 0L ||
+                    c.videoFadeOutMs > 0L ||
+                    c.rectKeyframes.isNotEmpty() ||
                     (c.rect != null && !c.rect.isFullFrame())
             }
         ) {
@@ -564,8 +570,22 @@ object StudioSmartPlanner {
             val remainingMs = if (p0.durationMs > c0.inMs) p0.durationMs - c0.inMs else (c0.durationMs ?: 0L)
             // Safe frame-accurate head-only Smart-Trim (MP4 only, NO elst edit-list rounding):
             // Media3 re-encodes only the partial first GOP [inMs, nextKeyFrame) and stream-copies
-            // the entire remaining [nextKeyFrame, EOF) bit-exact.
-            if (ir.container == "mp4" && allAudioMatch && c0.inMs > 0L && tailCoversEof && remainingMs >= 6_000L) {
+            // the entire remaining [nextKeyFrame, EOF) bit-exact. Guard to SDR 8-bit H.264/HEVC
+            // + AAC (or silent) so first-GOP re-encode matches stream-copied SPS/PPS/color cleanly.
+            val isSdr8Bit = p0.colorTransfer != MediaFormat.COLOR_TRANSFER_HLG &&
+                p0.colorTransfer != MediaFormat.COLOR_TRANSFER_ST2084 &&
+                p0.bitDepth <= 8
+            val isSafeSmartTrimVideo = refVideoMime == "video/avc" || refVideoMime == "video/hevc"
+            val isSafeSmartTrimAudio = !p0.hasAudio || p0.audioMime.equals("audio/mp4a-latm", ignoreCase = true)
+            if (ir.container == "mp4" &&
+                allAudioMatch &&
+                isSdr8Bit &&
+                isSafeSmartTrimVideo &&
+                isSafeSmartTrimAudio &&
+                c0.inMs > 0L &&
+                tailCoversEof &&
+                remainingMs >= 6_000L
+            ) {
                 return PassthroughDecision(
                     canTransmuxVideo = true,
                     canTransmuxAudio = true,
@@ -658,7 +678,7 @@ object StudioSmartPlanner {
     }
 
     /** Bump when rendering semantics change so segment cache entries from older builds are invalid. */
-    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v14-stamped-sync-v1"
+    private const val RENDER_CACHE_ENGINE_SALT = "pi-studio-render-v15-t1-media3-rgbmatrix-v1"
 
     private val HTML_LOCAL_ASSET_REF_REGEX = Regex(
         """(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')]+)["']?\s*\)""",

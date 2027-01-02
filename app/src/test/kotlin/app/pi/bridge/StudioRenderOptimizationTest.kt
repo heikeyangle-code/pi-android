@@ -315,12 +315,22 @@ class StudioRenderOptimizationTest {
                 endsWithExactCanvasLanczos = false,
             ),
         )
-        // Nonlinear HSL must not be reordered across the downscale.
-        assertFalse(
+        // Linear RgbMatrix HSL commutes with bilinear downscaling (4K -> 1080p = 4x fewer pixels).
+        assertTrue(
             StudioMedia3Pipeline.shouldDownscaleBeforeEffects(
                 ir = ir,
                 plan = uhdPlan,
                 globalPreEffects = listOf(StudioMedia3Effects.VideoEffectSpec(type = "hsl", saturation = 20f)),
+                useMultiTrackCompositor = false,
+                endsWithExactCanvasLanczos = false,
+            ),
+        )
+        // Nonlinear 3D LUT must not be reordered across the downscale.
+        assertFalse(
+            StudioMedia3Pipeline.shouldDownscaleBeforeEffects(
+                ir = ir,
+                plan = uhdPlan,
+                globalPreEffects = listOf(StudioMedia3Effects.VideoEffectSpec(type = "lut", path = "/w/look.cube")),
                 useMultiTrackCompositor = false,
                 endsWithExactCanvasLanczos = false,
             ),

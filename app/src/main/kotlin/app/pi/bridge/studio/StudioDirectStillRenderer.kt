@@ -180,9 +180,16 @@ internal object StudioDirectStillRenderer {
                 overlayBmp == null &&
                 activeClips.size == 1 &&
                 !activeClips[0].isImage &&
-                StudioMedia3Pipeline.isFullFrameRect(activeClips[0].rect)
+                StudioMedia3Pipeline.isFullFrameRect(activeClips[0].rect) &&
+                activeClips[0].rectKeyframes.isEmpty() &&
+                activeClips[0].alpha >= 0.999f &&
+                abs(activeClips[0].rotationDegrees) <= 0.01f &&
+                activeClips[0].videoFadeInMs == 0L &&
+                activeClips[0].videoFadeOutMs == 0L
             ) {
                 val clip = activeClips[0]
+                val clipIdx = ir.videoClips.indexOf(clip)
+                val clipDur = StudioMedia3Pipeline.effectiveClipDurationMs(clip, compiled.plan.clipProbes.getOrNull(clipIdx))
                 val localMs = (timeMs - clip.timelineStartMs).coerceAtLeast(0L)
                 val srcTimeMs = clip.inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(localMs, clip.speed, clip.speedSegments)
                 val directBmp = decodeClipSourceBitmap(
@@ -194,8 +201,10 @@ internal object StudioDirectStillRenderer {
                     targetH = ir.height,
                     clipEffects = clip.videoEffects,
                     clipActiveAtMs = localMs,
+                    clipDurationMs = clipDur,
                     globalEffects = ir.videoEffects,
                     globalActiveAtMs = timeMs,
+                    totalDurationMs = ir.durationMs,
                     enableUltraHdr = true,
                     extractorCache = extractorCache,
                 )
@@ -217,9 +226,13 @@ internal object StudioDirectStillRenderer {
                         ir.videoEffects.filter { it.type in GLOBAL_NON_SPATIAL_EFFECT_TYPES }
                     }
                     for (clip in activeClips) {
+                        val clipIdx = ir.videoClips.indexOf(clip)
+                        val clipDur = StudioMedia3Pipeline.effectiveClipDurationMs(clip, compiled.plan.clipProbes.getOrNull(clipIdx))
                         val localMs = (timeMs - clip.timelineStartMs).coerceAtLeast(0L)
+                        val pipState = StudioMedia3Effects.evaluatePipAt(clip, localMs, clipDur)
+                        if (pipState.alpha <= 1e-4f) continue
                         val srcTimeMs = clip.inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(localMs, clip.speed, clip.speedSegments)
-                        val effRect = clip.rect ?: StudioTimelineIr.NormalizedRect()
+                        val effRect = StudioTimelineIr.NormalizedRect(pipState.x, pipState.y, pipState.w, pipState.h)
                         val targetW = (effRect.w * ir.width).roundToInt().coerceIn(64, ir.width)
                         val targetH = (effRect.h * ir.height).roundToInt().coerceIn(64, ir.height)
                         decodeClipSourceBitmap(
@@ -231,13 +244,24 @@ internal object StudioDirectStillRenderer {
                             targetH = targetH,
                             clipEffects = clip.videoEffects,
                             clipActiveAtMs = localMs,
+                            clipDurationMs = clipDur,
                             globalEffects = globalForClip,
                             globalActiveAtMs = timeMs,
+                            totalDurationMs = ir.durationMs,
                             enableUltraHdr = false,
                             extractorCache = extractorCache,
                         )?.let { raw ->
                             try {
-                                drawClipBitmapFitToCanvas(canvas, raw, ir.width, ir.height, clip.rect)
+                                drawClipBitmapFitToCanvas(
+                                    canvas = canvas,
+                                    srcBmp = raw,
+                                    canvasW = ir.width,
+                                    canvasH = ir.height,
+                                    rect = effRect,
+                                    fit = clip.fit,
+                                    alpha = pipState.alpha,
+                                    rotationDegrees = pipState.rotationDegrees,
+                                )
                             } finally {
                                 runCatching { if (!raw.isRecycled) raw.recycle() }
                             }
@@ -307,8 +331,10 @@ internal object StudioDirectStillRenderer {
         targetH: Int = 1920,
         clipEffects: List<StudioMedia3Effects.VideoEffectSpec> = emptyList(),
         clipActiveAtMs: Long = 0L,
+        clipDurationMs: Long = 0L,
         globalEffects: List<StudioMedia3Effects.VideoEffectSpec> = emptyList(),
         globalActiveAtMs: Long = 0L,
+        totalDurationMs: Long = 0L,
         enableUltraHdr: Boolean = false,
         extractorCache: FrameExtractorCache? = null,
     ): Bitmap? {
@@ -339,28 +365,70 @@ internal object StudioDirectStillRenderer {
             val globalOverlays = globalEffects.filter { it.isOverlay() }
             val extractorEffects = buildList<Effect> {
                 if (clipPre.isNotEmpty()) {
-                    addAll(StudioMedia3Effects.buildVideoEffects(context, clipPre, baseDir, activeAtMs = clipActiveAtMs))
+                    addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = clipPre,
+                            baseDir = baseDir,
+                            activeAtMs = clipActiveAtMs,
+                            totalDurationMs = clipDurationMs,
+                            canvasWidth = evenW,
+                            canvasHeight = evenH,
+                        ),
+                    )
                 }
                 if (globalPre.isNotEmpty()) {
-                    addAll(StudioMedia3Effects.buildVideoEffects(context, globalPre, baseDir, activeAtMs = globalActiveAtMs))
+                    addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = globalPre,
+                            baseDir = baseDir,
+                            activeAtMs = globalActiveAtMs,
+                            totalDurationMs = totalDurationMs,
+                            canvasWidth = evenW,
+                            canvasHeight = evenH,
+                        ),
+                    )
                 }
-                add(Presentation.createForWidthAndHeight(evenW, evenH, Presentation.LAYOUT_SCALE_TO_FIT))
+                add(Presentation.createForWidthAndHeight(evenW, evenH, StudioMedia3Effects.resolvePresentationLayout(clip.fit)))
                 if (clipOverlays.isNotEmpty()) {
-                    addAll(StudioMedia3Effects.buildVideoEffects(context, clipOverlays, baseDir, activeAtMs = clipActiveAtMs))
+                    addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = clipOverlays,
+                            baseDir = baseDir,
+                            activeAtMs = clipActiveAtMs,
+                            totalDurationMs = clipDurationMs,
+                            canvasWidth = evenW,
+                            canvasHeight = evenH,
+                        ),
+                    )
                 }
                 if (globalOverlays.isNotEmpty()) {
-                    addAll(StudioMedia3Effects.buildVideoEffects(context, globalOverlays, baseDir, activeAtMs = globalActiveAtMs))
+                    addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = globalOverlays,
+                            baseDir = baseDir,
+                            activeAtMs = globalActiveAtMs,
+                            totalDurationMs = totalDurationMs,
+                            canvasWidth = evenW,
+                            canvasHeight = evenH,
+                        ),
+                    )
                 }
             }
             // Official Media3 FrameExtractor: FrameExtractorInternal allocates a fresh caller-owned Bitmap
             // (including native Gainmap when enableUltraHdr=true) and never recycles it on close().
-            // Key by the exact active effect subset at this timestamp so multi-frame verify/still
-            // batches reuse FrameExtractor across all timestamps sharing the same active effects!
+            // Key by the exact active effect subset (and timestamps when any active effect is time-varying)
+            // so static batches reuse FrameExtractor while animated keyframes always evaluate accurately.
             val activeClipSpecs = clipEffects.filter { it.isActiveAt(clipActiveAtMs) }
             val activeGlobalSpecs = globalEffects.filter { it.isActiveAt(globalActiveAtMs) }
             val cacheKey = if (extractorCache != null) {
                 buildString {
-                    append(uri).append('|').append(evenW).append('x').append(evenH).append('|').append(enableUltraHdr)
+                    append(uri).append('|').append(evenW).append('x').append(evenH).append('|').append(clip.fit).append('|').append(enableUltraHdr)
+                    if (activeClipSpecs.any { it.isTimeVarying() }) append("|CT:").append(clipActiveAtMs)
+                    if (activeGlobalSpecs.any { it.isTimeVarying() }) append("|GT:").append(globalActiveAtMs)
                     for (ef in activeClipSpecs) append("|C:").append(ef.fingerprint())
                     for (ef in activeGlobalSpecs) append("|G:").append(ef.fingerprint())
                 }
@@ -427,25 +495,54 @@ internal object StudioDirectStillRenderer {
         }
     }
 
-    /** Matches Media3 `Presentation.LAYOUT_SCALE_TO_FIT`: centered aspect-fit inside target box. */
+    /** Matches Media3 `Presentation.LAYOUT_*` (`contain` / `cover` / `stretch`) plus PiP alpha & rotation. */
     private fun drawClipBitmapFitToCanvas(
         canvas: Canvas,
         srcBmp: Bitmap,
         canvasW: Int,
         canvasH: Int,
         rect: StudioTimelineIr.NormalizedRect?,
+        fit: String = "contain",
+        alpha: Float = 1f,
+        rotationDegrees: Float = 0f,
     ) {
         val effRect = rect ?: StudioTimelineIr.NormalizedRect()
         val boxL = effRect.x * canvasW
         val boxT = effRect.y * canvasH
         val boxW = (effRect.w * canvasW).coerceAtLeast(1f)
         val boxH = (effRect.h * canvasH).coerceAtLeast(1f)
-        val srcRect = RectF(0f, 0f, srcBmp.width.coerceAtLeast(1).toFloat(), srcBmp.height.coerceAtLeast(1).toFloat())
+        val srcW = srcBmp.width.coerceAtLeast(1).toFloat()
+        val srcH = srcBmp.height.coerceAtLeast(1).toFloat()
+        val srcRect = RectF(0f, 0f, srcW, srcH)
         val dstBox = RectF(boxL, boxT, boxL + boxW, boxT + boxH)
-        val matrix = Matrix().apply {
-            setRectToRect(srcRect, dstBox, Matrix.ScaleToFit.CENTER)
+        val matrix = Matrix()
+        when (fit.lowercase()) {
+            "stretch", "fill" -> matrix.setRectToRect(srcRect, dstBox, Matrix.ScaleToFit.FILL)
+            "cover", "crop", "fill_crop" -> {
+                val scale = max(boxW / srcW, boxH / srcH)
+                val dx = boxL + (boxW - srcW * scale) * 0.5f
+                val dy = boxT + (boxH - srcH * scale) * 0.5f
+                matrix.setScale(scale, scale)
+                matrix.postTranslate(dx, dy)
+            }
+            else -> matrix.setRectToRect(srcRect, dstBox, Matrix.ScaleToFit.CENTER)
         }
-        canvas.drawBitmap(srcBmp, matrix, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            this.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        }
+        val saveCount = canvas.save()
+        try {
+            if (abs(rotationDegrees) > 0.01f) {
+                // OpenGL NDC +Y is up (CCW positive); Android Canvas +Y is down, so negate angle.
+                canvas.rotate(-rotationDegrees, dstBox.centerX(), dstBox.centerY())
+            }
+            if (fit.equals("cover", ignoreCase = true) || fit.equals("crop", ignoreCase = true)) {
+                canvas.clipRect(dstBox)
+            }
+            canvas.drawBitmap(srcBmp, matrix, paint)
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
     }
 
     /**

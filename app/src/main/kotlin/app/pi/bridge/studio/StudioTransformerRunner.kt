@@ -10,6 +10,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
@@ -320,18 +321,25 @@ internal object StudioTransformerRunner {
 
                     val hasAudio = hasOutputAudio(ir, plan)
                     val needAudioEncoderSettings = !plan.passthrough.canTransmuxAudio || forceAudioReencode
-                    if (!isPassthrough || needAudioEncoderSettings) {
+                    val needSmartTrimEncoderFactory = isPassthrough && plan.passthrough.canSmartTrim && container == PiMuxerFactory.OutputContainer.MP4
+                    if (!isPassthrough || needAudioEncoderSettings || needSmartTrimEncoderFactory) {
                         val useCodecDbLiteBitrate = !isPassthrough &&
                             !container.isAudioOnly &&
                             bitrateOverrideBps == null &&
                             ir.bitrate <= 0 &&
                             ir.targetSizeMb == null &&
                             ir.quality.equals("balanced", ignoreCase = true)
+                        // Keep VideoEncoderSettings.operatingRate & priority at RATE_UNSET so
+                        // Media3 1.11.1 DefaultEncoderFactory.adjustMediaFormatForEncoderPerformanceSettings
+                        // automatically applies offline full-speed KEY_PRIORITY=PRIORITY_BEST_EFFORT +
+                        // KEY_OPERATING_RATE=Integer.MAX_VALUE (and 1000 on Snapdragon SM8550/SM7450/SM6450
+                        // to avoid vendor integer-overflow crashes).
                         val encBuilder = DefaultEncoderFactory.Builder(context)
                             .setEnableFallback(true)
                             .setEnableFormatFallback(true)
                             .setEnableCodecDbLite(true)
                             .setEnableCodecDbLiteBitrate(useCodecDbLiteBitrate)
+                            .setCodecPriority(C.PRIORITY_PROCESSING_FOREGROUND)
                         val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
                             explicitAudioBitrate = ir.audioBitrate,
                             targetSizeMb = ir.targetSizeMb,

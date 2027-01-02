@@ -75,15 +75,15 @@ import kotlin.math.roundToLong
 @OptIn(UnstableApi::class, ExperimentalApi::class)
 internal object StudioMedia3Pipeline {
 
-    private val SIZING_EFFECT_TYPES = setOf("crop", "scale_rotate", "blur_bg", "lanczos")
+    private val SIZING_EFFECT_TYPES = setOf("crop", "scale_rotate", "fit", "blur_bg", "lanczos")
 
     /**
      * Only pixel-independent linear color effects may run after an early downscale without
-     * changing semantics: Media3 implements them as RgbMatrix, which commutes with bilinear
-     * resampling. Nonlinear effects (HSL/LUT), blurs and geometric effects stay at source
-     * resolution and keep the original pass order.
+     * changing semantics: Media3 implements them as RgbMatrix (`hsl` uses Rec.709/BT.2020
+     * multiplicative RgbMatrix), which commutes with bilinear resampling. Nonlinear effects
+     * (`lut`), blurs, and geometric effects stay at source resolution and keep original pass order.
      */
-    private val EARLY_DOWNSCALE_SAFE_EFFECT_TYPES = setOf("brightness", "contrast", "rgb", "filter")
+    private val EARLY_DOWNSCALE_SAFE_EFFECT_TYPES = setOf("brightness", "contrast", "hsl", "rgb", "filter")
 
     internal fun probeDisplayDimensions(probe: StudioSmartPlanner.StreamProbe): Pair<Int, Int> {
         val rot = ((probe.rotation % 180) + 180) % 180
@@ -105,7 +105,7 @@ internal object StudioMedia3Pipeline {
             return false
         }
         if (globalPreEffects.any { it.type !in EARLY_DOWNSCALE_SAFE_EFFECT_TYPES }) return false
-        if (ir.videoClips.any { clip -> clip.videoEffects.any { it.type in SIZING_EFFECT_TYPES || it.type == "fps" } }) {
+        if (ir.videoClips.any { clip -> clip.fit != ir.fit || clip.videoEffects.any { it.type in SIZING_EFFECT_TYPES || it.type == "fps" } }) {
             return false
         }
         if (plan.clipProbes.size != ir.videoClips.size) return false
@@ -231,24 +231,72 @@ internal object StudioMedia3Pipeline {
         val scaleX: Float,
         val scaleY: Float,
         val alpha: Float,
+        val rotationDegrees: Float = 0f,
     )
+
+    internal fun computeMaxPipBoxFraction(clip: StudioTimelineIr.VideoClipIr): Pair<Float, Float> {
+        val base = clip.rect ?: StudioTimelineIr.NormalizedRect()
+        var maxW = base.w
+        var maxH = base.h
+        for (kf in clip.rectKeyframes) {
+            if (kf.w > maxW) maxW = kf.w
+            if (kf.h > maxH) maxH = kf.h
+        }
+        return maxW.coerceIn(0.01f, 1f) to maxH.coerceIn(0.01f, 1f)
+    }
+
+    internal fun computePipPresentationBoxPx(
+        clip: StudioTimelineIr.VideoClipIr,
+        canvasWidth: Int,
+        canvasHeight: Int,
+    ): Pair<Int, Int> {
+        val (maxW, maxH) = computeMaxPipBoxFraction(clip)
+        val boxW = StudioDirectStillRenderer.roundToEvenDim((maxW * canvasWidth).roundToInt().coerceIn(16, canvasWidth))
+        val boxH = StudioDirectStillRenderer.roundToEvenDim((maxH * canvasHeight).roundToInt().coerceIn(16, canvasHeight))
+        return boxW to boxH
+    }
 
     internal fun computeOverlayNdcGeometry(
         rect: StudioTimelineIr.NormalizedRect?,
         alpha: Float = 1f,
         scaleToRect: Boolean = false,
+        rotationDegrees: Float = 0f,
     ): OverlayNdcGeometry {
         val r = rect ?: StudioTimelineIr.NormalizedRect()
-        val w = r.w.coerceIn(0.01f, 1f)
-        val h = r.h.coerceIn(0.01f, 1f)
-        val cx = (r.x + w * 0.5f).coerceIn(0f, 1f)
-        val cy = (r.y + h * 0.5f).coerceIn(0f, 1f)
+        val w = r.w.coerceIn(0.01f, 4f)
+        val h = r.h.coerceIn(0.01f, 4f)
+        val cx = r.x + w * 0.5f
+        val cy = r.y + h * 0.5f
         return OverlayNdcGeometry(
-            ndcX = cx * 2f - 1f,
-            ndcY = 1f - cy * 2f,
+            ndcX = (cx * 2f - 1f).coerceIn(-2f, 2f),
+            ndcY = (1f - cy * 2f).coerceIn(-2f, 2f),
             scaleX = if (scaleToRect) w else 1f,
             scaleY = if (scaleToRect) h else 1f,
             alpha = alpha.coerceIn(0f, 1f),
+            rotationDegrees = rotationDegrees,
+        )
+    }
+
+    internal fun computeDynamicPipOverlayGeometry(
+        state: StudioMedia3Effects.PipKeyframe,
+        presentedBoxW: Int,
+        presentedBoxH: Int,
+        canvasWidth: Int,
+        canvasHeight: Int,
+    ): OverlayNdcGeometry {
+        val actualWFrac = (presentedBoxW.toFloat() / canvasWidth.coerceAtLeast(1).toFloat()).coerceAtLeast(1e-3f)
+        val actualHFrac = (presentedBoxH.toFloat() / canvasHeight.coerceAtLeast(1).toFloat()).coerceAtLeast(1e-3f)
+        val w = state.w.coerceIn(0.01f, 4f)
+        val h = state.h.coerceIn(0.01f, 4f)
+        val cx = state.x + w * 0.5f
+        val cy = state.y + h * 0.5f
+        return OverlayNdcGeometry(
+            ndcX = (cx * 2f - 1f).coerceIn(-2f, 2f),
+            ndcY = (1f - cy * 2f).coerceIn(-2f, 2f),
+            scaleX = (w / actualWFrac).coerceIn(0.01f, 8f),
+            scaleY = (h / actualHFrac).coerceIn(0.01f, 8f),
+            alpha = state.alpha.coerceIn(0f, 1f),
+            rotationDegrees = state.rotationDegrees,
         )
     }
 
@@ -264,12 +312,31 @@ internal object StudioMedia3Pipeline {
         rect: StudioTimelineIr.NormalizedRect?,
         alpha: Float = 1f,
         scaleToRect: Boolean = false,
+        rotationDegrees: Float = 0f,
     ): StaticOverlaySettings {
-        val g = computeOverlayNdcGeometry(rect, alpha, scaleToRect)
+        val g = computeOverlayNdcGeometry(rect, alpha, scaleToRect, rotationDegrees)
         return StaticOverlaySettings.Builder()
             .setScale(g.scaleX, g.scaleY)
             .setOverlayFrameAnchor(0f, 0f)
             .setBackgroundFrameAnchor(g.ndcX, g.ndcY)
+            .setRotationDegrees(g.rotationDegrees)
+            .setAlphaScale(g.alpha)
+            .build()
+    }
+
+    internal fun pipStateToMedia3OverlaySettings(
+        state: StudioMedia3Effects.PipKeyframe,
+        presentedBoxW: Int,
+        presentedBoxH: Int,
+        canvasWidth: Int,
+        canvasHeight: Int,
+    ): StaticOverlaySettings {
+        val g = computeDynamicPipOverlayGeometry(state, presentedBoxW, presentedBoxH, canvasWidth, canvasHeight)
+        return StaticOverlaySettings.Builder()
+            .setScale(g.scaleX, g.scaleY)
+            .setOverlayFrameAnchor(0f, 0f)
+            .setBackgroundFrameAnchor(g.ndcX, g.ndcY)
+            .setRotationDegrees(g.rotationDegrees)
             .setAlphaScale(g.alpha)
             .build()
     }
@@ -526,11 +593,31 @@ internal object StudioMedia3Pipeline {
                 val preEffects = clip.videoEffects.filter { !it.isOverlay() }
                 val overlayEffects = clip.videoEffects.filter { it.isOverlay() }
                 if (preEffects.isNotEmpty()) {
-                    combinedVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, preEffects, baseDir, sourceFps = clipSourceFps))
+                    combinedVideoEffects.addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = preEffects,
+                            baseDir = baseDir,
+                            sourceFps = clipSourceFps,
+                            totalDurationMs = clipDur,
+                            canvasWidth = ir.width,
+                            canvasHeight = ir.height,
+                        ),
+                    )
                 }
                 combinedVideoEffects.addAll(perClipVideoEffects)
                 if (overlayEffects.isNotEmpty()) {
-                    combinedVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, overlayEffects, baseDir, sourceFps = clipSourceFps))
+                    combinedVideoEffects.addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = overlayEffects,
+                            baseDir = baseDir,
+                            sourceFps = clipSourceFps,
+                            totalDurationMs = clipDur,
+                            canvasWidth = ir.width,
+                            canvasHeight = ir.height,
+                        ),
+                    )
                 }
             } else {
                 combinedVideoEffects.addAll(perClipVideoEffects)
@@ -668,11 +755,18 @@ internal object StudioMedia3Pipeline {
         val useNativeVfrVideoTrack = nativeVfrFrameTimesUs != null && nativeVfrFrameTimesUs.size >= 2
 
         val videoLanes = if (useUnifiedChromiumVideo) emptyList() else assignVideoOverlayLanes(ir.videoClips, plan.clipProbes)
-        val hasCustomRect = !useUnifiedChromiumVideo && ir.videoClips.any { !isFullFrameRect(it.rect) }
+        val hasCustomCompositorClip = !useUnifiedChromiumVideo && ir.videoClips.any {
+            !isFullFrameRect(it.rect) ||
+                it.rectKeyframes.isNotEmpty() ||
+                it.alpha < 0.999f ||
+                abs(it.rotationDegrees) > 0.01f ||
+                it.videoFadeInMs > 0L ||
+                it.videoFadeOutMs > 0L
+        }
         val useMultiTrackCompositor = !container.isAudioOnly &&
             !isPassthrough &&
             !useUnifiedChromiumVideo &&
-            (videoLanes.size > 1 || hasCustomRect)
+            (videoLanes.size > 1 || hasCustomCompositorClip)
 
         // Tracks video sequence descriptors by inputId for VideoCompositorSettings (null = backmost solid canvas).
         // Media3 DefaultCompositorGlProgram draws inputIds in REVERSE order (N-1 backmost -> 0 frontmost),
@@ -775,12 +869,17 @@ internal object StudioMedia3Pipeline {
             }
         } else if (useMultiTrackCompositor) {
             val baseLaneNeedsCanvas = videoLanes.firstOrNull().orEmpty().any { entry ->
-                !isFullFrameRect(entry.clip.rect)
+                !isFullFrameRect(entry.clip.rect) ||
+                    entry.clip.rectKeyframes.isNotEmpty() ||
+                    entry.clip.alpha < 0.999f ||
+                    abs(entry.clip.rotationDegrees) > 0.01f ||
+                    entry.clip.videoFadeInMs > 0L ||
+                    entry.clip.videoFadeOutMs > 0L
             }
             multiTrackBackmostIsOpaqueLane = !baseLaneNeedsCanvas
             val fullCanvasEffect = Effects(
                 emptyList(),
-                listOf(Presentation.createForWidthAndHeight(ir.width, ir.height, Presentation.LAYOUT_SCALE_TO_FIT)),
+                listOf(Presentation.createForWidthAndHeight(ir.width, ir.height, StudioMedia3Effects.resolvePresentationLayout(ir.fit))),
             )
 
             // Add lanes front-to-back (highest zIndex = inputId 0, lowest zIndex = last video lane)
@@ -809,11 +908,13 @@ internal object StudioMedia3Pipeline {
                         seqBuilder.addItem(gapEdited.build())
                         cursorMs += gapMs
                     }
-                    val effRect = entry.clip.rect ?: StudioTimelineIr.NormalizedRect()
-                    val boxW = StudioDirectStillRenderer.roundToEvenDim((effRect.w * ir.width).roundToInt().coerceIn(16, ir.width))
-                    val boxH = StudioDirectStillRenderer.roundToEvenDim((effRect.h * ir.height).roundToInt().coerceIn(16, ir.height))
+                    val (boxW, boxH) = computePipPresentationBoxPx(entry.clip, ir.width, ir.height)
                     val clipEffects = listOf<Effect>(
-                        Presentation.createForWidthAndHeight(boxW, boxH, Presentation.LAYOUT_SCALE_TO_FIT),
+                        Presentation.createForWidthAndHeight(
+                            boxW,
+                            boxH,
+                            StudioMedia3Effects.resolvePresentationLayout(entry.clip.fit),
+                        ),
                     )
                     seqBuilder.addItem(
                         buildEditedVideoClip(
@@ -906,7 +1007,25 @@ internal object StudioMedia3Pipeline {
                         )
                         cursorMs += gapMs
                     }
-                    videoSeq.addItem(buildEditedVideoClip(clip = clip, probe = probe, forceRemoveAudio = decoupleAudio))
+                    val clipFitEffects = if (!isPassthrough && clip.fit != ir.fit) {
+                        listOf<Effect>(
+                            Presentation.createForWidthAndHeight(
+                                ir.width,
+                                ir.height,
+                                StudioMedia3Effects.resolvePresentationLayout(clip.fit),
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    }
+                    videoSeq.addItem(
+                        buildEditedVideoClip(
+                            clip = clip,
+                            probe = probe,
+                            forceRemoveAudio = decoupleAudio,
+                            perClipVideoEffects = clipFitEffects,
+                        ),
+                    )
                     cursorMs += effectiveClipDurationMs(clip, probe)
                 }
                 val trailingMs = ir.durationMs - cursorMs
@@ -992,7 +1111,11 @@ internal object StudioMedia3Pipeline {
                             val active = lane.firstOrNull { ptsMs >= it.startMs && ptsMs < it.endMs }
                                 ?: lane.lastOrNull { ptsMs >= it.endMs && abs(ptsMs - it.endMs) <= 60L }
                             return if (active != null) {
-                                rectToMedia3OverlaySettings(active.clip.rect, alpha = 1f, scaleToRect = false)
+                                val localMs = (ptsMs - active.startMs).coerceAtLeast(0L)
+                                val clipDur = (active.endMs - active.startMs).coerceAtLeast(1L)
+                                val state = StudioMedia3Effects.evaluatePipAt(active.clip, localMs, clipDur)
+                                val (boxW, boxH) = computePipPresentationBoxPx(active.clip, ir.width, ir.height)
+                                pipStateToMedia3OverlaySettings(state, boxW, boxH, ir.width, ir.height)
                             } else {
                                 if (multiTrackBackmostIsOpaqueLane && inputId == compositorLaneSpecs.lastIndex) {
                                     identityOverlay
@@ -1071,7 +1194,17 @@ internal object StudioMedia3Pipeline {
                 // Any global Media3 finishing effects (e.g. .cube LUT / grade) apply cleanly on top
                 // of the finished unified Chromium output frame.
                 if (globalPreEffects.isNotEmpty()) {
-                    globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
+                    globalVideoEffects.addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = globalPreEffects,
+                            baseDir = baseDir,
+                            sourceFps = globalSourceFps,
+                            totalDurationMs = segmentDurationMs,
+                            canvasWidth = ir.width,
+                            canvasHeight = ir.height,
+                        ),
+                    )
                 }
             } else {
                 val globalSizingTypes = SIZING_EFFECT_TYPES
@@ -1083,6 +1216,7 @@ internal object StudioMedia3Pipeline {
                     lastSizing.startMs == null &&
                     lastSizing.endMs == null
                 val globalChangesSize = lastSizing != null
+                val globalFitLayout = StudioMedia3Effects.resolvePresentationLayout(ir.fit)
                 val downscaleEarly = shouldDownscaleBeforeEffects(
                     ir = ir,
                     plan = plan,
@@ -1095,12 +1229,22 @@ internal object StudioMedia3Pipeline {
                         Presentation.createForWidthAndHeight(
                             ir.width,
                             ir.height,
-                            Presentation.LAYOUT_SCALE_TO_FIT,
+                            globalFitLayout,
                         ),
                     )
                 }
                 if (globalPreEffects.isNotEmpty()) {
-                    globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalPreEffects, baseDir, sourceFps = globalSourceFps))
+                    globalVideoEffects.addAll(
+                        StudioMedia3Effects.buildVideoEffects(
+                            context = context,
+                            specs = globalPreEffects,
+                            baseDir = baseDir,
+                            sourceFps = globalSourceFps,
+                            totalDurationMs = segmentDurationMs,
+                            canvasWidth = ir.width,
+                            canvasHeight = ir.height,
+                        ),
+                    )
                 }
                 val skipPresentationForLivePureHtml = ir.videoClips.isEmpty() &&
                     globalPreEffects.isEmpty() &&
@@ -1122,7 +1266,7 @@ internal object StudioMedia3Pipeline {
                         Presentation.createForWidthAndHeight(
                             ir.width,
                             ir.height,
-                            Presentation.LAYOUT_SCALE_TO_FIT,
+                            globalFitLayout,
                         ),
                     )
                 }
@@ -1224,7 +1368,17 @@ internal object StudioMedia3Pipeline {
             }
 
             if (globalOverlays.isNotEmpty()) {
-                globalVideoEffects.addAll(StudioMedia3Effects.buildVideoEffects(context, globalOverlays, baseDir, sourceFps = globalSourceFps))
+                globalVideoEffects.addAll(
+                    StudioMedia3Effects.buildVideoEffects(
+                        context = context,
+                        specs = globalOverlays,
+                        baseDir = baseDir,
+                        sourceFps = globalSourceFps,
+                        totalDurationMs = segmentDurationMs,
+                        canvasWidth = ir.width,
+                        canvasHeight = ir.height,
+                    ),
+                )
             }
 
             if (frameTap != null) {

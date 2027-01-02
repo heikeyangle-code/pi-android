@@ -949,19 +949,66 @@ object PiStudioEngine {
                 u.path?.takeIf { u.scheme == "file" }?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
             }.getOrNull()
         }
-        StudioTransformerRunner.runTransformerSync(
-            context = context,
-            composition = composition,
-            ir = ir,
-            plan = plan,
-            container = container,
-            outFile = outFile,
-            job = job,
-            progressMin = primaryMin,
-            progressMax = primaryMax,
-            resumeFromFile = resumeFile,
-            useExternalFrameProgress = primaryWebViewAttached.get(),
-        )
+        try {
+            StudioTransformerRunner.runTransformerSync(
+                context = context,
+                composition = composition,
+                ir = ir,
+                plan = plan,
+                container = container,
+                outFile = outFile,
+                job = job,
+                progressMin = primaryMin,
+                progressMax = primaryMax,
+                resumeFromFile = resumeFile,
+                useExternalFrameProgress = primaryWebViewAttached.get(),
+            )
+        } catch (smartTrimErr: Throwable) {
+            if (!plan.passthrough.canSmartTrim || job.isCancelled || Thread.currentThread().isInterrupted) {
+                throw smartTrimErr
+            }
+            runCatching { if (outFile.exists()) outFile.delete() }
+            val fallbackPlan = plan.copy(
+                tier = StudioTimelineIr.RenderTier.TIER_1_MEDIA3_HARDWARE,
+                passthrough = plan.passthrough.copy(
+                    canTransmuxVideo = false,
+                    canTransmuxAudio = false,
+                    canSmartTrim = false,
+                    reason = "smart_trim_fallback_reencode",
+                ),
+            )
+            runtimeWarnings.add(
+                "[smart-trim-fallback] 无损快剪触发回退（${smartTrimErr.message ?: smartTrimErr.javaClass.simpleName}），已自动切换为标准 Tier-1 硬件重编码。",
+            )
+            val fallbackComp = StudioMedia3Pipeline.buildMedia3Composition(
+                context = context,
+                ir = ir,
+                plan = fallbackPlan,
+                baseDir = baseDir,
+                container = container,
+                tempFiles = tempFiles,
+                frameTap = frameTap,
+                segmentOffsetMs = segmentOffsetMs,
+                segmentDurationMs = segmentDurationMs,
+                forceNoPassthrough = true,
+                onWebViewFrameProgress = primaryFrameProgress,
+                onWebViewEffectAttached = { primaryWebViewAttached.set(true) },
+                captureDiagnostics = captureDiagnostics,
+            )
+            StudioTransformerRunner.runTransformerSync(
+                context = context,
+                composition = fallbackComp,
+                ir = ir,
+                plan = fallbackPlan,
+                container = container,
+                outFile = outFile,
+                job = job,
+                progressMin = primaryMin,
+                progressMax = primaryMax,
+                resumeFromFile = null,
+                useExternalFrameProgress = primaryWebViewAttached.get(),
+            )
+        }
 
         // Closed-loop size-budget convergence: when targetSizeMb is specified and hardware encoder
         // overshoots >2%, perform up to 2 tight-bitrate hardware transcode passes directly from

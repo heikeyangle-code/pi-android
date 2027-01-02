@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.transformer.Composition
 import app.pi.bridge.studio.PiStudioEngine
 import app.pi.bridge.studio.StudioMedia3Effects
+import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTimelineIr
 import org.json.JSONArray
@@ -38,10 +39,11 @@ class StudioMedia3EffectsTest {
     // ----------------------------------------- 1. Video Effects & Guards ----
 
     @Test
-    fun `parseVideoEffects parses all 15 official Media3 GPU effects and clamps blur_bg scale safely`() {
+    fun `parseVideoEffects parses all 16 official Media3 GPU effects and clamps blur_bg scale safely`() {
         val arr = JSONArray()
             .put(JSONObject().put("type", "crop").put("left", -0.5).put("right", 0.5).put("bottom", -0.5).put("top", 0.5))
             .put(JSONObject().put("type", "scale_rotate").put("scaleX", 1.25).put("scaleY", 0.75).put("rotationDegrees", 90))
+            .put(JSONObject().put("type", "fit").put("mode", "cover").put("width", 1080).put("height", 1920))
             .put(JSONObject().put("type", "lanczos").put("width", 1920).put("height", 1080).put("flexibleOrientation", true))
             .put(JSONObject().put("type", "brightness").put("value", 0.3).put("startMs", 500).put("endMs", 2500))
             .put(JSONObject().put("type", "contrast").put("value", -0.2))
@@ -60,13 +62,16 @@ class StudioMedia3EffectsTest {
         val specs = StudioMedia3Effects.parseVideoEffects(arr, "effects", issues)
 
         assertTrue("Expected zero lint issues, got: $issues", issues.isEmpty())
-        assertEquals(15, specs.size)
+        assertEquals(16, specs.size)
         assertEquals(StudioMedia3Effects.SUPPORTED_VIDEO_EFFECT_TYPES, specs.map { it.type }.toSet())
 
         val brightness = specs.first { it.type == "brightness" }
         assertEquals(500L, brightness.startMs)
         assertEquals(2500L, brightness.endMs)
         assertTrue(brightness.requiresSdrToneMap())
+
+        // hsl now uses HDR-safe Rec.709/BT.2020 multiplicative RgbMatrix
+        assertFalse(specs.first { it.type == "hsl" }.requiresSdrToneMap())
 
         // blur_bg preserves user scaleX/scaleY within valid (0.05..1.0) bounds without silently altering framing
         val blurBg = specs.first { it.type == "blur_bg" }
@@ -459,11 +464,11 @@ class StudioMedia3EffectsTest {
         assertFalse(StudioMedia3Effects.VideoEffectSpec(type = "text", text = "TITLE").requiresSdrToneMap())
         assertTrue(StudioMedia3Effects.VideoEffectSpec(type = "image", path = "/workspace/a.png").requiresSdrToneMap())
 
-        // channel_mix rejects non-Media3 custom modes like pan
+        // channel_mix rejects unknown modes while accepting mono/stereo/pan/matrix
         val badMixIssues = mutableListOf<StudioTimelineIr.LintIssue>()
         assertTrue(
             StudioMedia3Effects.parseAudioEffects(
-                JSONArray().put(JSONObject().put("type", "channel_mix").put("mode", "pan")),
+                JSONArray().put(JSONObject().put("type", "channel_mix").put("mode", "surround_99")),
                 "audioEffects",
                 badMixIssues,
             ).isEmpty(),
@@ -483,5 +488,246 @@ class StudioMedia3EffectsTest {
         assertTrue(timed.isActiveAt(1000L))
         assertTrue(timed.isActiveAt(3000L))
         assertFalse(timed.isActiveAt(3001L))
+    }
+
+    // ----------------------------------------- 7. Tier-1 Media3 Pipeline Upgrade Verification ----
+
+    private fun applyColMajor4x4(m: FloatArray, r: Float, g: Float, b: Float): FloatArray {
+        val outR = m[0] * r + m[4] * g + m[8] * b + m[12]
+        val outG = m[1] * r + m[5] * g + m[9] * b + m[13]
+        val outB = m[2] * r + m[6] * g + m[10] * b + m[14]
+        return floatArrayOf(outR, outG, outB)
+    }
+
+    @Test
+    fun `hsl RgbMatrix keeps neutral gray walls invariant and uses BT709 for SDR and BT2020 for HDR`() {
+        // Gray-wall invariance across aggressive saturation & hue values (fixes Media3 HslAdjustment bug!)
+        for (useHdr in listOf(false, true)) {
+            for (sat in listOf(-100f, -16f, 0f, 5f, 16f, 50f, 100f)) {
+                for (hue in listOf(0f, 45f, 120f, -90f, 360f)) {
+                    val m = StudioMedia3Effects.buildHslRgbMatrix(hueDegrees = hue, saturation = sat, lightness = 0f, useHdr = useHdr)
+                    for (v in listOf(0.15f, 0.5f, 0.85f)) {
+                        val rgb = applyColMajor4x4(m, v, v, v)
+                        assertEquals("Gray R invariance failed (hdr=$useHdr, sat=$sat, hue=$hue)", v, rgb[0], 1e-4f)
+                        assertEquals("Gray G invariance failed (hdr=$useHdr, sat=$sat, hue=$hue)", v, rgb[1], 1e-4f)
+                        assertEquals("Gray B invariance failed (hdr=$useHdr, sat=$sat, hue=$hue)", v, rgb[2], 1e-4f)
+                    }
+                }
+            }
+        }
+
+        // saturation = -100 produces exact BT.709 (SDR) vs BT.2020 (HDR) luminance
+        val graySdr = applyColMajor4x4(StudioMedia3Effects.buildHslRgbMatrix(0f, -100f, 0f, useHdr = false), 1f, 0f, 0f)
+        assertEquals(0.2126f, graySdr[0], 1e-4f)
+        assertEquals(0.2126f, graySdr[1], 1e-4f)
+        assertEquals(0.2126f, graySdr[2], 1e-4f)
+
+        val grayHdr = applyColMajor4x4(StudioMedia3Effects.buildHslRgbMatrix(0f, -100f, 0f, useHdr = true), 1f, 0f, 0f)
+        assertEquals(0.2627f, grayHdr[0], 1e-4f)
+        assertEquals(0.2627f, grayHdr[1], 1e-4f)
+        assertEquals(0.2627f, grayHdr[2], 1e-4f)
+
+        // hue = 120° Rodrigues rotation around (1,1,1)/sqrt(3) maps pure Red -> pure Green
+        val rot120 = applyColMajor4x4(StudioMedia3Effects.buildHslRgbMatrix(120f, 0f, 0f, useHdr = false), 1f, 0f, 0f)
+        assertEquals(0f, rot120[0], 1e-4f)
+        assertEquals(1f, rot120[1], 1e-4f)
+        assertEquals(0f, rot120[2], 1e-4f)
+
+        // HDR clip + hsl stays native HDR (no forced SDR tone-mapping)
+        val hdrHslIr = StudioTimelineIr.parseTimelineJson(
+            JSONObject()
+                .put("clips", JSONArray().put(JSONObject().put("source", "/workspace/hdr.mp4")))
+                .put("effects", JSONArray().put(JSONObject().put("type", "hsl").put("saturation", 20))),
+        )
+        assertEquals(Composition.HDR_MODE_KEEP_HDR, PiStudioEngine.resolveCompositionHdrMode(hdrHslIr, listOf(sampleHdrProbe()), false))
+    }
+
+    @Test
+    fun `dynamic MatrixTransformation keyframes interpolate Ken Burns and preserve isotropic 16to9 rotation`() {
+        val arr = JSONArray().put(
+            JSONObject()
+                .put("type", "scale_rotate")
+                .put("easing", "ease_in_out")
+                .put("from", JSONObject().put("scale", 1.0).put("translateX", 0.0).put("pivotX", 0.2).put("pivotY", -0.3))
+                .put("to", JSONObject().put("scale", 1.4).put("translateX", 0.2).put("pivotX", 0.2).put("pivotY", -0.3)),
+        )
+        val issues = mutableListOf<StudioTimelineIr.LintIssue>()
+        val specs = StudioMedia3Effects.parseVideoEffects(arr, "effects", issues)
+        assertTrue("Expected zero issues, got: $issues", issues.isEmpty())
+        val spec = specs[0]
+        assertTrue(spec.usesDynamicMatrixTransform())
+        assertTrue(spec.isTimeVarying())
+
+        val startTf = StudioMedia3Effects.evaluateTransformAt(spec, 0L, 4000L)
+        val midTf = StudioMedia3Effects.evaluateTransformAt(spec, 2000L, 4000L)
+        val endTf = StudioMedia3Effects.evaluateTransformAt(spec, 4000L, 4000L)
+        assertEquals(1.0f, startTf.scaleX, 1e-4f)
+        assertEquals(1.2f, midTf.scaleX, 1e-4f)
+        assertEquals(1.4f, endTf.scaleX, 1e-4f)
+        assertEquals(0.1f, midTf.translateX, 1e-4f)
+
+        // Pivot invariance: point (px, py) maps strictly to (px + tx, py + ty) under any scale & rotation
+        val ar = 16f / 9f
+        val m = StudioMedia3Effects.computeDynamicTransformMatrix3x3(
+            scaleX = 1.5f, scaleY = 1.5f, rotationDegrees = 90f,
+            translateX = 0.25f, translateY = -0.15f,
+            pivotX = 0.2f, pivotY = -0.3f,
+            flipX = false, flipY = false, aspectRatio = ar,
+        )
+        val px = 0.2f
+        val py = -0.3f
+        assertEquals(px + 0.25f, m[0] * px + m[1] * py + m[2], 1e-4f)
+        assertEquals(py - 0.15f, m[3] * px + m[4] * py + m[5], 1e-4f)
+
+        // Isotropic 90° rotation on 16:9: horizontal unit physical vector (1/ar, 0) maps to vertical unit (0, 1)
+        val mRot90 = StudioMedia3Effects.computeDynamicTransformMatrix3x3(
+            scaleX = 1f, scaleY = 1f, rotationDegrees = 90f,
+            translateX = 0f, translateY = 0f, pivotX = 0f, pivotY = 0f,
+            flipX = false, flipY = false, aspectRatio = ar,
+        )
+        assertEquals(0f, mRot90[0] * (1f / ar), 1e-4f)
+        assertEquals(1f, mRot90[3] * (1f / ar), 1e-4f)
+    }
+
+    @Test
+    fun `timed overlay batching preserves Z-order and dynamic OverlaySettings handles fades and window hiding`() {
+        val t1 = StudioMedia3Effects.VideoEffectSpec(type = "text", text = "A", startMs = 0L, endMs = 1000L, fadeInMs = 200L, fadeOutMs = 200L)
+        val t2 = StudioMedia3Effects.VideoEffectSpec(type = "text", text = "B", startMs = 1200L, endMs = 2500L)
+        val img = StudioMedia3Effects.VideoEffectSpec(type = "image", path = "/w/logo.png", startMs = 500L, endMs = 1500L)
+        val t3 = StudioMedia3Effects.VideoEffectSpec(type = "text", text = "C", startMs = 1400L, endMs = 3000L)
+
+        // t1 (0..1000) and t2 (1200..2500) are sequential same-type -> pack into 1 slot.
+        val seqSlots = StudioMedia3Effects.packOverlaySlotsPreservingZOrder(listOf(t1, t2))
+        assertEquals(1, seqSlots.size)
+        assertEquals(listOf("A", "B"), seqSlots[0].map { it.text })
+
+        // t3 (1400..3000) overlaps img (500..1500) which has HIGHER Z than t1, so t3 MUST NOT pack below img!
+        val zSlots = StudioMedia3Effects.packOverlaySlotsPreservingZOrder(listOf(t1, img, t3))
+        assertEquals(3, zSlots.size)
+        assertEquals("text", zSlots[0][0].type)
+        assertEquals("image", zSlots[1][0].type)
+        assertEquals("text", zSlots[2][0].type)
+
+        // Fade-in, steady, fade-out, and out-of-window hiding
+        assertNull(StudioMedia3Effects.evaluateOverlayAt(t1, 1001L, 3000L))
+        assertEquals(0.5f, StudioMedia3Effects.evaluateOverlayAt(t1, 100L, 3000L)!!.alpha, 1e-4f)
+        assertEquals(1.0f, StudioMedia3Effects.evaluateOverlayAt(t1, 500L, 3000L)!!.alpha, 1e-4f)
+        assertEquals(0.5f, StudioMedia3Effects.evaluateOverlayAt(t1, 900L, 3000L)!!.alpha, 1e-4f)
+    }
+
+    @Test
+    fun `parseAdobeCubeLut trilinearly resamples non-unit DOMAIN_MIN and DOMAIN_MAX onto 0_1 lattice`() {
+        // Linear ramp defined only over domain [0.2, 0.8] -> input 0.5 maps to midpoint 0.5, input <=0.2 clamps to 0, >=0.8 clamps to 1
+        val cube = """
+            LUT_3D_SIZE 2
+            DOMAIN_MIN 0.2 0.2 0.2
+            DOMAIN_MAX 0.8 0.8 0.8
+            0.0 0.0 0.0
+            1.0 0.0 0.0
+            0.0 1.0 0.0
+            1.0 1.0 0.0
+            0.0 0.0 1.0
+            1.0 0.0 1.0
+            0.0 1.0 1.0
+            1.0 1.0 1.0
+        """.trimIndent()
+        val resampled = StudioMedia3Effects.parseAdobeCubeLut(cube)
+        assertTrue(resampled.size >= 17)
+        val mid = resampled.size / 2
+        val midArgb = resampled[mid][mid][mid]
+        val midR = (midArgb ushr 16) and 0xFF
+        assertTrue("Expected midpoint red ~128, got $midR", midR in 125..130)
+        // Corner at 0.0 (< 0.2) clamps to black; corner at 1.0 (> 0.8) clamps to white
+        assertEquals(0xFF000000.toInt(), resampled[0][0][0])
+        assertEquals(0xFFFFFFFF.toInt(), resampled[resampled.lastIndex][resampled.lastIndex][resampled.lastIndex])
+    }
+
+    @Test
+    fun `channel_mix pan computes constant-power stereo coefficients and skip_silence warns on video timelines`() {
+        val leftStereo = StudioMedia3Effects.computeConstantPowerPanCoeffs(2, -1f)
+        assertEquals(1f, leftStereo[0], 1e-4f) // L->L
+        assertEquals(0f, leftStereo[1], 1e-4f) // L->R
+        assertEquals(0f, leftStereo[3], 1e-4f) // R->R
+
+        val centerStereo = StudioMedia3Effects.computeConstantPowerPanCoeffs(2, 0f)
+        assertEquals(1f, centerStereo[0], 1e-4f)
+        assertEquals(1f, centerStereo[3], 1e-4f)
+
+        val centerMono = StudioMedia3Effects.computeConstantPowerPanCoeffs(1, 0f)
+        assertEquals(0.7071f, centerMono[0], 1e-3f)
+        assertEquals(0.7071f, centerMono[1], 1e-3f)
+
+        val issues = mutableListOf<StudioTimelineIr.LintIssue>()
+        val panSpecs = StudioMedia3Effects.parseAudioEffects(
+            JSONArray().put(JSONObject().put("type", "channel_mix").put("mode", "pan").put("pan", 0.5)),
+            "audioEffects",
+            issues,
+        )
+        assertTrue(issues.isEmpty())
+        val procs = StudioMedia3Effects.buildAudioProcessors(panSpecs)
+        assertEquals(1, procs.size)
+        assertTrue(procs[0] is ChannelMixingAudioProcessor)
+
+        // skip_silence emits A/V desync warning on MP4 video timelines, NOT on m4a audio-only exports
+        val videoSkipIr = StudioTimelineIr.parseTimelineJson(
+            JSONObject()
+                .put("clips", JSONArray().put(JSONObject().put("source", "/w/a.mp4")))
+                .put("audioEffects", JSONArray().put(JSONObject().put("type", "skip_silence"))),
+        )
+        assertTrue(videoSkipIr.issues.any { it.rule == "skip-silence-av-desync" && it.severity == "warning" })
+        val audioOnlySkipIr = StudioTimelineIr.parseTimelineJson(
+            JSONObject()
+                .put("container", "m4a")
+                .put("clips", JSONArray().put(JSONObject().put("source", "/w/a.mp4")))
+                .put("audioEffects", JSONArray().put(JSONObject().put("type", "skip_silence"))),
+        )
+        assertFalse(audioOnlySkipIr.issues.any { it.rule == "skip-silence-av-desync" })
+    }
+
+    @Test
+    fun `dynamic PiP rectKeyframes and hardened Smart Trim safety gates work end-to-end`() {
+        val pipSpec = JSONObject().put(
+            "clips",
+            JSONArray().put(
+                JSONObject()
+                    .put("source", "/w/pip.mp4")
+                    .put("durationMs", 4000)
+                    .put("fit", "cover")
+                    .put("videoFadeInMs", 500)
+                    .put("rect", JSONObject().put("x", 0.0).put("y", 0.0).put("w", 0.25).put("h", 0.25))
+                    .put(
+                        "rectKeyframes",
+                        JSONArray()
+                            .put(JSONObject().put("timeMs", 0).put("x", 0.0).put("y", 0.0).put("w", 0.25).put("h", 0.25))
+                            .put(JSONObject().put("timeMs", 4000).put("x", 0.5).put("y", 0.5).put("w", 0.5).put("h", 0.5).put("rotationDegrees", 15)),
+                    ),
+            ),
+        )
+        val pipIr = StudioTimelineIr.parseTimelineJson(pipSpec)
+        assertFalse(pipIr.hasBlockingErrors())
+        val clip = pipIr.videoClips[0]
+        assertEquals("cover", clip.fit)
+        assertEquals(0.5f to 0.5f, StudioMedia3Pipeline.computeMaxPipBoxFraction(clip))
+        val midState = StudioMedia3Effects.evaluatePipAt(clip, 2000L, 4000L)
+        assertEquals(0.375f, midState.w, 1e-4f)
+        val (boxW, boxH) = StudioMedia3Pipeline.computePipPresentationBoxPx(clip, 1080, 1920)
+        val geo = StudioMedia3Pipeline.computeDynamicPipOverlayGeometry(midState, boxW, boxH, 1080, 1920)
+        // scaleX = 0.375 / 0.5 = 0.75 (never double-scaled!)
+        assertEquals(0.75f, geo.scaleX, 0.02f)
+
+        // Passthrough MUST reject dynamic PiP / fit != contain
+        assertFalse(StudioSmartPlanner.evaluatePassthrough(pipIr, listOf(sampleSdrProbe(20_000L))).canTransmuxVideo)
+
+        // Smart Trim safety gates: allow SDR 8-bit H.264/HEVC + AAC; reject HDR, 10-bit, AV1, and Opus
+        val headTrimIr = StudioTimelineIr.TimelineIr(
+            container = "mp4",
+            videoClips = listOf(StudioTimelineIr.VideoClipIr("c1", "/w/a.mp4", inMs = 2000L, outMs = null, durationMs = null)),
+        )
+        val sdr20s = sampleSdrProbe(20_000L)
+        assertTrue(StudioSmartPlanner.evaluatePassthrough(headTrimIr, listOf(sdr20s)).canSmartTrim)
+        assertFalse(StudioSmartPlanner.evaluatePassthrough(headTrimIr, listOf(sampleHdrProbe(20_000L))).canSmartTrim)
+        assertFalse(StudioSmartPlanner.evaluatePassthrough(headTrimIr, listOf(sdr20s.copy(bitDepth = 10))).canSmartTrim)
+        assertFalse(StudioSmartPlanner.evaluatePassthrough(headTrimIr, listOf(sdr20s.copy(videoMime = "video/av01"))).canSmartTrim)
+        assertFalse(StudioSmartPlanner.evaluatePassthrough(headTrimIr, listOf(sdr20s.copy(audioMime = "audio/opus"))).canSmartTrim)
     }
 }

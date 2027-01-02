@@ -84,6 +84,12 @@ object StudioTimelineIr {
         val fadeInMs: Long = 0L,
         val fadeOutMs: Long = 0L,
         val rect: NormalizedRect? = null,
+        val fit: String = "contain",
+        val alpha: Float = 1f,
+        val rotationDegrees: Float = 0f,
+        val videoFadeInMs: Long = 0L,
+        val videoFadeOutMs: Long = 0L,
+        val rectKeyframes: List<StudioMedia3Effects.PipKeyframe> = emptyList(),
         val zIndex: Int = 0,
         val loop: Boolean = false,
         val videoEffects: List<StudioMedia3Effects.VideoEffectSpec> = emptyList(),
@@ -154,6 +160,7 @@ object StudioTimelineIr {
         val audioBitrate: Int = 0,
         val targetSizeMb: Double? = null,
         val backgroundColorArgb: Int = 0xFF000000.toInt(),
+        val fit: String = "contain",
         val hdrMode: String = "auto",
         val iFrameIntervalSec: Float? = null,
         val maxBFrames: Int? = null,
@@ -183,9 +190,10 @@ object StudioTimelineIr {
         fun contentFingerprint(): String {
             val md = MessageDigest.getInstance("SHA-256")
             fun feed(s: String) = md.update(s.toByteArray(Charsets.UTF_8))
-            feed("$compositionId|$width|$height|$authoredWidth|$authoredHeight|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$hdrMode|$iFrameIntervalSec|$maxBFrames|$portraitEncoding|$retainUltraHdr|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|$usesOverrideClips|${motionBlur?.fingerprint()}|$masterAudioFxChainJson|")
+            feed("$compositionId|$width|$height|$authoredWidth|$authoredHeight|$fps|$durationMs|$container|$videoMime|$audioMime|$quality|$bitrate|$audioBitrate|$targetSizeMb|$backgroundColorArgb|$fit|$hdrMode|$iFrameIntervalSec|$maxBFrames|$portraitEncoding|$retainUltraHdr|$hasHtmlGraphics|$htmlIsStaticPromotable|$staticHtmlFadeInMs|$staticHtmlFadeOutMs|$usesOverrideClips|${motionBlur?.fingerprint()}|$masterAudioFxChainJson|")
             for (c in videoClips) {
-                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.flattenSlowMotion}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.zIndex}:${c.loop}:${c.audioFxChainJson}:${c.audioFxAutomationJson}|")
+                feed("V:${c.id}:${c.src}:${c.isImage}:${c.timelineStartMs}:${c.inMs}:${c.outMs}:${c.durationMs}:${c.speed}:${c.maintainPitch}:${c.flattenSlowMotion}:${c.hasAudio}:${c.volume}:${c.fadeInMs}:${c.fadeOutMs}:${c.rect}:${c.fit}:${c.alpha}:${c.rotationDegrees}:${c.videoFadeInMs}:${c.videoFadeOutMs}:${c.zIndex}:${c.loop}:${c.audioFxChainJson}:${c.audioFxAutomationJson}|")
+                for (pk in c.rectKeyframes) feed("PK:$pk|")
                 for (sp in c.speedSegments) feed("${sp.fingerprint()}|")
                 for (ve in c.videoEffects) feed("${ve.fingerprint()}|")
                 for (ae in c.audioEffects) feed("${ae.fingerprint()}|")
@@ -236,10 +244,21 @@ object StudioTimelineIr {
 
         StudioTimelineParsingHelpers.warnDeprecatedVisualFields(spec, issues)
 
+        val rawTimelineFit = (StudioTimelineParsingHelpers.optNonNullString(outObj, "fit")
+            ?: StudioTimelineParsingHelpers.optNonNullString(spec, "fit"))?.lowercase(Locale.US)
+        val timelineFit = when {
+            rawTimelineFit == null -> "contain"
+            rawTimelineFit in setOf("contain", "cover", "stretch") -> rawTimelineFit
+            else -> {
+                issues.add(LintIssue("error", "invalid-fit-mode", "不支持的画幅适配模式 fit：'$rawTimelineFit'（支持 contain / cover / stretch）。"))
+                "contain"
+            }
+        }
+
         val clipsArr = spec.optJSONArray("videoClips")
             ?: spec.optJSONArray("clips")
             ?: spec.optJSONArray("video")
-        val parsedClips = parseVideoClipsJson(clipsArr, issues)
+        val parsedClips = parseVideoClipsJson(clipsArr, issues, defaultFit = timelineFit)
         val videoClips = parsedClips.clips
         val cursorMs = parsedClips.cursorMs
 
@@ -291,6 +310,22 @@ object StudioTimelineIr {
             issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
         }
 
+        val isAudioOnlyContainer = container in setOf("m4a", "aac", "ogg", "wav")
+        val hasVideoSkipSilence = videoClips.isNotEmpty() && !isAudioOnlyContainer && (
+            globalAudioEffects.any { it.type == "skip_silence" } ||
+                videoClips.any { c -> c.audioEffects.any { it.type == "skip_silence" } }
+            )
+        if (hasVideoSkipSilence) {
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "skip-silence-av-desync",
+                    message = "在含视频轨道的时间线上使用 skip_silence 会缩短音频时长但不会同步裁剪视频帧，可能导致音画不同步。",
+                    fix = "仅在纯音频导出（container: m4a/wav/ogg）或配音轨使用 skip_silence；视频气口剪辑请改用 clips 分段 inMs/outMs 裁剪。",
+                ),
+            )
+        }
+
         return TimelineIr(
             compositionId = StudioTimelineParsingHelpers.optNonNullString(spec, "compositionId") ?: "timeline",
             width = width,
@@ -309,6 +344,7 @@ object StudioTimelineIr {
             audioBitrate = StudioTimelineParsingHelpers.optPositiveInt(outObj, "audioBitrate") ?: StudioTimelineParsingHelpers.optPositiveInt(spec, "audioBitrate") ?: 0,
             targetSizeMb = StudioTimelineParsingHelpers.optPositiveDouble(outObj, "targetSizeMb") ?: StudioTimelineParsingHelpers.optPositiveDouble(spec, "targetSizeMb"),
             backgroundColorArgb = StudioTimelineParsingHelpers.parseColorArgb(StudioTimelineParsingHelpers.optNonNullString(spec, "backgroundColor"), 0xFF000000.toInt()),
+            fit = timelineFit,
             hdrMode = hdrMode,
             iFrameIntervalSec = iFrameIntervalSec,
             maxBFrames = maxBFrames?.coerceIn(0, 8),
@@ -340,6 +376,7 @@ object StudioTimelineIr {
     internal fun parseVideoClipsJson(
         clipsArr: JSONArray?,
         issues: MutableList<LintIssue>,
+        defaultFit: String = "contain",
     ): ParsedVideoClips {
         val videoClips = ArrayList<VideoClipIr>()
         var cursorMs = 0L
@@ -459,6 +496,29 @@ object StudioTimelineIr {
                 }.takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 4f) ?: 1f
                 val muted = obj.optBoolean("muted", false) || obj.optBoolean("muteAudio", false)
 
+                val clipRect = StudioTimelineParsingHelpers.parseRectJson(obj.optJSONObject("rect"))
+                val rawClipFit = StudioTimelineParsingHelpers.optNonNullString(obj, "fit")?.lowercase(Locale.US)
+                val clipFit = when {
+                    rawClipFit == null -> defaultFit
+                    rawClipFit in setOf("contain", "cover", "stretch") -> rawClipFit
+                    else -> {
+                        issues.add(LintIssue("error", "invalid-fit-mode", "clips[$i] 不支持的画幅适配模式 fit：'$rawClipFit'（支持 contain / cover / stretch）。"))
+                        defaultFit
+                    }
+                }
+                val clipAlpha = obj.optDouble("alpha", 1.0).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f) ?: 1f
+                val clipRotDeg = obj.optDouble("rotationDegrees", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f
+                val clipVideoFadeInMs = obj.optLong("videoFadeInMs", 0L).coerceAtLeast(0L)
+                val clipVideoFadeOutMs = obj.optLong("videoFadeOutMs", 0L).coerceAtLeast(0L)
+                val rectKeyframes = StudioMedia3Effects.parsePipKeyframes(
+                    arr = obj.optJSONArray("rectKeyframes") ?: obj.optJSONArray("pipKeyframes"),
+                    baseRect = clipRect,
+                    baseAlpha = clipAlpha,
+                    baseRot = clipRotDeg,
+                    scope = "clips[$i].rectKeyframes",
+                    issues = issues,
+                )
+
                 val clip = VideoClipIr(
                     id = StudioTimelineParsingHelpers.optNonNullString(obj, "id") ?: "clip_$i",
                     src = src,
@@ -477,7 +537,13 @@ object StudioTimelineIr {
                     volume = vol,
                     fadeInMs = obj.optLong("fadeInMs", 0L).coerceAtLeast(0L),
                     fadeOutMs = obj.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
-                    rect = StudioTimelineParsingHelpers.parseRectJson(obj.optJSONObject("rect")),
+                    rect = clipRect,
+                    fit = clipFit,
+                    alpha = clipAlpha,
+                    rotationDegrees = clipRotDeg,
+                    videoFadeInMs = clipVideoFadeInMs,
+                    videoFadeOutMs = clipVideoFadeOutMs,
+                    rectKeyframes = rectKeyframes,
                     zIndex = obj.optInt("zIndex", 0),
                     loop = obj.optBoolean("loop", false),
                     videoEffects = clipVideoEffects,
