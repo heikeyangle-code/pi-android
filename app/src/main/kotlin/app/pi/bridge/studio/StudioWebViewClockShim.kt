@@ -8,6 +8,8 @@ internal data class SeekFrameDirective(
     val statusCode: Int,
     val bandTop: Int,
     val bandBottom: Int,
+    val holdUntilMs: Long = -1L,
+    val holdEmpty: Boolean = false,
 )
 
 /**
@@ -37,15 +39,34 @@ internal object StudioWebViewClockShim {
     internal fun parseSeekFrameDirective(rawEvalResult: String?, totalHeight: Int): SeekFrameDirective {
         val raw = rawEvalResult?.trim()?.removeSurrounding("\"").orEmpty()
         if (raw.isEmpty()) return SeekFrameDirective(1, 0, totalHeight)
-        if (!raw.contains(':')) {
-            val code = raw.toIntOrNull() ?: 1
-            return SeekFrameDirective(code, 0, totalHeight)
+        var holdUntilMs = -1L
+        var holdEmpty = false
+        val pipeIdx = raw.indexOf("|H=")
+        val base = if (pipeIdx >= 0) {
+            val holdSpec = raw.substring(pipeIdx + 3)
+            val commaIdx = holdSpec.indexOf(',')
+            if (commaIdx > 0) {
+                val parsedMs = holdSpec.substring(0, commaIdx).trim().toLongOrNull()
+                val mode = holdSpec.substring(commaIdx + 1).trim()
+                if (parsedMs != null && parsedMs > 0L && (mode == "E" || mode == "S")) {
+                    holdUntilMs = parsedMs
+                    holdEmpty = mode == "E"
+                }
+            }
+            raw.substring(0, pipeIdx)
+        } else {
+            raw
         }
-        val parts = raw.split(':')
+        if (base.isEmpty()) return SeekFrameDirective(1, 0, totalHeight)
+        if (!base.contains(':')) {
+            val code = base.toIntOrNull() ?: 1
+            return SeekFrameDirective(code, 0, totalHeight, holdUntilMs, holdEmpty)
+        }
+        val parts = base.split(':')
         val code = parts[0].toIntOrNull() ?: 1
         val top = parts.getOrNull(1)?.toIntOrNull() ?: 0
         val bottom = parts.getOrNull(2)?.toIntOrNull() ?: totalHeight
-        return SeekFrameDirective(code, top, bottom)
+        return SeekFrameDirective(code, top, bottom, holdUntilMs, holdEmpty)
     }
 
     internal fun computeDirtyVerticalBand(

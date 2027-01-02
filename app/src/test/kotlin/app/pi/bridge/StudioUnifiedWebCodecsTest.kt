@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.StudioVfrClockAssetLoader
 import app.pi.bridge.media.PiMuxerFactory
+import app.pi.bridge.studio.OverlayCropBounds
 import app.pi.bridge.studio.StudioBinaryDemuxer
 import app.pi.bridge.studio.StudioClockWebCodecsJs
 import app.pi.bridge.studio.StudioGlShaders
@@ -16,6 +17,7 @@ import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
 import app.pi.bridge.studio.StudioTransformerRunner
 import app.pi.bridge.studio.StudioUnifiedVideoHtml
+import app.pi.bridge.studio.StudioVideoOverlayAccelerator
 import app.pi.bridge.studio.StudioWebViewClockShim
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -1106,4 +1108,401 @@ class StudioUnifiedWebCodecsTest {
         assertEquals(3450, json.getInt("webCodecsPresented"))
         assertEquals(0, json.getInt("webCodecsHolds"))
     }
+
+    @Test
+    fun `StudioUnifiedVideoHtml analyzePureTopOverlay and hardware fast-lane routing enforce exact framing and fail-closed script safety`() {
+        val clip1 = StudioTimelineIr.VideoClipIr(id = "v0", src = "/w/a.mp4", timelineStartMs = 0L, durationMs = 5_000L)
+        val clip2 = StudioTimelineIr.VideoClipIr(id = "v1", src = "/w/b.mp4", timelineStartMs = 5_000L, durationMs = 5_000L)
+        val probe1080p30 = StudioSmartPlanner.StreamProbe(
+            valid = true, hasVideo = true, videoMime = "video/avc",
+            width = 1920, height = 1080, frameRate = 30f, bitDepth = 8, colorTransfer = 3, durationMs = 10_000L,
+        )
+
+        // Full-frame cover video + pure-UI GSAP title script
+        val gsapCoverHtml = """
+            <html><head>
+              <style>
+                #bg-vid { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; }
+                .title { position: absolute; top: 80px; left: 40px; color: #fff; font-size: 64px; }
+              </style>
+              <script src="https://cdn.example.com/gsap.min.js"></script>
+            </head><body>
+              <div data-composition-id="root" data-duration="10">
+                <video id="bg-vid" src="/w/a.mp4"></video>
+                <div class="title" data-start="0s" data-duration="3s">Hello World</div>
+              </div>
+              <script>
+                const tl = gsap.timeline();
+                tl.from('.title', { opacity: 0, y: 24, duration: 0.6 }, 0);
+                window.__timelines = [tl];
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        // Static promotion (allowPureUiScript = false) MUST reject scripts; live hardware fast lane (allowPureUiScript = true) accepts it!
+        val staticAnalysis = StudioUnifiedVideoHtml.analyzePureTopOverlay(gsapCoverHtml, listOf(clip1), probes = listOf(probe1080p30), allowPureUiScript = false)
+        assertFalse(staticAnalysis.eligible)
+        val liveAnalysis = StudioUnifiedVideoHtml.analyzePureTopOverlay(gsapCoverHtml, listOf(clip1), probes = listOf(probe1080p30), allowPureUiScript = true)
+        assertTrue(liveAnalysis.eligible)
+        assertEquals(StudioSpanCompiler.VideoFitMode.COVER, liveAnalysis.fitMode)
+        assertTrue(liveAnalysis.hasScript)
+        assertFalse(liveAnalysis.has3dOrComplexOverlayCss)
+
+        // Sequential non-overlapping multi-clip with inset:0 + object-fit:contain
+        val multiSeqHtml = """
+            <html><head><style>video { position:absolute; inset:0; object-fit:contain; }</style></head>
+            <body><div data-composition-id="root" data-duration="10">
+              <video src="/w/a.mp4" data-start="0" data-duration="5"></video>
+              <video src="/w/b.mp4" data-start="5" data-duration="5"></video>
+              <div class="cap" data-start="1" data-duration="3">Caption</div>
+            </div></body></html>
+        """.trimIndent()
+        val seqRes = StudioUnifiedVideoHtml.analyzePureTopOverlay(multiSeqHtml, listOf(clip1, clip2), allowPureUiScript = true)
+        assertTrue(seqRes.eligible)
+        assertEquals(StudioSpanCompiler.VideoFitMode.CONTAIN, seqRes.fitMode)
+
+        // Standard CSS reset (* { margin: 0; padding: 0; box-sizing: border-box }) + Google Fonts <link> must remain eligible!
+        val resetAndFontHtml = gsapCoverHtml.replace(
+            "<style>",
+            """<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@700&display=swap"><style>* { margin: 0; padding: 0; box-sizing: border-box; }""",
+        )
+        assertTrue(
+            "Universal zero reset and Google Fonts link must stay eligible",
+            StudioUnifiedVideoHtml.analyzePureTopOverlay(resetAndFontHtml, listOf(clip1), probes = listOf(probe1080p30), allowPureUiScript = true).eligible,
+        )
+        // canUsePureTopOverlayFastPath accepts optional probes parameter
+        assertTrue(
+            StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(multiSeqHtml, listOf(clip1, clip2), probes = listOf(probe1080p30, probe1080p30)),
+        )
+
+        // Fail-closed rejections: script touching #bg-vid, <video>, backdropFilter, prepend, unknown CDN script, negative z-index,
+        // partial width:100%, external non-font stylesheet, universal filter, attribute-selector video transform, display:none, document.head, mixed fit
+        val unsafeCases = listOf(
+            gsapCoverHtml.replace("'.title'", "'#bg-vid'"),
+            gsapCoverHtml.replace("'.title'", "'video'"),
+            gsapCoverHtml.replace("y: 24", "backdropFilter: 'blur(8px)'"),
+            gsapCoverHtml.replace("gsap.min.js", "three.min.js"),
+            gsapCoverHtml.replace("window.__timelines = [tl];", "document.body.prepend(document.createElement('div'));"),
+            gsapCoverHtml.replace("window.__timelines = [tl];", "document.head.appendChild(document.createElement('style'));"),
+            gsapCoverHtml.replace("z-index: 0;", "z-index: -1;"),
+            gsapCoverHtml.replace("<style>", """<link rel="stylesheet" href="custom-effects.css"><style>"""),
+            gsapCoverHtml.replace("<style>", "<style>* { filter: saturate(1.4); }"),
+            gsapCoverHtml.replace("id=\"bg-vid\"", "id=\"bg-vid\" data-clip-id=\"v0\"").replace("</style>", "[data-clip-id=\"v0\"] { transform: scale(1.1); }</style>"),
+            gsapCoverHtml.replace("z-index: 0;", "display: none;"),
+            """<html><head><style>video{width:100%}</style></head><body><video src="/w/a.mp4"></video><div class="c">Hi</div></body></html>""",
+            """<html><head><style>.v1{position:absolute;inset:0;object-fit:cover}.v2{position:absolute;inset:0;object-fit:contain}</style></head><body><video class="v1" src="/w/a.mp4"></video><video class="v2" src="/w/b.mp4"></video></body></html>""",
+        )
+        for ((idx, badHtml) in unsafeCases.withIndex()) {
+            val clipsForCase = if (idx == unsafeCases.lastIndex) listOf(clip1, clip2) else listOf(clip1)
+            assertFalse(
+                "Unsafe pure-top-overlay case #$idx must fail closed",
+                StudioUnifiedVideoHtml.analyzePureTopOverlay(badHtml, clipsForCase, allowPureUiScript = true).eligible,
+            )
+        }
+
+        // 3D CSS detection on overlay element
+        val overlay3dHtml = gsapCoverHtml.replace("font-size: 64px;", "font-size: 64px; transform-style: preserve-3d; perspective: 800px;")
+        val res3d = StudioUnifiedVideoHtml.analyzePureTopOverlay(overlay3dHtml, listOf(clip1), allowPureUiScript = true)
+        assertTrue(res3d.eligible)
+        assertTrue(res3d.has3dOrComplexOverlayCss)
+
+        // preferStandardSdrHardwareVideo routing matrix
+        assertTrue(
+            StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(
+                isPureTopOverlay = true, motionBlurEnabled = false, clips = listOf(clip1), probes = listOf(probe1080p30),
+                outputFps = 30, virtualDisplayStripsAlpha = false, has3dOrComplexOverlayCss = false,
+                virtualDisplayAlphaVerified = true, preferStandardSdrHardwareVideo = true,
+            ),
+        )
+        assertTrue(
+            "2D overlay on alpha-stripping OEM still accelerates 1080p30 SDR via dirty-band CPU alpha + Hold-Horizon",
+            StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(
+                isPureTopOverlay = true, motionBlurEnabled = false, clips = listOf(clip1), probes = listOf(probe1080p30),
+                outputFps = 30, virtualDisplayStripsAlpha = true, has3dOrComplexOverlayCss = false,
+                virtualDisplayAlphaVerified = false, preferStandardSdrHardwareVideo = true,
+            ),
+        )
+        assertFalse(
+            "3D CSS overlay on unverified/alpha-stripping device must stay on hardware Unified Chromium",
+            StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(
+                isPureTopOverlay = true, motionBlurEnabled = false, clips = listOf(clip1), probes = listOf(probe1080p30),
+                outputFps = 30, virtualDisplayStripsAlpha = true, has3dOrComplexOverlayCss = true,
+                virtualDisplayAlphaVerified = false, preferStandardSdrHardwareVideo = true,
+            ),
+        )
+        assertTrue(
+            "3D CSS overlay on alpha-verified hardware VirtualDisplay is safe to route to fast lane",
+            StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(
+                isPureTopOverlay = true, motionBlurEnabled = false, clips = listOf(clip1), probes = listOf(probe1080p30),
+                outputFps = 30, virtualDisplayStripsAlpha = false, has3dOrComplexOverlayCss = true,
+                virtualDisplayAlphaVerified = true, preferStandardSdrHardwareVideo = true,
+            ),
+        )
+        // Freeze-frame clip extending past source media duration must stay on Unified Chromium
+        val freezeClip = clip1.copy(durationMs = 15_000L)
+        assertFalse(
+            StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(
+                isPureTopOverlay = true, motionBlurEnabled = false, clips = listOf(freezeClip), probes = listOf(probe1080p30),
+                outputFps = 30, virtualDisplayStripsAlpha = false, has3dOrComplexOverlayCss = false,
+                virtualDisplayAlphaVerified = true, preferStandardSdrHardwareVideo = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `StudioWebViewClockShim parses Zero-IPC Hold-Horizon suffixes cleanly and fails closed on malformed tokens`() {
+        val dLegacy = StudioWebViewClockShim.parseSeekFrameDirective("\"3\"", 1920)
+        assertEquals(3, dLegacy.statusCode)
+        assertEquals(-1L, dLegacy.holdUntilMs)
+        assertFalse(dLegacy.holdEmpty)
+
+        val dEmptyHold = StudioWebViewClockShim.parseSeekFrameDirective("\"1:-1:-1|H=4800,E\"", 1920)
+        assertEquals(1, dEmptyHold.statusCode)
+        assertEquals(-1, dEmptyHold.bandTop)
+        assertEquals(-1, dEmptyHold.bandBottom)
+        assertEquals(4800L, dEmptyHold.holdUntilMs)
+        assertTrue(dEmptyHold.holdEmpty)
+
+        val dStaticHold = StudioWebViewClockShim.parseSeekFrameDirective("\"3|H=9200,S\"", 1920)
+        assertEquals(3, dStaticHold.statusCode)
+        assertEquals(9200L, dStaticHold.holdUntilMs)
+        assertFalse(dStaticHold.holdEmpty)
+
+        val dBandHold = StudioWebViewClockShim.parseSeekFrameDirective("\"1:1200:1600|H=3500,S\"", 1920)
+        assertEquals(1, dBandHold.statusCode)
+        assertEquals(1200, dBandHold.bandTop)
+        assertEquals(1600, dBandHold.bandBottom)
+        assertEquals(3500L, dBandHold.holdUntilMs)
+        assertFalse(dBandHold.holdEmpty)
+
+        for (malformed in listOf("\"1|H=abc,E\"", "\"1|H=500,X\"", "\"1|H=0,E\"", "\"1|H=-10,S\"", "\"1|H=500\"")) {
+            val d = StudioWebViewClockShim.parseSeekFrameDirective(malformed, 1920)
+            assertEquals("Malformed hold suffix must preserve base status: $malformed", 1, d.statusCode)
+            assertEquals("Malformed hold suffix must fail closed: $malformed", -1L, d.holdUntilMs)
+            assertFalse("Malformed hold suffix must not arm empty hold: $malformed", d.holdEmpty)
+        }
+
+        // Verify injected clock shim contains Hold-Horizon runtime hooks without colons in the suffix
+        val shim = StudioWebViewClockShim.injectDeterministicClockShim(
+            html = "<html><body><div>Hi</div></body></html>",
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 1080,
+            renderH = 1920,
+            transparentBg = true,
+            atlasTileStampH = 4,
+            fps = 30,
+        )
+        assertTrue(shim.contains("computeOverlayHoldHorizon"))
+        assertTrue(shim.contains("__piHasUserSeekListener"))
+        assertTrue(shim.contains("|H="))
+    }
+
+    @Test
+    fun `StudioSpanCompiler unlocks raw video spans with pure-UI localized GSAP scripts and fails closed on global seek hooks`() {
+        val clip = StudioTimelineIr.VideoClipIr(id = "v0", src = "/w/main.mp4", timelineStartMs = 0L, durationMs = 20_000L)
+        val probe = StudioSmartPlanner.StreamProbe(
+            valid = true, hasVideo = true, videoMime = "video/avc",
+            width = 1080, height = 1920, frameRate = 30f, durationMs = 20_000L,
+        )
+        val localizedGsapHtml = """
+            <html><head>
+              <style>
+                #clip0 { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+                .intro { position:absolute; top:100px; left:40px; backdrop-filter:blur(12px); color:#fff; }
+              </style>
+              <script src="gsap.min.js"></script>
+            </head><body>
+              <div data-composition-id="root" data-duration="20">
+                <video id="clip0" src="/w/main.mp4" data-start="0" data-duration="20"></video>
+                <div class="intro" data-start="0" data-duration="3">Intro Glass</div>
+                <div class="outro" data-start="17" data-duration="3">Outro</div>
+              </div>
+              <script>
+                const tl = gsap.timeline();
+                tl.from('.intro', { opacity: 0, duration: 0.5 }, 0);
+                window.__timelines = [tl];
+              </script>
+            </body></html>
+        """.trimIndent()
+        val ir = StudioTimelineIr.TimelineIr(
+            width = 1080, height = 1920, fps = 30, durationMs = 20_000L,
+            videoClips = listOf(clip), hasHtmlGraphics = true, assembledHtml = localizedGsapHtml,
+        )
+        val plan = StudioSpanCompiler.compileSpans(ir, listOf(probe))
+        assertTrue("Localized GSAP intro/outro should unlock raw video span in the clean middle [3s..17s]", plan.hasRawVideoSpans)
+        assertEquals(StudioSpanCompiler.VideoFitMode.COVER, plan.fitMode)
+        assertTrue(plan.spans.any { it.backend == StudioSpanCompiler.SpanBackend.MEDIA3_RAW_VIDEO && it.startMs >= 3_000L && it.endMs <= 17_000L })
+
+        // Global seek / DOM-mutating / video-touching scripts MUST fail closed to single UNIFIED_CHROMIUM span
+        val unsafeScripts = listOf(
+            "window.addEventListener('hf-seek', function(e) {});",
+            "document.createElement('div');",
+            "setInterval(function(){}, 100);",
+            "document.querySelector('#clip0').style.opacity = '0.5';",
+            "gsap.to('body', { opacity: 0.9, duration: 1 });",
+        )
+        for (sc in unsafeScripts) {
+            val badHtml = localizedGsapHtml.replace("const tl = gsap.timeline();", sc)
+            val badPlan = StudioSpanCompiler.compileSpans(ir.copy(assembledHtml = badHtml), listOf(probe))
+            assertFalse("Global/unsafe script must fail closed: $sc", badPlan.hasRawVideoSpans)
+        }
+    }
+
+    @Test
+    fun `StudioVideoOverlayAccelerator computes tight even-aligned alpha crop bounds, exact NDC anchors, and high-segment cropped caption plans`() {
+        // Empty alpha canvas -> isEmpty = true
+        val emptyPixels = IntArray(200 * 100)
+        assertTrue(StudioVideoOverlayAccelerator.findAlphaCropBounds(emptyPixels, 200, 100).isEmpty)
+
+        // Draw a bottom-centered subtitle box at x=[40..159], y=[70..89] inside 200x100 canvas
+        val subPixels = IntArray(200 * 100)
+        for (y in 70..89) {
+            for (x in 40..159) {
+                subPixels[y * 200 + x] = 0xFFFFFFFF.toInt()
+            }
+        }
+        val bounds = StudioVideoOverlayAccelerator.findAlphaCropBounds(subPixels, 200, 100, padPx = 2)
+        assertFalse(bounds.isEmpty)
+        assertEquals(38, bounds.x)
+        assertEquals(68, bounds.y)
+        assertEquals(0, bounds.width % 2)
+        assertEquals(0, bounds.height % 2)
+        assertTrue(bounds.x + bounds.width >= 162)
+        assertTrue(bounds.y + bounds.height >= 92)
+
+        // NDC anchor verification: full-frame -> (0, 0), bottom-center -> (0, -0.6), top-left -> (-0.5, +0.5)
+        val fullNdc = StudioVideoOverlayAccelerator.computeCroppedSliceNdcAnchor(
+            OverlayCropBounds(0, 0, 1080, 1920, false), 1080, 1920,
+        )
+        assertEquals(0f, fullNdc.first, 1e-4f)
+        assertEquals(0f, fullNdc.second, 1e-4f)
+
+        val bottomNdc = StudioVideoOverlayAccelerator.computeCroppedSliceNdcAnchor(
+            OverlayCropBounds(100, 1440, 880, 192, false), 1080, 1920,
+        )
+        assertEquals(0f, bottomNdc.first, 1e-4f)
+        assertEquals(-0.6f, bottomNdc.second, 1e-4f)
+
+        val topLeftNdc = StudioVideoOverlayAccelerator.computeCroppedSliceNdcAnchor(
+            OverlayCropBounds(0, 0, 540, 960, false), 1080, 1920,
+        )
+        assertEquals(-0.5f, topLeftNdc.first, 1e-4f)
+        assertEquals(0.5f, topLeftNdc.second, 1e-4f)
+
+        // Cropped segment count limits allow 40-160 discrete subtitle cards at 1080x1920
+        assertTrue(StudioVideoOverlayAccelerator.isWithinCroppedSegmentedPlanLimits(80, 1080, 1920))
+        assertFalse(StudioVideoOverlayAccelerator.isWithinCroppedSegmentedPlanLimits(1, 1080, 1920))
+        assertFalse(StudioVideoOverlayAccelerator.isWithinCroppedSegmentedPlanLimits(200, 1080, 1920))
+
+        // 40 discrete timed captions over full-frame cover <video> promote to Tier 1.5 SegmentedStaticPlan
+        val sb = StringBuilder()
+        sb.append("<html><head><style>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}</style></head><body>")
+        sb.append("<video src=\"/w/a.mp4\"></video>")
+        for (i in 0 until 40) {
+            sb.append("<div data-start=\"${i * 2}s\" data-duration=\"2s\">Line $i</div>")
+        }
+        sb.append("</body></html>")
+        val longSubIr = StudioTimelineIr.TimelineIr(
+            width = 1080, height = 1920, fps = 30, durationMs = 80_000L,
+            videoClips = listOf(StudioTimelineIr.VideoClipIr(id = "v0", src = "/w/a.mp4", durationMs = 80_000L)),
+            hasHtmlGraphics = true, htmlIsStaticPromotable = false, assembledHtml = sb.toString(),
+        )
+        val segPlan = StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(longSubIr)
+        assertNotNull("40 discrete captions over cover video should promote to cropped Tier 1.5 plan", segPlan)
+        assertEquals(40, segPlan!!.segmentCount)
+    }
+
+    @Test
+    fun `Cold-audit regression guards fail closed on nested timed compositions, unparseable timing attrs, external stylesheets, and non-unit playbackRate`() {
+        val baseClip = StudioTimelineIr.VideoClipIr(id = "v0", src = "/w/a.mp4", durationMs = 20_000L)
+        val probe = StudioSmartPlanner.StreamProbe(
+            valid = true, hasVideo = true, videoMime = "video/avc",
+            width = 1080, height = 1920, frameRate = 30f, durationMs = 20_000L,
+        )
+
+        // 1. Nested timed [data-composition-id] inside root composition uses local child offsets -> must fail closed in Tier 1.5
+        val nestedTimedCompHtml = """
+            <html><head><style>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}</style></head><body>
+              <div data-composition-id="root">
+                <video src="/w/a.mp4"></video>
+                <div data-composition-id="sub" data-start="5s" data-duration="5s">
+                  <div data-start="0s" data-duration="2s">Local offset 0s (= 5s global)</div>
+                  <div data-start="2s" data-duration="3s">Local offset 2s (= 7s global)</div>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val nestedIr = StudioTimelineIr.TimelineIr(
+            width = 1080, height = 1920, fps = 30, durationMs = 20_000L,
+            videoClips = listOf(baseClip), hasHtmlGraphics = true, assembledHtml = nestedTimedCompHtml,
+        )
+        assertNull(
+            "Nested timed [data-composition-id] sub-composition must fail closed in detectSegmentedStaticPlan",
+            StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(nestedIr),
+        )
+
+        // 2. Non-empty unparseable / relative data-start or data-duration must fail closed instead of defaulting to 0ms
+        val relativeTimingHtml = """
+            <html><head><style>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}</style></head><body>
+              <video src="/w/a.mp4"></video>
+              <div id="c1" data-start="0s" data-duration="2s">First</div>
+              <div id="c2" data-start="after:c1" data-duration="2s">Relative second</div>
+            </body></html>
+        """.trimIndent()
+        assertNull(
+            "Relative data-start='after:c1' must fail closed in detectSegmentedStaticPlan",
+            StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(nestedIr.copy(assembledHtml = relativeTimingHtml)),
+        )
+        val plusTimingHtml = relativeTimingHtml.replace("after:c1", "+1.5s")
+        assertNull(
+            "Relative data-start='+1.5s' must fail closed in detectSegmentedStaticPlan",
+            StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(nestedIr.copy(assembledHtml = plusTimingHtml)),
+        )
+
+        // 3. StudioSpanCompiler must fail closed on external non-font stylesheets, while still allowing Google Fonts
+        val cleanSpanHtml = """
+            <html><head>
+              <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+              <style>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}</style>
+            </head><body>
+              <video src="/w/a.mp4" data-start="0s" data-duration="20s"></video>
+              <div data-start="0s" data-duration="2s">Intro</div>
+              <div data-start="18s" data-duration="2s">Outro</div>
+            </body></html>
+        """.trimIndent()
+        val fontPlan = StudioSpanCompiler.compileSpans(
+            nestedIr.copy(assembledHtml = cleanSpanHtml), listOf(probe),
+        )
+        assertTrue("Google Fonts stylesheet should remain allowed in SpanCompiler", fontPlan.hasRawVideoSpans)
+
+        val externalCssHtml = cleanSpanHtml.replace(
+            "https://fonts.googleapis.com/css2?family=Inter",
+            "/workspace/theme.css",
+        )
+        val externalCssPlan = StudioSpanCompiler.compileSpans(
+            nestedIr.copy(assembledHtml = externalCssHtml), listOf(probe),
+        )
+        assertFalse(
+            "External non-font stylesheet must fail closed in SpanCompiler",
+            externalCssPlan.hasRawVideoSpans,
+        )
+
+        // 4. Deterministic clock shim contains cold-audit hold-horizon safety guards
+        val shimmed = StudioWebViewClockShim.injectDeterministicClockShim(
+            html = "<html><body><div>hi</div></body></html>",
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 1080,
+            renderH = 1920,
+            transparentBg = true,
+            atlasTileStampH = 4,
+            fps = 30,
+        )
+        assertTrue("Shim must track user setInterval", shimmed.contains("__piHasUserInterval"))
+        assertTrue("Shim must guard active D3 transitions in hold horizon", shimmed.contains("window.__hfD3"))
+        assertTrue("Shim must guard non-unit WAAPI playbackRate", shimmed.contains("a.playbackRate"))
+        assertTrue("Shim must guard non-unit GSAP child timeScale", shimmed.contains("ch.timeScale"))
+    }
 }
+

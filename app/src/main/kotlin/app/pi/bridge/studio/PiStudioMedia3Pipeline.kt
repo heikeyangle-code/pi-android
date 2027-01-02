@@ -652,31 +652,64 @@ internal object StudioMedia3Pipeline {
 
         val globalPreEffects = ir.videoEffects.filter { !it.isOverlay() }
         val globalOverlays = ir.videoEffects.filter { it.isOverlay() }
-        val isPureTopOverlay = ir.hasHtmlGraphics &&
-            ir.assembledHtml != null &&
-            (ir.videoClips.isEmpty() || StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(ir.assembledHtml, ir.videoClips))
+        val pureTopOverlayStatic = if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
+            if (ir.videoClips.isEmpty()) {
+                StudioUnifiedVideoHtml.PureTopOverlayAnalysis(eligible = true)
+            } else {
+                StudioUnifiedVideoHtml.analyzePureTopOverlay(
+                    html = ir.assembledHtml,
+                    videoClips = ir.videoClips,
+                    probes = plan.clipProbes,
+                    allowPureUiScript = false,
+                )
+            }
+        } else {
+            StudioUnifiedVideoHtml.PureTopOverlayAnalysis(eligible = false)
+        }
+        val pureTopOverlayLive = if (ir.hasHtmlGraphics && ir.assembledHtml != null) {
+            if (pureTopOverlayStatic.eligible) {
+                pureTopOverlayStatic
+            } else if (ir.videoClips.isEmpty()) {
+                StudioUnifiedVideoHtml.PureTopOverlayAnalysis(eligible = true)
+            } else {
+                StudioUnifiedVideoHtml.analyzePureTopOverlay(
+                    html = ir.assembledHtml,
+                    videoClips = ir.videoClips,
+                    probes = plan.clipProbes,
+                    allowPureUiScript = true,
+                )
+            }
+        } else {
+            StudioUnifiedVideoHtml.PureTopOverlayAnalysis(eligible = false)
+        }
         val isStaticTier1Html = ir.hasHtmlGraphics &&
             ir.assembledHtml != null &&
             ir.htmlIsStaticPromotable &&
-            isPureTopOverlay
+            pureTopOverlayStatic.eligible
         val motionBlurEnabled = ir.motionBlur?.enabled == true
         val segPlan = if (ir.hasHtmlGraphics && ir.assembledHtml != null && !isStaticTier1Html && !motionBlurEnabled) {
-            StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir)
+            StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir, plan.clipProbes)
         } else {
             null
         }
         val hasMedia3OnlyClipFeatures = ir.videoClips.any { it.videoEffects.isNotEmpty() || it.isImage }
-        // Unified Chromium + WebCodecs: render <video> natively inside Blink/Skia/Viz (arbitrary
-        // Z-order, real backdrop-filter, real mix-blend-mode, WebGL shader-transitions, 100% CSS,
-        // opaque VirtualDisplay immune to OEM alpha-stripping, 2x2/3x3 shared-decoder Tile Atlas)
-        // while Media3 handles decoupled hardware audio mixing and hardware video encoding!
+        // Pure-top-overlay hardware fast lane: keep real-footage <video> on Media3's zero-copy
+        // hardware MediaCodec -> GL pipeline while WebView renders ONLY the transparent HTML overlay
+        // (accelerated by Zero-IPC Hold-Horizon + 4px GL stamp verification). Anything that touches
+        // <video> optically (backdrop-filter, mix-blend-mode, behind-video layers, video CSS/scripts,
+        // WebGL transitions, loops, motion blur) routes straight to Unified Chromium + WebCodecs.
+        val vdStripsAlpha = StudioWebViewRuntime.shouldUseSoftwareAlphaSurface(transparentBackground = true)
+        val vdAlphaVerified = StudioWebViewRuntime.cachedVirtualDisplayPreservesAlpha == true
         val preferNativeVideoOverlay = StudioUnifiedVideoHtml.shouldPreferMedia3HardwareVideoForPureTopOverlay(
-            isPureTopOverlay = isPureTopOverlay,
+            isPureTopOverlay = pureTopOverlayLive.eligible,
             motionBlurEnabled = motionBlurEnabled,
             clips = ir.videoClips,
             probes = plan.clipProbes,
             outputFps = ir.fps,
-            virtualDisplayStripsAlpha = StudioWebViewRuntime.shouldUseSoftwareAlphaSurface(transparentBackground = true),
+            virtualDisplayStripsAlpha = vdStripsAlpha,
+            has3dOrComplexOverlayCss = pureTopOverlayLive.has3dOrComplexOverlayCss,
+            virtualDisplayAlphaVerified = vdAlphaVerified,
+            preferStandardSdrHardwareVideo = true,
         )
         val useUnifiedChromiumVideo = !container.isAudioOnly &&
             !isPassthrough &&
@@ -1216,7 +1249,17 @@ internal object StudioMedia3Pipeline {
                     lastSizing.startMs == null &&
                     lastSizing.endMs == null
                 val globalChangesSize = lastSizing != null
-                val globalFitLayout = StudioMedia3Effects.resolvePresentationLayout(ir.fit)
+                val pureTopOverlayFitCover = (preferNativeVideoOverlay &&
+                    pureTopOverlayLive.eligible &&
+                    pureTopOverlayLive.fitMode == StudioSpanCompiler.VideoFitMode.COVER) ||
+                    ((isStaticTier1Html || segPlan != null) &&
+                        pureTopOverlayStatic.eligible &&
+                        pureTopOverlayStatic.fitMode == StudioSpanCompiler.VideoFitMode.COVER)
+                val globalFitLayout = if (pureTopOverlayFitCover) {
+                    Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                } else {
+                    StudioMedia3Effects.resolvePresentationLayout(ir.fit)
+                }
                 val downscaleEarly = shouldDownscaleBeforeEffects(
                     ir = ir,
                     plan = plan,
@@ -1295,8 +1338,11 @@ internal object StudioMedia3Pipeline {
                         )
                     } else {
                         val promotedEffect = if (segPlan != null) {
-                            runCatching {
-                                val bitmaps = arrayOfNulls<Bitmap>(segPlan.segmentCount)
+                            val sliceSlots = arrayOfNulls<TimedBitmapSlice>(segPlan.segmentCount)
+                            val emptySentinel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                            var accumulatedBytes = 0L
+                            var usedEmptySentinel = false
+                            val result = runCatching {
                                 StudioStillAndPdfRenderer.captureHtmlStillBatch(
                                     context = context,
                                     html = ir.assembledHtml,
@@ -1308,25 +1354,50 @@ internal object StudioMedia3Pipeline {
                                     timesMs = segPlan.sampleTimesMs.toList(),
                                     transparentBg = ir.videoClips.isNotEmpty(),
                                 ) { idx, _, bmp ->
-                                    bitmaps[idx] = bmp
+                                    val (slice, sliceBytes) = StudioVideoOverlayAccelerator.cropOverlayBitmapToSlice(
+                                        src = bmp,
+                                        startMs = segPlan.boundariesMs[idx],
+                                        endMs = segPlan.boundariesMs[idx + 1],
+                                        canvasW = ir.width,
+                                        canvasH = ir.height,
+                                        emptySentinel = emptySentinel,
+                                    )
+                                    if (slice.bitmap === emptySentinel) {
+                                        usedEmptySentinel = true
+                                    }
+                                    accumulatedBytes += sliceBytes
+                                    sliceSlots[idx] = slice
+                                    if (accumulatedBytes > StudioVideoOverlayAccelerator.MAX_SEGMENTED_CACHE_BYTES) {
+                                        throw IllegalStateException("Segmented cropped overlay exceeded byte budget")
+                                    }
                                 }
                                 val slices = ArrayList<TimedBitmapSlice>(segPlan.segmentCount)
                                 for (i in 0 until segPlan.segmentCount) {
-                                    val bmp = bitmaps[i]
+                                    val slice = sliceSlots[i]
                                         ?: throw IllegalStateException("Missing segmented overlay slice #$i")
-                                    slices.add(
-                                        TimedBitmapSlice(
-                                            startMs = segPlan.boundariesMs[i],
-                                            endMs = segPlan.boundariesMs[i + 1],
-                                            bitmap = bmp,
-                                        ),
-                                    )
+                                    slices.add(slice)
+                                }
+                                if (!usedEmptySentinel) {
+                                    runCatching { if (!emptySentinel.isRecycled) emptySentinel.recycle() }
                                 }
                                 StudioVideoOverlayAccelerator.createSegmentedBitmapOverlayEffect(
                                     slices = slices,
                                     timeOffsetMs = segmentOffsetMs,
                                 )
                             }.getOrNull()
+                            if (result == null) {
+                                val seen = HashSet<Bitmap>(sliceSlots.size + 1)
+                                for (slice in sliceSlots) {
+                                    val b = slice?.bitmap ?: continue
+                                    if (seen.add(b)) {
+                                        runCatching { if (!b.isRecycled) b.recycle() }
+                                    }
+                                }
+                                if (seen.add(emptySentinel)) {
+                                    runCatching { if (!emptySentinel.isRecycled) emptySentinel.recycle() }
+                                }
+                            }
+                            result
                         } else {
                             null
                         }

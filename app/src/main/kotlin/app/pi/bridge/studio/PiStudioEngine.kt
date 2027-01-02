@@ -1251,14 +1251,14 @@ object PiStudioEngine {
     ): List<InPipelineFrameTapEffect.CapturedFrame>? {
         val scenePlan = StudioSpanCache.planCacheableScenes(ir) ?: return null
         val isStaticTier1 = ir.htmlIsStaticPromotable &&
-            (ir.videoClips.isEmpty() || StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(ir.assembledHtml, ir.videoClips))
+            (ir.videoClips.isEmpty() || StudioUnifiedVideoHtml.canUsePureTopOverlayFastPath(ir.assembledHtml, ir.videoClips, probes = plan.clipProbes))
         if (isStaticTier1) return null
         if (ir.videoClips.isNotEmpty()) {
             val hasMedia3Only = ir.videoClips.any { it.videoEffects.isNotEmpty() || it.isImage }
             val hasGlobalPre = ir.videoEffects.any { !it.isOverlay() }
             if (ir.videoClips.none { !it.isImage }) return null
             if (ir.usesOverrideClips && (hasMedia3Only || hasGlobalPre)) return null
-            if (StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir) != null) return null
+            if (StudioVideoOverlayAccelerator.detectSegmentedStaticPlan(ir, plan.clipProbes) != null) return null
             if (StudioSpanCompiler.compileSpans(ir, plan.clipProbes).hasRawVideoSpans) return null
         }
 

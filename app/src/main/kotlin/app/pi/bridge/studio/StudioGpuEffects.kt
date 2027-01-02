@@ -279,6 +279,15 @@ object StudioGpuEffects {
                 private val fullTileBounds = floatArrayOf(0f, 0f, 1f, 1f)
                 private var currentTileBounds = fullTileBounds
                 private var tileUvTable: Array<FloatArray> = arrayOf(fullTileBounds)
+                private var overlayHoldFromMs: Long = Long.MIN_VALUE
+                private var overlayHoldUntilMs: Long = Long.MIN_VALUE
+                private var overlayHoldEmpty: Boolean = false
+
+                private fun clearOverlayHold() {
+                    overlayHoldFromMs = Long.MIN_VALUE
+                    overlayHoldUntilMs = Long.MIN_VALUE
+                    overlayHoldEmpty = false
+                }
 
                 init {
                     surfaceTexture.setOnFrameAvailableListener(
@@ -330,7 +339,7 @@ object StudioGpuEffects {
 
                 private fun disableAtlasLayout(preserveSingleStamp: Boolean = false) {
                     val base = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH, stampH = 0)
-                    val next = if (preserveSingleStamp && !staticSinglePaint && !transparentBackground) {
+                    val next = if (preserveSingleStamp && !staticSinglePaint && (!transparentBackground || !useBitmapAlphaOverlay)) {
                         base.withSingleFrameStamp()
                     } else {
                         base
@@ -370,10 +379,11 @@ object StudioGpuEffects {
                             authoredW = authoredWidth,
                             authoredH = authoredHeight,
                         )
-                        // Equip ALL non-static opaque 1x1 renders (including unified video and parent-window HTML)
-                        // with a direct top-level 4px verification stamp (zero iframe overhead) so GL/software
-                        // capture can never latch a stale pre-commit WebView frame.
-                        if (!atlasLayout.isTiled && !staticSinglePaint && !transparentBackground) {
+                        // Equip ALL non-static 1x1 hardware renders (opaque AND transparent VirtualDisplay)
+                        // with a direct top-level 4px verification stamp below renderH so GL capture can
+                        // never latch a stale pre-commit WebView frame (software transparent alpha drops
+                        // the stamp automatically to preserve fast dirty-band texSubImage2D uploads).
+                        if (!atlasLayout.isTiled && !staticSinglePaint) {
                             atlasLayout = atlasLayout.withSingleFrameStamp()
                         }
                         rebuildTileUvTable()
@@ -384,9 +394,10 @@ object StudioGpuEffects {
                         initOffscreenWebView(appContext, atlasLayout.atlasW, atlasLayout.atlasH)
                     } else {
                         if (dimsChanged) {
+                            clearOverlayHold()
                             gl.releaseStampVerifier()
                             gl.releaseMotionBlurFbo()
-                            val keepStamp = !staticSinglePaint && !transparentBackground
+                            val keepStamp = !staticSinglePaint && (!transparentBackground || !useBitmapAlphaOverlay)
                             disableAtlasLayout(preserveSingleStamp = keepStamp)
                             activeSinglePrefetch = null
                             if (useBitmapAlphaOverlay) {
@@ -1481,6 +1492,7 @@ object StudioGpuEffects {
                 }
 
                 private fun waitJsFrame(targetMs: Double, forceRepaint: Boolean = false) {
+                    clearOverlayHold()
                     val targetMsJs = formatMsJs(targetMs)
                     if (released.get()) return
                     if (renderProcessDead.get()) {
@@ -1490,6 +1502,7 @@ object StudioGpuEffects {
                         ?: throw VideoFrameProcessingException("WebView unavailable during frame seek at ${targetMs}ms")
                     val jsLatch = CountDownLatch(1)
                     val unchangedRef = AtomicBoolean(false)
+                    val holdDirectiveRef = AtomicReference<SeekFrameDirective?>(null)
                     val frameError = AtomicReference<Throwable?>(null)
                     val token = nextSingleSeekToken()
                     val singleStamped = isSingleFrameStampActive()
@@ -1633,6 +1646,9 @@ object StudioGpuEffects {
                                 // Zero-polling: nativeBridge.onSeekDone(token, status) wakes jsLatch.
                                 return@evaluateJavascript
                             }
+                            if (directive.holdUntilMs > 0L) {
+                                holdDirectiveRef.set(directive)
+                            }
                             pendingSeekCallbacks.remove(token)
                             if (directive.statusCode == 3 && !forceRepaint && hasRenderedOverlayFrame && (alphaRasterizer.hasUploadedTexture || !useBitmapAlphaOverlay)) {
                                 unchangedRef.set(true)
@@ -1654,6 +1670,7 @@ object StudioGpuEffects {
                     if (renderProcessDead.get()) {
                         throw VideoFrameProcessingException("WebView render process exited after frame seek at ${targetMs}ms")
                     }
+                    var stampFailed = false
                     if (useBitmapAlphaOverlay) {
                         alphaRasterizer.uploadIfDirty(gl.overlay2dTexId, renderW, atlasLayout.atlasH)
                     } else if (!unchangedRef.get()) {
@@ -1667,6 +1684,7 @@ object StudioGpuEffects {
                                 waitJsFrame(targetMs, forceRepaint = true)
                                 return
                             } else {
+                                stampFailed = true
                                 android.util.Log.w("PiStudioOes", "1x1 stamp retry failed at ${targetMs}ms seq=$stampSeq")
                                 runCatching {
                                     surfaceTexture.updateTexImage()
@@ -1690,6 +1708,19 @@ object StudioGpuEffects {
                             hasRenderedOverlayFrame = true
                         }
                     }
+                    val holdDir = holdDirectiveRef.get()
+                    val targetMsLong = targetMs.toLong()
+                    if (!stampFailed &&
+                        transparentBackground &&
+                        !hasDemuxVideos &&
+                        !staticSinglePaint &&
+                        holdDir != null &&
+                        holdDir.holdUntilMs > targetMsLong
+                    ) {
+                        overlayHoldFromMs = targetMsLong
+                        overlayHoldUntilMs = holdDir.holdUntilMs
+                        overlayHoldEmpty = holdDir.holdEmpty
+                    }
                 }
 
                 override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -1699,12 +1730,28 @@ object StudioGpuEffects {
                     val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                     val globalMs = localMs + timeOffsetMs
 
+                    fun reportFrameProgressIfDue(curLocalMs: Long) {
+                        val progressCb = onFrameProgress
+                        if (progressCb != null && curLocalMs > lastReportedLocalMs) {
+                            val nowUptime = android.os.SystemClock.uptimeMillis()
+                            val nearEnd = durationMs > 0L && curLocalMs >= (durationMs - 40L)
+                            if (lastProgressCallbackUptimeMs == 0L || (nowUptime - lastProgressCallbackUptimeMs) >= 180L || nearEnd) {
+                                lastProgressCallbackUptimeMs = nowUptime
+                                lastReportedLocalMs = curLocalMs
+                                runCatching { progressCb(curLocalMs) }
+                            }
+                        }
+                    }
+
                     // Level 1 Span-Aware Smart Rendering: outside proven HTML-active ranges, bypass
                     // WebView + WebCodecs completely and stream Media3's hardware-decoded inputTexId
                     // straight to MediaCodec via a single 0.03ms GPU passthrough blit!
                     if (activeRangesMs.isNotEmpty() && !StudioSpanCompiler.isTimeInRanges(globalMs, activeRangesMs)) {
                         if (activePrefetch != null || activeSinglePrefetch != null) {
                             clearPrefetch()
+                        }
+                        if (overlayHoldUntilMs != Long.MIN_VALUE) {
+                            clearOverlayHold()
                         }
                         gl.drawCompositeFrame(
                             inputTexId = inputTexId,
@@ -1713,16 +1760,7 @@ object StudioGpuEffects {
                             tileBounds = fullTileBounds,
                             alpha = 0f,
                         )
-                        val progressCb = onFrameProgress
-                        if (progressCb != null && localMs > lastReportedLocalMs) {
-                            val nowUptime = android.os.SystemClock.uptimeMillis()
-                            val nearEnd = durationMs > 0L && localMs >= (durationMs - 40L)
-                            if (lastProgressCallbackUptimeMs == 0L || (nowUptime - lastProgressCallbackUptimeMs) >= 180L || nearEnd) {
-                                lastProgressCallbackUptimeMs = nowUptime
-                                lastReportedLocalMs = localMs
-                                runCatching { progressCb(localMs) }
-                            }
-                        }
+                        reportFrameProgressIfDue(localMs)
                         return
                     }
 
@@ -1734,6 +1772,50 @@ object StudioGpuEffects {
                         !staticSinglePaint &&
                         !useBitmapAlphaOverlay
                     val atlasActive = !useMotionBlur && atlasLayout.isTiled && !useBitmapAlphaOverlay && !staticSinglePaint
+
+                    // Zero-IPC Hold-Horizon fast path for pure transparent overlays over Media3
+                    // hardware video: when Chromium proved no timed boundary, CSS animation, GSAP
+                    // tween, or imperative hook activates before overlayHoldUntilMs, skip WebView
+                    // IPC entirely and either passthrough raw video (alpha=0f, ~200fps) or reuse
+                    // the locked GPU overlay texture (alpha=1f, ~160fps).
+                    val holdActive = transparentBackground &&
+                        !hasDemuxVideos &&
+                        !staticSinglePaint &&
+                        !useMotionBlur &&
+                        !atlasActive &&
+                        overlayHoldUntilMs > overlayHoldFromMs &&
+                        globalMs >= overlayHoldFromMs &&
+                        globalMs < overlayHoldUntilMs &&
+                        (overlayHoldEmpty || (hasRenderedOverlayFrame && (!useBitmapAlphaOverlay || alphaRasterizer.hasUploadedTexture)))
+                    if (holdActive) {
+                        val holdBounds = if (atlasLayout.isTiled || atlasLayout.effectiveStampH > 0) {
+                            tileUvTable[0]
+                        } else {
+                            fullTileBounds
+                        }
+                        if (overlayHoldEmpty) {
+                            gl.drawCompositeFrame(
+                                inputTexId = inputTexId,
+                                useBitmapAlphaOverlay = false,
+                                stMatrix = stMatrix,
+                                tileBounds = fullTileBounds,
+                                alpha = 0f,
+                            )
+                        } else {
+                            gl.drawCompositeFrame(
+                                inputTexId = inputTexId,
+                                useBitmapAlphaOverlay = useBitmapAlphaOverlay,
+                                stMatrix = stMatrix,
+                                tileBounds = holdBounds,
+                                alpha = 1f,
+                            )
+                        }
+                        reportFrameProgressIfDue(localMs)
+                        return
+                    }
+                    if (overlayHoldUntilMs != Long.MIN_VALUE && (globalMs < overlayHoldFromMs || globalMs >= overlayHoldUntilMs)) {
+                        clearOverlayHold()
+                    }
                     var kickSingleNext = false
                     var kickAtlasBatchStart = -1
                     var drewMotionBlur = false

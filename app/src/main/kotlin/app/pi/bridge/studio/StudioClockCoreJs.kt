@@ -22,6 +22,28 @@ internal object StudioClockCoreJs {
   var __piTimelineCompMutRev = -1;
   var __piAnimStyleRe = /animation|transition/i;
   var __piDomObserver = null;
+  var __piHasUserSeekListener = false;
+  var __piHasUserInterval = false;
+  var __piNextTimedBoundarySec = Infinity;
+  var __piLastBandEmpty = false;
+  try {
+    if (typeof window.setInterval === 'function') {
+      var __piOrigSetInterval = window.setInterval;
+      window.setInterval = function(){
+        __piHasUserInterval = true;
+        return __piOrigSetInterval.apply(this, arguments);
+      };
+    }
+  } catch(_){}
+  try {
+    if (typeof EventTarget !== 'undefined' && EventTarget.prototype && typeof EventTarget.prototype.addEventListener === 'function') {
+      var __piOrigAddEventListener = EventTarget.prototype.addEventListener;
+      EventTarget.prototype.addEventListener = function(type){
+        if (type === 'hf-seek') __piHasUserSeekListener = true;
+        return __piOrigAddEventListener.apply(this, arguments);
+      };
+    }
+  } catch(_){}
   try {
     if (typeof Element !== 'undefined' && Element.prototype && typeof Element.prototype.animate === 'function') {
       var __piOrigAnimate = Element.prototype.animate;
@@ -701,9 +723,13 @@ internal object StudioClockCoreJs {
         __piCompRootCache = root;
         __piTimedNodesDirty = false;
       }
-      if (!nodes || nodes.length === 0) return '';
+      if (!nodes || nodes.length === 0) {
+        __piNextTimedBoundarySec = Infinity;
+        return '';
+      }
       var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
       var activeCount = 0;
+      var nextBoundary = Infinity;
       var entries = [];
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
@@ -717,10 +743,16 @@ internal object StudioClockCoreJs {
           if (parentComp && parentComp !== root) endSec += __piResolveCompositionAbsStartSec(parentComp);
         }
         if (endSec === null && durSec !== null) endSec = startSec + durSec;
+        if (startSec > sec + 0.0005 && startSec < nextBoundary) nextBoundary = startSec;
+        if (endSec !== null && endSec > sec + 0.0005 && endSec < nextBoundary) nextBoundary = endSec;
         var active = (sec >= startSec - 0.0005) && (endSec === null || sec < endSec - 0.0005);
         if (active) activeCount++;
         entries.push({ el: el, startSec: startSec, endSec: endSec, active: active });
       }
+      if (totalDur !== null && totalDur - 0.05 > sec + 0.0005 && (totalDur - 0.05) < nextBoundary) {
+        nextBoundary = totalDur - 0.05;
+      }
+      __piNextTimedBoundarySec = nextBoundary;
       if (activeCount === 0 && entries.length > 0 && totalDur !== null && sec >= totalDur - 0.05) {
         for (var j = 0; j < entries.length; j++) {
           var e = entries[j];
@@ -739,7 +771,7 @@ internal object StudioClockCoreJs {
           item.el.classList.add('pi-hf-clip-hidden');
         }
       }
-    } catch(e){}
+    } catch(e){ __piNextTimedBoundarySec = 0; }
     return sig;
   }
   function drainDomMutations(records){
@@ -798,11 +830,18 @@ internal object StudioClockCoreJs {
   function computeVisibleVerticalBand(){
     try {
       if (document.querySelector('svg filter')) return '0:' + __piRenderH;
+      if (document.body) {
+        var bcs = window.getComputedStyle(document.body);
+        if (bcs && ((bcs.backgroundColor && bcs.backgroundColor !== 'rgba(0, 0, 0, 0)' && bcs.backgroundColor !== 'transparent') || (bcs.backgroundImage && bcs.backgroundImage !== 'none'))) {
+          return '0:' + __piRenderH;
+        }
+      }
       var els = document.querySelectorAll('body *');
       var minY = 1e9, maxY = -1e9;
       for (var i = 0; i < els.length; i++) {
         var el = els[i];
-        var tag = el.tagName;
+        if (el.id === '__pi_tile_stamp' || el.id === '__pi_viz_nudge') continue;
+        var tag = (el.tagName || '').toUpperCase();
         if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'META' || tag === 'LINK' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') continue;
         var cs = window.getComputedStyle(el);
         if (!cs || cs.display === 'none' || cs.visibility === 'hidden') continue;
@@ -813,7 +852,8 @@ internal object StudioClockCoreJs {
         var hasPaint = (tag === 'IMG' || tag === 'SVG' || tag === 'CANVAS');
         if (!hasPaint) {
           var bg = cs.backgroundColor;
-          if ((bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') || (cs.backgroundImage && cs.backgroundImage !== 'none') || (cs.boxShadow && cs.boxShadow !== 'none') || parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0 || parseFloat(cs.borderRightWidth) > 0) {
+          var hasOutline = cs.outlineStyle && cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0;
+          if ((bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') || (cs.backgroundImage && cs.backgroundImage !== 'none') || (cs.boxShadow && cs.boxShadow !== 'none') || hasOutline || parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0 || parseFloat(cs.borderRightWidth) > 0) {
             hasPaint = true;
           } else {
             var bef = window.getComputedStyle(el, '::before');
@@ -874,6 +914,150 @@ internal object StudioClockCoreJs {
         }
       }
       return parts.join('|');
+    } catch(e) {
+      return null;
+    }
+  }
+  function __piScanGsapHoldNextMs(tl, localSec, globalMs, nextMs){
+    if (!tl || typeof tl.getChildren !== 'function') return -1;
+    if (typeof tl.repeat === 'function' && tl.repeat() === -1) return -1;
+    if (typeof tl.repeat === 'function' && tl.repeat() > 0) return -1;
+    if (typeof tl.timeScale === 'function' && Math.abs(Number(tl.timeScale()) - 1) > 0.001) return -1;
+    var kids = tl.getChildren(true, true, false);
+    if (!kids) return -1;
+    var padSec = 0.06;
+    for (var i = 0; i < kids.length; i++) {
+      var ch = kids[i];
+      if (!ch) continue;
+      var offset = 0;
+      var cur = ch;
+      var depth = 0;
+      while (cur && cur !== tl && depth < 16) {
+        depth++;
+        if (typeof cur.startTime !== 'function') return -1;
+        var st = Number(cur.startTime());
+        if (!isFinite(st)) return -1;
+        offset += st;
+        var par = cur.parent;
+        if (!par || par === cur) break;
+        if (par !== tl) {
+          if (typeof par.repeat === 'function' && par.repeat() !== 0) return -1;
+          if (typeof par.timeScale === 'function' && Math.abs(Number(par.timeScale()) - 1) > 0.001) return -1;
+        }
+        cur = par;
+      }
+      if (depth >= 16) return -1;
+      if (typeof ch.timeScale === 'function' && Math.abs(Number(ch.timeScale()) - 1) > 0.001) return -1;
+      var chRep = typeof ch.repeat === 'function' ? Number(ch.repeat()) : 0;
+      if (chRep === -1) {
+        if (localSec >= offset - padSec) return -1;
+        var infStartMs = Math.floor(globalMs + (offset - localSec) * 1000.0);
+        if (infStartMs < nextMs) nextMs = infStartMs;
+        continue;
+      }
+      var chDur = typeof ch.totalDuration === 'function' ? Number(ch.totalDuration()) : (typeof ch.duration === 'function' ? Number(ch.duration()) : 0);
+      if (!isFinite(chDur) || chDur < 0) return -1;
+      var chEnd = offset + chDur;
+      if (localSec < offset - padSec) {
+        var futMs = Math.floor(globalMs + (offset - localSec) * 1000.0);
+        if (futMs < nextMs) nextMs = futMs;
+      } else if (localSec <= chEnd + padSec) {
+        return -1;
+      }
+    }
+    return nextMs;
+  }
+  function computeOverlayHoldHorizon(ms, sec, isEmptyBand){
+    try {
+      if (!__piTransparentBg || window.__piVideoHub || window.__piAtlasManagedVideo) return null;
+      if (__piHasUserSeekListener || __piHasUserInterval) return null;
+      if (typeof window.__piSeek === 'function' || typeof window.__hfSeek === 'function' || (window.__hf && typeof window.__hf.seek === 'function') || (window.__hyperframes && typeof window.__hyperframes.seek === 'function') || typeof window.__hyperframesSeek === 'function' || typeof window.seekTo === 'function') return null;
+      if (__piDynamicContentCache || window.__piHfVfx || window.__piColorGradingRuntime) return null;
+      if (__piSmilSvgsCache && __piSmilSvgsCache.length > 0) return null;
+      if (Array.isArray(window.__hfLottie) && window.__hfLottie.length > 0) return null;
+      if (window.lottie && typeof window.lottie.getRegisteredAnimations === 'function' && window.lottie.getRegisteredAnimations().length > 0) return null;
+      if (Array.isArray(window.__hfAnime) && window.__hfAnime.length > 0) return null;
+      if (window.anime && Array.isArray(window.anime.running) && window.anime.running.length > 0) return null;
+      if (Array.isArray(window.__hfD3) && window.__hfD3.length > 0) return null;
+      if (window.__hfHasFrameSources && window.__hfHasFrameSources()) return null;
+      if (document.fonts && document.fonts.status === 'loading') return null;
+      var nextMs = isFinite(__piNextTimedBoundarySec) ? Math.floor(__piNextTimedBoundarySec * 1000.0) : Infinity;
+      var topRoot = __piCompRootCache || document.querySelector('[data-composition-id]');
+      var anims = Array.isArray(__piLastAnims) ? __piLastAnims : (document.getAnimations ? document.getAnimations() : []);
+      for (var i = 0; i < anims.length; i++) {
+        var a = anims[i];
+        var ct = a && a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+        if (!ct) return null;
+        if (a.playbackRate !== undefined && Math.abs(Number(a.playbackRate) - 1) > 0.001) return null;
+        if (a.startTime !== null && typeof a.startTime === 'number' && Math.abs(a.startTime) > 1) return null;
+        var localMs = ms;
+        var tgt = a.effect && a.effect.target;
+        if (tgt && tgt.closest) {
+          var clipEl = tgt.closest('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-composition-id][data-start], [data-start][data-duration], [data-start][data-end]');
+          if (clipEl && clipEl !== topRoot) {
+            var cs = __piResolveElementStartSec(clipEl);
+            var pb = __piResolvePlaybackStartSec(clipEl);
+            if (cs > 0 || pb > 0) localMs = Math.max(0, ms - cs * 1000.0 + pb * 1000.0);
+          }
+        }
+        var delay = Number(ct.delay || 0);
+        var activeDur = Number(ct.activeDuration);
+        var endTime = Number(ct.endTime);
+        if (!isFinite(delay)) return null;
+        if (!isFinite(activeDur) || !isFinite(endTime)) {
+          if (localMs >= delay - 60) return null;
+          var infAnimStart = Math.floor(ms + (delay - localMs));
+          if (infAnimStart < nextMs) nextMs = infAnimStart;
+        } else {
+          if (localMs < delay - 60) {
+            var futAnimStart = Math.floor(ms + (delay - localMs));
+            if (futAnimStart < nextMs) nextMs = futAnimStart;
+          } else if (localMs <= endTime + 60) {
+            return null;
+          }
+        }
+      }
+      if (window.gsap && window.gsap.globalTimeline) {
+        nextMs = __piScanGsapHoldNextMs(window.gsap.globalTimeline, sec, ms, nextMs);
+        if (nextMs < 0) return null;
+      }
+      if (window.__timelines && typeof window.__timelines === 'object') {
+        var rootPb = topRoot ? __piResolvePlaybackStartSec(topRoot) : 0;
+        var tlKeys = Object.keys(window.__timelines);
+        for (var tk = 0; tk < tlKeys.length; tk++) {
+          var tKey = tlKeys[tk];
+          var tl = window.__timelines[tKey];
+          if (!tl || typeof tl.time !== 'function') continue;
+          var compEl = Object.prototype.hasOwnProperty.call(__piTimelineCompCache, tKey) ? __piTimelineCompCache[tKey] : null;
+          var tlLocalSec = Math.max(0, sec + rootPb);
+          if (compEl && compEl !== topRoot) {
+            var compStart = compEl.hasAttribute('data-composition-id')
+              ? __piResolveCompositionAbsStartSec(compEl)
+              : __piResolveElementStartSec(compEl);
+            var compPb = __piResolvePlaybackStartSec(compEl);
+            var rawLocal = sec - compStart + compPb;
+            var slotDur = parseSec(compEl.getAttribute('data-duration'));
+            if (rawLocal < -0.06) {
+              var compWakeMs = Math.floor((compStart - compPb) * 1000.0);
+              if (compWakeMs < nextMs) nextMs = compWakeMs;
+              continue;
+            }
+            if (slotDur !== null && slotDur > 0 && rawLocal > slotDur + 0.06) {
+              continue;
+            }
+            tlLocalSec = slotDur !== null && slotDur > 0 ? Math.min(slotDur, Math.max(0, rawLocal)) : Math.max(0, rawLocal);
+          }
+          nextMs = __piScanGsapHoldNextMs(tl, tlLocalSec, ms, nextMs);
+          if (nextMs < 0) return null;
+        }
+      }
+      var fps = Math.max(1, Number(window.__HF_FPS) || 30);
+      var safetyMarginMs = Math.max(80, Math.ceil(2500.0 / fps));
+      var cappedNextMs = isFinite(nextMs) ? nextMs : (ms + 10000);
+      var holdUntilMs = Math.floor(cappedNextMs - safetyMarginMs);
+      var minHoldGainMs = Math.ceil(1500.0 / fps);
+      if (holdUntilMs < ms + minHoldGainMs) return null;
+      return { untilMs: holdUntilMs, empty: Boolean(isEmptyBand) };
     } catch(e) {
       return null;
     }

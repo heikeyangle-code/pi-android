@@ -312,10 +312,11 @@ internal object StudioSpanCompiler {
             return singleChromiumPlan(durMs)
         }
         val lower = html.lowercase(Locale.US)
-        // Scripts, <canvas>, VFX, color grading, shader transitions, or motion blur apply across
+        // <canvas>, VFX, color grading, shader transitions, or motion blur apply across
         // video frames inside Chromium and MUST NOT jump to ungraded raw Media3 footage.
-        if (lower.contains("<script") ||
-            lower.contains("<canvas") ||
+        // Pure-UI scripts (e.g. localized GSAP intro/outro animations) are validated strictly
+        // below via StudioUnifiedVideoHtml.areScriptsStrictlyPureUi(requireSpanBounded = true).
+        if (lower.contains("<canvas") ||
             lower.contains("data-vfx-chain") ||
             lower.contains("data-color-grading") ||
             lower.contains("data-color-group") ||
@@ -387,6 +388,13 @@ internal object StudioSpanCompiler {
         }
         if (fitModes.size > 1) {
             // Mixed contain + cover across videos cannot be represented by a single uniform Presentation.
+            return singleChromiumPlan(durMs)
+        }
+        if (StudioUnifiedVideoHtml.hasNonFontExternalStylesheet(doc)) {
+            return singleChromiumPlan(durMs)
+        }
+        val scripts = doc.select("script")
+        if (scripts.isNotEmpty() && !StudioUnifiedVideoHtml.areScriptsStrictlyPureUi(scripts, videoChainTokens, requireSpanBounded = true)) {
             return singleChromiumPlan(durMs)
         }
         val fitMode = if (fitModes.contains("cover")) VideoFitMode.COVER else VideoFitMode.CONTAIN

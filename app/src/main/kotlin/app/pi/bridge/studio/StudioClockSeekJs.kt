@@ -329,8 +329,13 @@ internal object StudioClockSeekJs {
       }
       window.__piStudioSeekPending = 0;
       var visualSig = computeVisualFrameSig(clipSig);
+      var isPureTransparentOverlay = Boolean(__piTransparentBg && !window.__piVideoHub && !window.__piAtlasManagedVideo);
       if (!forceRepaint && __piPaintedOnce && visualSig !== null && visualSig === __piLastVisualSig) {
         if (notifyWhenSync) __piNotifyNativeSeek(seekToken, 3);
+        if (isPureTransparentOverlay) {
+          var holdU = computeOverlayHoldHorizon(ms, sec, __piLastBandEmpty);
+          if (holdU) return '3|H=' + holdU.untilMs + ',' + (holdU.empty ? 'E' : 'S');
+        }
         return '3';
       }
       __piPaintedOnce = true;
@@ -338,10 +343,18 @@ internal object StudioClockSeekJs {
       __piLastVisualSig = visualSig;
       if (stampSeq > 0) __piApplySingleStamp(stampSeq);
       if (notifyWhenSync) __piNotifyNativeSeek(seekToken, 1);
-      if (__piReportDirtyBand) {
-        return '1:' + computeVisibleVerticalBand();
+      var bandStr = (__piReportDirtyBand || isPureTransparentOverlay) ? computeVisibleVerticalBand() : null;
+      var isEmptyBand = bandStr === '-1:-1';
+      __piLastBandEmpty = isEmptyBand;
+      var holdSuffix = '';
+      if (isPureTransparentOverlay) {
+        var holdP = computeOverlayHoldHorizon(ms, sec, isEmptyBand);
+        if (holdP) holdSuffix = '|H=' + holdP.untilMs + ',' + (holdP.empty ? 'E' : 'S');
       }
-      return '1';
+      if (__piReportDirtyBand) {
+        return '1:' + bandStr + holdSuffix;
+      }
+      return '1' + holdSuffix;
     } finally {
       __piLastAnims = null;
     }
