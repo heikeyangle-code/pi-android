@@ -38,6 +38,9 @@ export const BOOLEAN_FLAGS = new Set([
 	"landscape",
 	"no-cache",
 	"no-end",
+	"no-clipboard",
+	"human-friendly",
+	"background",
 	"since-agent",
 	"since-ai",
 	"dry-run",
@@ -545,6 +548,8 @@ export const DOC_TOPICS = {
 	audio: "media-audio-sfx/references/audio.md",
 	mixing: "media-audio-sfx/references/mixing.md",
 	grading: "media-audio-sfx/references/grading.md",
+	"media-treatments": "media-audio-sfx/references/media-treatments.md",
+	treatments: "media-audio-sfx/references/media-treatments.md",
 	discovery: "hyperframes-registry/references/discovery.md",
 	search: "hyperframes-registry/references/search.md",
 	"wiring-blocks": "hyperframes-registry/references/wiring-blocks.md",
@@ -858,9 +863,10 @@ export async function buildStudioBody(target, flags, readFileFn = readFile) {
 								: undefined;
 
 	let parsedVars;
-	if (flags.vars !== undefined) {
+	const rawVars = flags.vars ?? flags.variables;
+	if (rawVars !== undefined) {
 		try {
-			const v = JSON.parse(String(flags.vars));
+			const v = JSON.parse(String(rawVars));
 			if (!v || typeof v !== "object" || Array.isArray(v)) {
 				throw new Error("expected JSON object");
 			}
@@ -872,6 +878,7 @@ export async function buildStudioBody(target, flags, readFileFn = readFile) {
 
 	const rawTargetSize = flags["target-size-mb"] ?? flags["target-size"] ?? flags.targetSizeMb;
 	const rawAt = flags.at ?? flags.time ?? flags["time-ms"] ?? flags.timeMs;
+	const rawOut = flags.out ?? flags.output;
 	const singleTimeMs =
 		rawAt !== undefined && !String(rawAt).includes(",")
 			? parseDurationMs(rawAt, "auto", "at")
@@ -883,7 +890,7 @@ export async function buildStudioBody(target, flags, readFileFn = readFile) {
 		fps: parseNumberFlag(flags.fps, "fps"),
 		durationMs: parseDurationMs(flags.duration, "ms", "duration"),
 		timeMs: singleTimeMs,
-		outputPath: flags.out ? resolve(String(flags.out)) : undefined,
+		outputPath: rawOut ? resolve(String(rawOut)) : undefined,
 		videoMime,
 		container: flags.container !== undefined ? String(flags.container) : undefined,
 		bitrate: parseNumberFlag(flags.bitrate, "bitrate"),
@@ -965,34 +972,65 @@ export function computeRangeTimestampsMs(rangeStr, frameCount = 8) {
 	return [...new Set(out)];
 }
 
-export function computeReviewTimestampsMs(html, maxFrames = 10) {
+export function computeReviewTimestampsMs(html, maxFrames = 10, options = {}) {
 	const tl = parseHtmlTimeline(html || "");
-	const durMs = Math.max(1000, Number(tl?.durationMs) || 5000);
+	const parsedDur = (() => {
+		if (Number.isFinite(Number(tl?.durationMs)) && Number(tl.durationMs) > 0) return Number(tl.durationMs);
+		try {
+			return parseDurationMs(tl?.duration, "s", "duration");
+		} catch {
+			return undefined;
+		}
+	})();
+	const durMs = Math.max(1000, parsedDur || 5000);
+	const noEnd = Boolean(options?.noEnd);
+	const capFrames = Math.max(1, Math.min(48, Math.round(Number(maxFrames) || 10)));
+	const maxEndMs = noEnd ? Math.max(0, durMs - 100) : durMs;
+
+	if (options?.evenOnly) {
+		if (capFrames === 1) return [Math.round(maxEndMs * 0.5)];
+		const startMs = noEnd ? Math.round(durMs * 0.1) : 0;
+		const endMs = noEnd ? Math.max(startMs, Math.round(durMs * 0.9)) : maxEndMs;
+		const even = [];
+		for (let i = 0; i < capFrames; i++) {
+			even.push(Math.round(startMs + ((endMs - startMs) * i) / Math.max(1, capFrames - 1)));
+		}
+		return [...new Set(even)];
+	}
+
 	const rawPts = new Set([0]);
 	const clips = Array.isArray(tl?.clips) ? tl.clips : [];
 	for (const c of clips) {
-		const s = Number(c.startMs);
-		const d = Number(c.durationMs);
-		if (Number.isFinite(s) && s >= 0 && s <= durMs) {
-			rawPts.add(Math.round(s + Math.min(350, Number.isFinite(d) && d > 0 ? d * 0.25 : 250)));
+		const s = Number.isFinite(Number(c.startMs))
+			? Number(c.startMs)
+			: Number.isFinite(Number(c.absStart))
+				? Math.round(Number(c.absStart) * 1000)
+				: NaN;
+		const d = Number.isFinite(Number(c.durationMs))
+			? Number(c.durationMs)
+			: Number.isFinite(Number(c.absEnd)) && Number.isFinite(s)
+				? Math.max(0, Math.round(Number(c.absEnd) * 1000) - s)
+				: NaN;
+		if (Number.isFinite(s) && s >= 0 && s <= maxEndMs) {
+			rawPts.add(Math.min(maxEndMs, Math.round(s + Math.min(350, Number.isFinite(d) && d > 0 ? d * 0.25 : 250))));
 			if (Number.isFinite(d) && d > 800) {
-				rawPts.add(Math.min(durMs, Math.round(s + d * 0.55)));
+				rawPts.add(Math.min(maxEndMs, Math.round(s + d * 0.55)));
 			}
 		}
 	}
-	if (rawPts.size < 4) {
-		const count = Math.max(4, Math.min(maxFrames, Math.ceil(durMs / 2500) + 1));
+	if (rawPts.size < Math.min(4, capFrames)) {
+		const count = Math.max(Math.min(4, capFrames), Math.min(capFrames, Math.ceil(durMs / 2500) + 1));
 		for (let i = 0; i < count; i++) {
-			rawPts.add(Math.round((durMs * i) / Math.max(1, count - 1)));
+			rawPts.add(Math.round((maxEndMs * i) / Math.max(1, count - 1)));
 		}
-	} else {
+	} else if (!noEnd) {
 		rawPts.add(Math.max(0, durMs - 100));
 	}
-	const sorted = [...rawPts].filter((t) => t >= 0 && t <= durMs).sort((a, b) => a - b);
-	if (sorted.length <= maxFrames) return sorted;
+	const sorted = [...rawPts].filter((t) => t >= 0 && t <= maxEndMs).sort((a, b) => a - b);
+	if (sorted.length <= capFrames) return sorted;
 	const picked = [];
-	for (let i = 0; i < maxFrames; i++) {
-		const idx = Math.round((i * (sorted.length - 1)) / (maxFrames - 1));
+	for (let i = 0; i < capFrames; i++) {
+		const idx = Math.round((i * (sorted.length - 1)) / Math.max(1, capFrames - 1));
 		picked.push(sorted[idx]);
 	}
 	return [...new Set(picked)];
@@ -1948,20 +1986,24 @@ export async function main(rawArgs = process.argv.slice(2)) {
 		}
 		if (sub === "still" || sub === "pdf") {
 			const rawMultiAt = flags.at ?? flags.time ?? flags["time-ms"] ?? flags.timeMs;
-			if (sub === "still" && (flags.range !== undefined || flags.review)) {
+			const rawStillOut = flags.out ?? flags.output;
+			if (sub === "still" && (flags.range !== undefined || flags.review || (flags.frames !== undefined && rawMultiAt === undefined))) {
 				let timesMs;
 				if (flags.range !== undefined) {
 					timesMs = computeRangeTimestampsMs(flags.range, flags.frames ?? 8);
 				} else {
 					const htmlTarget = body.htmlPath || (body.projectDir ? join(body.projectDir, "index.html") : null);
 					const htmlText = htmlTarget && existsSync(htmlTarget) ? await readFile(htmlTarget, "utf8") : "";
-					timesMs = computeReviewTimestampsMs(htmlText, Number(flags.frames) || 10);
+					timesMs = computeReviewTimestampsMs(htmlText, Number(flags.frames) || 10, {
+						noEnd: Boolean(flags["no-end"]),
+						evenOnly: !flags.review && flags.frames !== undefined,
+					});
 				}
 				const ext = flags.format ? String(flags.format).toLowerCase() : "png";
 				const defaultDir = body.projectDir
 					? join(body.projectDir, ".hyperframes", "artifacts", "snapshots")
 					: resolve(process.cwd(), ".hyperframes", "artifacts", "snapshots");
-				const outDir = flags.out ? resolve(String(flags.out)) : defaultDir;
+				const outDir = rawStillOut ? resolve(String(rawStillOut)) : defaultDir;
 				await mkdir(outDir, { recursive: true });
 				const outputPaths = timesMs.map((tMs, idx) => {
 					const secLabel = Number((tMs / 1000).toFixed(3));
@@ -1987,7 +2029,7 @@ export async function main(rawArgs = process.argv.slice(2)) {
 					.filter(Boolean);
 				const timesMs = rawList.map((t) => parseDurationMs(t, "auto", "at"));
 				const ext = flags.format ? String(flags.format).toLowerCase() : "png";
-				const outDir = flags.out ? resolve(String(flags.out)) : resolve(process.cwd(), "stills");
+				const outDir = rawStillOut ? resolve(String(rawStillOut)) : resolve(process.cwd(), "stills");
 				await mkdir(outDir, { recursive: true });
 				const outputPaths = timesMs.map((tMs, idx) => {
 					const secLabel = Number((tMs / 1000).toFixed(3));

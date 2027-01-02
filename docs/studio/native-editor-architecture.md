@@ -2,7 +2,7 @@
 
 > **基准版本**：
 > - 上游标准：`heygen-com/hyperframes@v0.10.82`（`packages/studio`、`packages/studio-server`、`packages/sdk`、`packages/parsers`、`packages/core`、`packages/cli`）
-> - Pi Android 渲染底座：`feat/unified-chromium-webcodecs-studio`（已达成 `v0.10.82` 渲染/编译/运行时 1:1 补齐并通过全 6 项 CI）
+> - Pi Android 渲染底座：`feat/unified-chromium-webcodecs-studio2-noaccel`（已达成 `v0.10.82` 渲染/编译/运行时 1:1 补齐）
 > - 定位：**零独立进程、默认 100% 无头、100% 上游标准工程目录与文件契约、1:1 上游源码改写与 SDK 语义 + 手机原生 Jetpack Compose 顶尖触控工作台**
 
 ---
@@ -15,7 +15,7 @@
 
 1. **零独立进程、零常驻后台 Service、绝不双开 WebView**：
    - 不在 PRoot 容器里拉起独立 Node.js `studio-server` 守护进程（省去 80–140MB 物理内存与 300–800ms 冷启动），绝不占用 Pi Agent 单线程 `sdk-host` 事件循环。
-   - 也不多开第二个常驻 `WebView` 跑 JS：上游纯 JS 源码改写与计算核心（`sourceMutation` + `sourceStyleMutation` + `duplicateElement` + `hf-ids` + `gsapParserAcorn` + `gsapWriterAcorn` + `rdpSimplify` + `velocityEaseFitter` + `variableUsage` + `generateCaptionHtml` + `linkedTiming` 纯函数，全基于 `linkedom`/`parse5`/`postcss`/`acorn`，零 Node `fs`、零 C++ 原生插件）打包成普通文本资产 `app/src/main/assets/studio-editor/hf-studio-core.js`（**严禁使用 `.gz` 后缀**，规避 AGP 构建期静默解压改名陷阱，且不放入 `pi-media-v2/` 避免启动期冗余拷贝进 Linux rootfs；APK ZIP 自动压缩至 ~260KB），**仅在工作台打开期间**运行于 **`androidx.javascriptengine` 轻量无头 V8 沙箱**（~8MB 内存，无 GPU/渲染管线；初始化前注入纯 JS `atob`/`btoa` polyfill，并通过裸 V8 自动化契约单测；老旧 WebView 不支持时自动回退至预览 WebView 内执行）。
+   - 也不多开第二个常驻 `WebView` 跑 JS：上游纯 JS 源码改写与计算核心（`sourceMutation` + `sourceStyleMutation` + `duplicateElement` + `hfIds` + `gsapParserAcorn` + `gsapWriterAcorn` + `rdpSimplify` + `velocityEaseFitter` + `variableUsage` + `generateCaptionHtml` + `linkedTiming` 纯函数，全基于 `linkedom`/`parse5`/`postcss`/`acorn`，零 Node `fs`、零 C++ 原生插件）打包成普通文本资产 `app/src/main/assets/studio-editor/hf-studio-core.js`（**严禁使用 `.gz` 后缀**，规避 AGP 构建期静默解压改名陷阱，且不放入 `pi-media-v2/` 避免启动期冗余拷贝进 Linux rootfs；APK ZIP 自动压缩至 ~260KB），**仅在工作台打开期间**运行于 **`androidx.javascriptengine` 轻量无头 V8 沙箱**（~8MB 内存，无 GPU/渲染管线；初始化前注入纯 JS `atob`/`btoa` polyfill，并通过裸 V8 自动化契约单测；老旧 WebView 不支持时自动回退至预览 WebView 内执行）。
    - 文件 I/O、持久化撤销、缩略图/波形、节拍分析、代理转码与硬件导出全部走 **Kotlin 原生 I/O + Media3 硬件**。
 2. **默认 100% 无头模式，冷启动 0ms / 平时 0MB**：
    - 编辑器严格绑定 **「设置 → 设备能力 → 硬件视频引擎（`DeviceCapability.VideoEngine`）」**，与现有的 **内置浏览器（`DeviceCapability.GpuRenderer` + `AgentBrowserHost`）** 保持完全对称的双态设计。
@@ -52,7 +52,7 @@
 │   ├── fonts/                              #   自定义 @font-face 字体
 │   ├── freeze/                             #   定格帧静图（1:1 对齐上游 routes/freezeFrame.ts: FREEZE_DIR）
 │   └── cutouts/                            #   人像/主体抠图输出（1:1 对齐上游 routes/media.ts）
-├── renders/                                # Studio 导出成片目录（1:1 对齐上游 studioServer.ts: rendersDir）
+├── renders/                                # Studio 导出成片目录（1:1 对齐上游 packages/cli/src/server/studioServer.ts: rendersDir）
 │   ├── <jobId>.mp4
 │   └── <jobId>.meta.json
 └── .hyperframes/                           # 官方标准工程内隐藏状态（全部轻量化，不塞几十 MB 二进制历史）
@@ -143,7 +143,7 @@
 │ Layer 3 · 上游 1:1 源码改写与历史内核（app/pi/bridge/studio/editor/）       │
 │  · assets/studio-editor/hf-studio-core.js（由 tools/sync-hyperframes.mjs    │
 │    直出打包，纯文本无 .gz 陷阱、零 Node fs 依赖）：                         │
-│    sourceMutation + sourceStyleMutation + duplicateElement + hf-ids         │
+│    sourceMutation + sourceStyleMutation + duplicateElement + hfIds          │
 │    + gsapParserAcorn + gsapWriterAcorn + rdpSimplify + velocityEaseFitter   │
 │    + variableUsage + generateCaptionHtml + linkedTiming 纯函数              │
 │  · StudioSourceCoreBridge.kt：androidx.javascriptengine 无头 V8 沙箱        │
@@ -173,16 +173,16 @@
 
 | 能力模块 | 上游源文件（实盘核对） | Pi Android 落地方案 | 1:1 保真度 |
 | --- | --- | --- | --- |
-| HTML/CSS 无损改写、切分、裁切、复制、波纹删、解绑/重连、编组、图层序、字幕生成、变量使用与联动时序 | `packages/studio-server/src/helpers/{sourceMutation,sourceStyleMutation,duplicateElement}.ts` + `packages/sdk/src/linkedTiming.ts` + `packages/parsers/src/variableUsage.ts` + `packages/studio/src/utils/generateCaptionHtml.ts` | `esbuild` 原样打包进 `assets/studio-editor/hf-studio-core.js`（零 Node `fs` 垫片，通过裸 V8 契约单测） | **100% 原版代码** |
-| 稳定元素 ID 分配 | `packages/parsers/src/hf-ids` + `packages/studio-server/src/helpers/hfIdPersist.ts` | 原样打包进 `assets/studio-editor/hf-studio-core.js` | **100% 原版代码** |
+| HTML/CSS 无损改写、切分、裁切、复制、波纹删、解绑/重连、编组、图层序、字幕生成、变量使用与联动时序 | `packages/studio-server/src/helpers/{sourceMutation,sourceStyleMutation,duplicateElement}.ts` + `packages/sdk/src/engine/linkedTiming.ts` + `packages/parsers/src/variableUsage.ts` + `packages/studio/src/captions/generator.ts` | `esbuild` 原样打包进 `assets/studio-editor/hf-studio-core.js`（零 Node `fs` 垫片，通过裸 V8 契约单测） | **100% 原版代码** |
+| 稳定元素 ID 分配 | `packages/parsers/src/{hfIds,hfIdAssignment}.ts` + `packages/studio-server/src/helpers/hfIdPersist.ts` | 原样打包进 `assets/studio-editor/hf-studio-core.js` | **100% 原版代码** |
 | GSAP 关键帧读写与触控运动路径拟合 | `packages/parsers/src/{gsapParserAcorn,gsapWriterAcorn}.ts` + `packages/studio/src/utils/{rdpSimplify,velocityEaseFitter}.ts` | 原样打包进 `assets/studio-editor/hf-studio-core.js` | **100% 原版代码** |
 | GSAP 运行时归属判断 | `packages/studio/src/hooks/gsapRuntimeKeyframes.ts` | 打包进预览几何桥 JS（`StudioOverlayGeometryJs.kt`） | **100% 原版语义** |
 | 画布选框几何测量（含独立 `rotate`） | `packages/studio/src/components/editor/domEditOverlayGeometry.ts` | 1:1 移植进预览几何桥 JS，Compose Canvas 原生绘制 | **100% 原版公式** |
-| 实时音频 FX 试听 | `packages/studio/src/hooks/useFxAudition.ts` + `hf-audio-fx.js` | 预览内按需启用 Web Audio `AudioContext` + 既有 `hf-audio-fx.js`（与 ExoPlayer 严格互斥单主出声） | **100% 原版声效** |
+| 实时音频 FX 试听 | `packages/studio/src/components/editor/useFxAudition.ts` + `hf-audio-fx.js` | 预览内按需启用 Web Audio `AudioContext` + 既有 `hf-audio-fx.js`（与 ExoPlayer 严格互斥单主出声） | **100% 原版声效** |
 | 预览代理视频自动转码 | `packages/studio-server/src/helpers/{proxyTranscoder,proxyCache,mediaProxyPreview}.ts` | Media3 硬件单任务串行后台转码 540p/720p 短 GOP 代理 + 关闭立即 `cancel()` | **安卓硬件加速（快 5–10×）** |
 | 官方规则诊断 | `@hyperframes/lint` | 直接复用已打包的 `runtime/hf-lint.mjs.br` 与 `PiStudioEngine.check` | **100% 原版代码** |
 | 持久化 Undo/Redo、崩溃草稿与人机账本 | `packages/studio-server/src/history/{projectHistory,historyId,historyLog,blobStore}.ts` + `routes/recoveryDrafts.ts` + `cli/utils/appHistory.ts` | Kotlin 原生实现 100% 兼容 `.hyperframes/{history-id,recovery/,app-history.jsonl}` + `<hostHome>/.cache/hyperframes/history/<id>/log.jsonl` | **100% 磁盘格式兼容** |
-| 媒体探针、缩略图、波形、LUFS/BPM 节拍、定格帧、硬件导出 | `packages/studio-server/src/routes/{media,thumbnail,waveform,peaks,freezeFrame,render}.ts` + `studio/src/utils/{beatEditing,peakMap,loudness}.ts` | 直接复用 Kotlin 原生 `MediaLibraryEngine`（已有 LUFS + BPM 节拍）+ `PiStudioEngine` + `MediaJobManager` | **安卓硬件加速（快 5–10×）** |
+| 媒体探针、缩略图、波形、LUFS/BPM 节拍、定格帧、硬件导出 | `packages/studio-server/src/routes/{media,thumbnail,waveform,peaks,freezeFrame,loudness,render}.ts` + `packages/studio-server/src/helpers/{peakMap,loudness}.ts` + `packages/studio/src/utils/beatEditing.ts` | 直接复用 Kotlin 原生 `MediaLibraryEngine`（已有 LUFS + BPM 节拍）+ `PiStudioEngine` + `MediaJobManager` | **安卓硬件加速（快 5–10×）** |
 | 背景移除 / 人像抠图 | `packages/studio-server/src/helpers/backgroundRemovalJob.ts` | Phase 4 可选接入 Google ML Kit Subject Segmentation 纯离线输出至 `assets/cutouts/` | **移动端离线等价替代** |
 
 ---
@@ -298,7 +298,7 @@
 ### Step 0：分支隔离与基线锁定
 
 - **操作**：
-  1. 确认 `feat/unified-chromium-webcodecs-studio` 保持 6/6 CI 绿灯与干净工作树；
+  1. 确认 `feat/unified-chromium-webcodecs-studio2-noaccel` 保持 6/6 CI 绿灯与干净工作树；
   2. 从该分支切出新功能分支：`git checkout -b feat/native-hyperframes-studio-editor`；
   3. 后续每个 Phase 完成后单独提交并验证全 6 项 CI，确保底层渲染管线零回退。
 
@@ -351,10 +351,10 @@
 1. **在 `tools/sync-hyperframes.mjs` 增加 `hf-studio-core.js` 打包目标**：
    - 封装并导出全局 `__piStudioCore`：
      - 来自 `packages/studio-server/src/helpers/{sourceMutation,sourceStyleMutation,duplicateElement}.ts`：`patchElementInHtml`、`patchLayerOrderInHtml`、`splitElementInHtml`、`trimElementInHtml`、`duplicateElementInHtml`、`removeElementFromHtml`、`removeElementsFromHtml`、`wrapElementsInHtml`、`unwrapElementsFromHtml`、`relinkSplitHalvesInHtml`、`probeElementsInSource`；
-     - 来自 `packages/sdk/src/linkedTiming.ts` 与 `packages/parsers/src/variableUsage.ts`：联动时序与变量提取纯函数；
-     - 来自 `packages/parsers/src/hf-ids`：`ensureHfIds`、`assignHfIds`、`mintHfId`；
+     - 来自 `packages/sdk/src/engine/linkedTiming.ts` 与 `packages/parsers/src/variableUsage.ts`：联动时序与变量提取纯函数；
+     - 来自 `packages/parsers/src/{hfIds,hfIdAssignment}.ts`：`ensureHfIds`、`assignHfIds`、`mintHfId`；
      - 来自 `packages/parsers/src/{gsapParserAcorn,gsapWriterAcorn}.ts`：全部动画解析、关键帧与运动路径读写函数（含 `setArcPathInScript`、`addMotionPathToScript`）；
-     - 来自 `packages/studio/src/utils/`：`rdpSimplify`、`velocityEaseFitter`、`generateCaptionHtml`；
+     - 来自 `packages/studio/src/utils/{rdpSimplify,velocityEaseFitter}.ts` 与 `packages/studio/src/captions/generator.ts`：`rdpSimplify`、`velocityEaseFitter`、`generateCaptionHtml`；
    - `esbuild --bundle --format=iife --platform=neutral --minify` 打成零 Node `fs` / 零 DOM 依赖的纯 V8 单文件包输出至 `app/src/main/assets/studio-editor/hf-studio-core.js`。
 2. **实现 `StudioSourceCoreBridge.kt`（无头 V8 沙箱优先）**：
    - 在 `Dispatchers.IO` 懒加载 `assets/studio-editor/hf-studio-core.js`，打开 Studio 时启动 `androidx.javascriptengine` `JavaScriptIsolate`（~8MB RAM，0 渲染管线），**先注入纯 JS `atob`/`btoa` polyfill** 再装载核心脚本；若设备不支持 `JavaScriptSandbox.isSupported()`，自动无缝回退到预览 WebView 内执行；
@@ -446,7 +446,7 @@
 > **里程碑目标**：把手机触摸屏变成比鼠标更好用的动效画笔——完整 8 向缩放/旋转/4 边蒙版裁剪、GSAP 关键帧时间轴，以及**单指按住播放直接手绘录制的运动路径**。
 
 **涉及文件**：
-- 升级 `StudioQuickCanvasOverlay.kt` → `app/src/main/kotlin/app/pi/ui/studio/StudioCanvasOverlay.kt`（完整 8 向缩放手柄、顶部旋转柄、4 边蒙版裁剪柄、`ArcPathControls` 弧线控制点、中线/安全区/节拍磁吸线 + 分级触感）
+- 增强 `app/src/main/kotlin/app/pi/ui/studio/StudioCanvasOverlay.kt`（补齐 `ArcPathControls` 弧线控制点、中线/安全区/节拍磁吸线 + 分级触感）
 - 新增 `app/src/main/kotlin/app/pi/ui/studio/StudioStyleAndMaskSheet.kt`（字体/字号/字重/字距/颜色/透明度/圆角/阴影/裁剪与 4 边蒙版 inset 编辑 `propertyPanelFlatMaskInsetRows`/`z-index` 层级/替换素材）
 - 新增 `app/src/main/kotlin/app/pi/ui/studio/StudioGsapKeyframeSheet.kt`（展示选中元素 GSAP 动画卡片、菱形关键帧节点、在播放头插帧/删帧/拖帧/改缓动，调用 `gsapWriterAcorn` 精确落盘）
 - 新增 `app/src/main/kotlin/app/pi/ui/studio/StudioMotionPathRecorder.kt`（1:1 对齐上游 `GestureRecordControl` + `MotionPathOverlay`：按住录制随播放头实时拖动元素，松手调用上游 `rdpSimplify` + `velocityEaseFitter` 自动拟合平滑曲线与速度缓动并写入 `addMotionPathToScript`）

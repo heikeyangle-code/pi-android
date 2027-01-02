@@ -16,13 +16,13 @@ Media lands as a local project file under `assets/`; renders never fetch from th
 | Music (`bgm`) & Voiceover (`voice`) | User-supplied or device audio files (`pimedia media find --type audio`), copied into `assets/` |
 | Beats, BPM, speech & loudness | `pimedia beats <file> --json` / `pimedia audio <file> --json` |
 | Scene cuts & exact frames | `pimedia measure cuts <video>` / `pimedia measure frames <video> --range a,b --every 0.5s` |
-| Grades, LUTs, looks & VFX | HTML `data-color-grading` / `--hf-color-grading-*` and `data-vfx` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`) |
+| Grades, LUTs, looks & VFX | HTML `data-color-grading` / `--hf-color-grading-*` and `data-vfx-chain` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`) |
 | Audio mixing, ducking & FX chains | `<audio>` `data-volume`, `data-fade-in`/`data-fade-out`, `data-auto-duck="true"`/`data-duck-windows`, `data-fx-chain` (15 Web Audio effects), and `<hf-audio-group>` buses (`hf-audio-fx.js`) |
 | Cutouts & logos | Pre-cut transparent PNG/WebM assets or real brand assets in `assets/` (never redraw real logos by hand) |
 
 ## Looks on real footage
 
-Feedback that footage is dark, flat or dull, should feel retro or printed, needs a face hidden, or needs a reveal is media intent. Inspect the real `<img>`/`<video>`, pick one intent, and follow `references/media-treatments.md` and `references/grading.md`; author `data-color-grading` / `data-vfx` attributes directly in HTML, never a CSS filter stand-in.
+Feedback that footage is dark, flat or dull, should feel retro or printed, needs a face hidden, or needs a reveal is media intent. Inspect the real `<img>`/`<video>`, pick one intent, and follow `references/media-treatments.md` and `references/grading.md`; author `data-color-grading` / `data-vfx-chain` attributes directly in HTML, never a CSS filter stand-in.
 
 ## Offer once, never add silently
 

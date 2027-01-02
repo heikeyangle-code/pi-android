@@ -1,29 +1,21 @@
 # Color grading — grade blocks and LUTs
 
-Use `grade` when you need a canonical HyperFrames grading/effects payload for
-an `<img>` or `<video>`. Core presets and params-backed LUT entries resolve
-locally; future CDN-backed LUT entries require network unless already
-frozen. Persist a decided payload with the CLI rather than editing HTML by
-hand:
+Use `data-color-grading` (rendered locally by bundled `hf-color-grading.js`) when you need a canonical HyperFrames grading/effects payload for an `<img>` or `<video>`. Core presets, shader effects, wheels/curves/HSL secondary controls, and local `.cube` 3D LUTs all run 100% offline on Pi Android.
 
 For a vague but explicit polish request, do not jump directly from intent to a
 preset name. Read `media-treatments.md`, choose a treatment whose subject and
 avoid rules match the actual media, apply its conservative base with only
 justified bounded tuning, then complete its visual verification steps. A named
-owned treatment uses the exact preset/payload in its recipe; do not run the
-generic grade/LUT resolver first.
+owned treatment uses the exact preset/payload in its recipe; do not assemble an
+unrelated LUT first.
 
 Stop here and use that treatment workflow for requests such as retro, old home
 video, camcorder, film, print, ASCII, glitch, privacy, or a media reveal. Do not
 assemble those from a generic LUT plus handmade CSS vignette/grain/opacity.
 
-**Never `cat`/read a `.cube` file into context.** A 3D LUT is ~size^3 lines of raw numbers (33^3 ≈ 36k lines at the default size). It bloats context and carries zero human/agent-legible signal. To understand or choose a LUT, use `pimedia snapshot --at ...` before/after visual inspection to see it rendered. local assets (`pimedia media find` / `pimedia sfx` / workspace `assets/`) validates generated or downloaded LUTs before freezing them; the validator is bundled in the CLI, not shipped as a standalone skill script. Read `<project>/.media/index.md` or `luts/index.json` for the description. Never read the LUT body itself.
+**Never `cat`/read a `.cube` file into context.** A 3D LUT is ~size^3 lines of raw numbers (33^3 ≈ 36k lines at the default size). It bloats context and carries zero human/agent-legible signal. To understand or choose a LUT, use `pimedia snapshot --at ...` before/after visual inspection to see it rendered. Read `<project>/.media/index.md` or `luts/index.json` for descriptions; never read the LUT body itself.
 
-```bash
-pimedia media find --query "<need>"   # or: pimedia sfx list
-```
-
-Preset-first output uses the core runtime vocabulary and does not freeze a file:
+Preset-first payloads use the core runtime vocabulary and need no external `.cube` file:
 
 ```json
 {
@@ -32,43 +24,20 @@ Preset-first output uses the core runtime vocabulary and does not freeze a file:
 }
 ```
 
-Apply that payload to one unambiguous real media element:
-
-```bash
-HTML `data-color-grading` / `data-vfx` --project . --file index.html \
-  --selector '#hero' \
-  --grading '{"preset":"warm-daylight","intensity":1}' --apply --json
-```
-
-On Windows PowerShell, put the payload in a file and pass `--grading grading.json` (or pipe it with `--grading -`); inline JSON loses its quotes there.
-
-Use `--dry-run` before writing when scope is uncertain and `--clear` to remove
-the treatment. The low-level persisted result is still normal HTML:
+Author the payload directly on the target real media element in HTML:
 
 ```html
 <video
+  id="hero"
   class="clip"
-  src="./media/scene.mp4"
+  src="assets/scene.mp4"
   data-color-grading='{"preset":"warm-daylight","intensity":1}'
 ></video>
 ```
 
-Direct attribute authoring is a fallback for environments where the CLI is not
-available, not the primary agent workflow.
+For visual shader VFX layers (such as `fractalNoise`, `displacementMap`, `lumaMatte`, `noise`, or `waveWarp`), author the JSON array on `data-vfx-chain` (rendered locally by bundled `hf-vfx.js`). To clear a treatment, remove `data-color-grading` (and any animated `--hf-color-grading-*` inline styles) or `data-vfx-chain` from the element.
 
-To build a treatment that is not already represented by a recipe, inspect the
-canonical toolbox first:
-
-```bash
-HTML `data-color-grading` / `data-vfx` --capabilities --json
-```
-
-It reports a concise family map. Read `--capability grading` for the processing
-order, then request only the focused family needed to get its legal controls
-and ranges from Core. Compose one nested payload and pass it back through
-HTML `data-color-grading` / `data-vfx` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`); the command rejects unknown keys before
-mutation. Do not generate or hand-edit a LUT merely to combine controls already
-owned by the realtime shader.
+Do not invent unknown keys or generate/hand-edit a `.cube` LUT merely to combine controls already owned by the realtime `hf-color-grading.js` shader (exposure, contrast, saturation, vibrance, temperature, tint, lift/gamma/gain wheels, RGB/hue curves, secondary HSL, vignette, grain, blur, bloom, kuwahara, pixelate, ascii, dither).
 
 For seek-safe effect motion, animate only the runtime-supported CSS properties
 on that same real media element with its registered paused GSAP timeline:
@@ -93,71 +62,24 @@ animation clocks, timers, random values, or `onUpdate` callbacks. The static
 `data-color-grading` payload remains the fallback and source of the other
 controls.
 
-For a reusable color transform beyond the preset vocabulary, freeze a validated
-`.cube` under `.media/luts/` and return a block that references it:
-
-```bash
-pimedia media find --query "<need>"   # or: pimedia sfx list
-```
+For a reusable color transform beyond the preset vocabulary, place a validated
+`.cube` file under `assets/luts/` (or `.media/luts/`) and reference it from `data-color-grading`:
 
 ```json
 {
   "intensity": 1,
-  "lut": { "src": ".media/luts/grade_001.cube", "intensity": 0.85 }
+  "lut": { "src": "assets/luts/grade_001.cube", "intensity": 0.85 }
 }
 ```
 
-Use `lut` when you only need the reusable `.cube` file:
+Parametric math cannot reproduce real film stocks or scanned emulsion
+transforms — use a real scanned `.cube` file for those. Verify any grade or LUT visually by comparing before/after frames with `pimedia snapshot <project> --frames 3 --no-end --out snapshots/grade-after`.
+
+To inspect source color metadata, bit depth, transfer function (SDR vs HDR HLG/PQ), and exposure/brightness signal on Pi Android before grading, run:
 
 ```bash
-pimedia media find --query "<need>"   # or: pimedia sfx list
+pimedia media probe assets/scene.mp4
+pimedia media scan assets/scene.mp4 --step 250
 ```
 
-For a describable technical look, author an explicit parametric LUT with `--params`:
-
-```bash
-pimedia media find --query "<need>"   # or: pimedia sfx list
-pimedia media find --query "<need>"   # or: pimedia sfx list
-```
-
-For a LUT generated by your own script, ingest it with `--from`; media-use validates it before registration and rejects invalid or oversized cubes:
-
-```bash
-pimedia media find --query "<need>"   # or: pimedia sfx list
-```
-
-Parametric math (`buildCube`) cannot reproduce real film stocks or emulsion
-transforms. Use a CDN-backed scanned `.cube` entry or ingest a real scanned
-`.cube` for those.
-
-For visual selection, list reusable LUT candidates with
-`resolve --type grade --candidates`, write the promising entries to a
-`grades.json`, run
-`pimedia snapshot --at ...` before/after visual inspection, then commit the
-winner with `resolve -t grade` as the final `data-color-grading` block.
-
-For media already selected in a composition, use `media-treatment --analyze`
-when you need side-effect-free `ffmpeg`/`ffprobe` signalstats evidence. It
-returns source metadata, HDR/unknown-LOG warnings, and a bounded `adjust`
-suggestion without modifying the composition. The suggestion is a starting
-point for visual review, not an automatic neutralization of intentional color.
-
-```bash
-HTML `data-color-grading` / `data-vfx` --project . --file index.html \
-  --selector '#hero' --analyze --json
-```
-
-For an unbound source file, `resolve --type grade --for ... --analyze` remains
-available. Without `--analyze`, that resolver records a grade candidate in
-`.media`; use that form only when you intend to keep the candidate.
-
-Library LUT entries live in `luts/index.json`. Each entry keeps `id`,
-`description`, `tags`, and `intensity`, then supplies either compact `params`
-for on-demand `buildCube(params)` generation or a direct CDN `url` for future
-scanned `.cube` files. Do not commit generated `.cube` bodies; resolve
-validates generated or downloaded cubes as it freezes them under
-`.media/luts/`.
-
-```bash
-pimedia media find --query "<need>"   # or: pimedia sfx list
-```
+Treat signal metadata and brightness scans as diagnostic starting points for visual review, not automatic neutralization of intentional color. Do not silently grade HDR/HLG/PQ or camera LOG footage through the Rec.709/SDR realtime shader without flagging it.

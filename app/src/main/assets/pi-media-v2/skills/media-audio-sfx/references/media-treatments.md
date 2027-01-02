@@ -102,24 +102,7 @@ Use `rg -n '^## <heading>$' <SKILL_DIR>/references/media-treatment-recipes.md`,
 then read only from that heading to the next `##`. Do not load the entire
 cookbook for one request.
 
-When source intent is unclear, inspect the concise capability overview:
-
-```bash
-HTML `data-color-grading` / `data-vfx` --capabilities --json
-```
-
-It lists the complete surface by family with one-line descriptions. Then load
-only the family, effect, preset, or palette relevant to the inspected source:
-
-```bash
-HTML `data-color-grading` / `data-vfx` --capability <id> --json
-```
-
-The focused result provides legal controls, recommended apply values, render
-cost, palette support, and the exact animation contract when supported. Use
-`--all` only for tooling/tests or a genuinely exhaustive audit. Compose one
-nested payload from these existing parts. Recipes and catalog-built payloads
-use the same renderer and persistence contract.
+When no single recipe fits, compose one valid nested `data-color-grading` JSON payload (or `data-vfx-chain` array for WebGL VFX) directly on the target `<img>` or `<video>` using the canonical controls in `grading.md` and `media-treatment-recipes.md`. Do not invent unknown keys or exceed legal shader ranges. Recipes and bespoke payloads use the exact same bundled `hf-color-grading.js` / `hf-vfx.js` runtime contract.
 
 Treat `renderLane: "multipass"` as a cost signal. Blur, Bloom, and Kuwahara are
 bounded but more expensive than single-pass effects; avoid stacking several of
@@ -133,44 +116,44 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
 ## Common workflow
 
 1. Confirm the target is a real `<img>` or `<video>` and inspect source color
-   metadata.
-2. For an image, read it once. For video, capture early/middle/late output as
-   one labeled sheet and read that one image:
+   metadata (`pimedia media probe <file>`).
+2. For an image, read it once. For video, capture early/middle/late frames and
+   inspect them before applying any treatment:
 
    ```bash
    pimedia snapshot <project> --frames 3 --no-end \
-     --output snapshots/treatment-before --json
+     --out snapshots/treatment-before --json
    ```
 
-   Read the image at `contactSheets[0]` in this run's JSON. If the list is
-   empty, use the returned frames. Otherwise, inspect individual frames only
-   when the sheet exposes a specific problem.
-   Do not infer semantics from signal statistics alone.
+   Inspect the returned frame images directly. Do not infer visual aesthetics
+   from signal statistics alone.
 
-3. Choose one primary lane. Use one matching recipe as a tested seed, or read
-   the overview and one focused capability detail when the request is bespoke.
-   A seed may be changed or combined with compatible catalog controls when the
-   contact sheet justifies it. Do not invent keys, exceed reported ranges, or
-   stack effects without a visual reason. Do not run the generic grade/LUT
-   resolver first; it adds irrelevant candidates and may download an unused
-   LUT. Use `media-treatment --selector "#hero" --analyze --json` only when
-   correction needs measured signal evidence.
-4. Persist pixel settings with HTML `data-color-grading` / `data-vfx` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`); it validates and
-   merges a patch into the existing nested `data-color-grading` contract. Use registered
-   GSAP only for supported animated values and Registry overlay blocks only
-   for authored dressing.
-   ```bash
-   HTML `data-color-grading` / `data-vfx` --selector "<selector>" \
-     --grading '<nested JSON patch>' --apply --json
+3. Choose one primary lane. Use one matching recipe as a tested seed, or compose
+   a minimal bespoke `data-color-grading` / `data-vfx-chain` payload when the
+   request is bespoke. A seed may be changed or combined with compatible shader
+   controls when the frames justify it. Do not invent keys, exceed legal ranges,
+   or stack effects without a visual reason. Run `pimedia media probe <file>`
+   and `pimedia media scan <file> --step 250` only when correction needs
+   measured metadata or brightness evidence.
+4. Persist pixel settings directly in HTML via `data-color-grading='...'` (or
+   `data-vfx-chain='[...]'` for WebGL VFX, rendered by bundled
+   `hf-color-grading.js` / `hf-vfx.js`). Use registered GSAP only for supported
+   animated `--hf-color-grading-*` CSS properties and Registry overlay blocks
+   only for authored dressing:
+
+   ```html
+   <video
+     id="hero"
+     class="clip"
+     src="assets/scene.mp4"
+     data-color-grading='{"preset":"warm-daylight","intensity":0.85}'
+   ></video>
    ```
-   A selector that matches several images or videos patches every match, each
-   merged into its own current grading (the JSON reports `count` and each
-   target); run `--clear` first for an identical look, or add
-   `--selector-index` to patch only one.
-   For a temporal reveal, use the focused capability result's `animation`
-   contract. If it is `null`, the capability is static. Author the starting CSS
-   property inline on the real media element and return temporary treatment
-   values to neutral so the finished shot preserves its existing pixels.
+
+   For a temporal reveal, animate only supported `--hf-color-grading-*`
+   properties listed in `grading.md`. Author the starting CSS property inline on
+   the real media element and return temporary treatment values to neutral so
+   the finished shot preserves its existing pixels.
    Prefer that bounded media animation first; if an overlay is justified,
    install the owned Registry block instead of recreating it with bespoke
    overlay markup.
@@ -182,8 +165,9 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    SVG turbulence, opacity, or decorative DOM overlays.
    A frame with no `<img>` or `<video>` (type, an SVG chart, a code-drawn scene)
    has nothing to bind a treatment to. To give it the grain and vignette of the
-   footage beside it, render that scene's time window to a clip before the
-   treatment pass (`pimedia render --start <s> --end <e> -o assets/<scene>.mp4`).
+   footage beside it, render that standalone scene composition to an intermediate
+   clip (`pimedia render compositions/<scene>.html --out assets/<scene>.mp4`)
+   before the treatment pass.
    The clip holds everything visible in that window, captions and overlays
    included, so remove the scene and every layer the clip baked in, and put the
    clip in their place as a `muted` `<video>`: it carries the film's sound for
@@ -198,21 +182,22 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    ID before insertion; never duplicate an existing overlay block. This is one
    treatment workflow: do not make the user discover Catalog or separately ask
    for the recipe's justified overlay.
-6. For ordinary correction/polish, capture one after-sheet with the same three
-   timestamps under `snapshots/treatment-after`, compare it to the before-sheet,
-   and stop when the result is clearly better. Run the normal project check;
-   do not encode a draft solely to prove a static correction.
+6. For ordinary correction/polish, capture one after-set with the same three
+   timestamps under `snapshots/treatment-after`, compare it to the before-set,
+   and stop when the result is clearly better. Run `pimedia check <project>`;
+   do not encode a full master solely to prove a static correction.
 7. Escalate only when evidence requires it. Read individual frames to diagnose a
-   specific visual problem. Preview and render moving evidence when judging
-   treatment keyframes, glitch/tape motion, overlays, playback smoothness, LUT
-   timing, or any other temporal behavior. HDR/LOG, privacy, and brand-sensitive
-   work also require the existing explicit caveats and stronger verification.
+   specific visual problem. Preview (`pimedia preview <project>`) and render
+   moving evidence when judging treatment keyframes, glitch/tape motion,
+   overlays, playback smoothness, LUT timing, or any other temporal behavior.
+   HDR/LOG, privacy, and brand-sensitive work also require the existing explicit
+   caveats and stronger verification.
    If the treatment is not clearly better, keep the source unchanged.
 8. Report the selected media, primary intent, recipe seed if used, final
    composed controls, optional overlays, and the frames/render that were
    actually checked. Do not report visual quality from command success alone.
 
-`media-treatment --analyze` provides deterministic clipping and signal
-evidence for local composition media, not subject recognition or automatic
-taste. It reports HDR/metadata caveats and a bounded primary-correction patch;
-it does not invent wheels, curves, or HSL selections from statistics.
+`pimedia media probe` and `pimedia media scan` provide deterministic metadata
+and exposure/signal evidence for local composition media, not subject
+recognition or automatic taste. They report HDR/bit-depth caveats without
+inventing wheels, curves, or HSL selections from statistics.

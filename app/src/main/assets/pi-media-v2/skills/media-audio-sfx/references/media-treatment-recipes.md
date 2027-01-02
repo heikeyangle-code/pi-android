@@ -4,7 +4,7 @@ These are optional tested seeds, not the complete capability surface. Read the
 shared policy and choose one relevant section through `media-treatments.md`.
 Agents may modify or combine a seed with compatible canonical controls after
 inspecting the media, or assemble a bespoke payload from
-HTML `data-color-grading` / `data-vfx` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`) when no seed fits.
+HTML `data-color-grading` / `data-vfx-chain` attributes (rendered by bundled `hf-color-grading.js` / `hf-vfx.js`) when no seed fits.
 
 ## Natural Portrait
 

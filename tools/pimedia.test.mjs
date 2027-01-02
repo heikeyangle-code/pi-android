@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
@@ -682,6 +683,38 @@ test("pimedia memory, doctor, history --since mine, snapshot --review/--range, k
 			await execFileAsync(process.execPath, [PIMEDIA_PATH, "measure", "frames", join(workDir, "ref.mp4"), "--range", "0s,2s", "--every", "0.5s"], { env: bridgeEnv });
 			assert.equal(seen.at(-1).url, "/app/media/frames");
 			assert.deepEqual(seen.at(-1).body.timesMs, [0, 500, 1000, 1500, 2000]);
+
+			// Upstream CLI compatibility: --frames N --no-end --output <dir> and --variables on render
+			const longHtml = join(workDir, "long.html");
+			await writeFile(
+				longHtml,
+				'<div data-composition-id="main" data-width="1080" data-height="1920" data-fps="30" data-duration="20s">' +
+					'<div id="s1" class="clip" data-start="0s" data-duration="8s"></div>' +
+					'<div id="s2" class="clip" data-start="8s" data-duration="12s"></div>' +
+					"</div>",
+			);
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "snapshot", longHtml, "--review"], { env: bridgeEnv });
+			const longRev = seen.at(-1);
+			assert.ok(longRev.body.timesMs.some((t) => t >= 10000), `Expected review timestamps beyond 10s for 20s video, got ${JSON.stringify(longRev.body.timesMs)}`);
+
+			const customOut = join(workDir, "treatment-before");
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "snapshot", longHtml, "--frames", "3", "--no-end", "--output", customOut, "--json"], { env: bridgeEnv });
+			const f3Call = seen.at(-1);
+			assert.equal(f3Call.url, "/app/studio/still");
+			assert.equal(f3Call.body.timesMs.length, 3);
+			assert.ok(f3Call.body.timesMs.every((t) => t > 0 && t < 20000), `Expected interior timestamps for --no-end, got ${JSON.stringify(f3Call.body.timesMs)}`);
+			assert.equal(f3Call.body.outputDir, customOut);
+
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "render", longHtml, "--variables", '{"renderer":"path","samples":16}', "--output", join(workDir, "out.mp4")], { env: bridgeEnv });
+			const varCall = seen.at(-1);
+			assert.equal(varCall.url, "/app/studio/render");
+			assert.deepEqual(varCall.body.variables, { renderer: "path", samples: 16 });
+			assert.equal(varCall.body.outputPath, join(workDir, "out.mp4"));
+
+			// --no-clipboard is a boolean flag and must not swallow the component name
+			const addTarget = join(workDir, "add-target");
+			await execFileAsync(process.execPath, [PIMEDIA_PATH, "add", "--no-clipboard", "camcorder-hud", "--dir", addTarget, "--json"], { env: bridgeEnv });
+			assert.equal(existsSync(join(addTarget, "camcorder-hud")), true);
 		} finally {
 			await new Promise((r) => srv.close(r));
 		}
