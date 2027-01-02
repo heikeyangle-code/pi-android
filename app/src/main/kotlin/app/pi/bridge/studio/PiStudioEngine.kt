@@ -785,6 +785,7 @@ object PiStudioEngine {
                         null
                     }
 
+                    val captureDiagnostics = StudioGpuEffects.StudioCaptureDiagnostics()
                     val capturedVerify = splicedVerify ?: executeSinglePassRender(
                         context = appContext,
                         ir = ir,
@@ -796,6 +797,7 @@ object PiStudioEngine {
                         job = job,
                         tempFiles = tempFiles,
                         runtimeWarnings = runtimeWarnings,
+                        captureDiagnostics = captureDiagnostics,
                     )
                     val workersUsed = 1
 
@@ -814,6 +816,7 @@ object PiStudioEngine {
                         verifyFrames = capturedVerify,
                         parallelUsed = workersUsed,
                         runtimeWarnings = runtimeWarnings,
+                        captureDiagnostics = captureDiagnostics.takeIf { it.renderedFrames.get() > 0 || it.vdFallbackReason != null },
                     )
                     maybeSaveToGallery(resultJson)
                     job.complete(resultJson)
@@ -853,6 +856,7 @@ object PiStudioEngine {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         runtimeWarnings: MutableList<String> = ArrayList(),
+        captureDiagnostics: StudioGpuEffects.StudioCaptureDiagnostics? = null,
     ): List<InPipelineFrameTapEffect.CapturedFrame> {
         if (container == PiMuxerFactory.OutputContainer.WAV) {
             val audioSeqs = ArrayList<EditedMediaItemSequence>()
@@ -936,6 +940,7 @@ object PiStudioEngine {
             segmentDurationMs = segmentDurationMs,
             onWebViewFrameProgress = primaryFrameProgress,
             onWebViewEffectAttached = { primaryWebViewAttached.set(true) },
+            captureDiagnostics = captureDiagnostics,
         )
 
         val resumeFile = ir.resumeFromPath?.takeIf { it.isNotBlank() && segmentOffsetMs == 0L }?.let { raw ->

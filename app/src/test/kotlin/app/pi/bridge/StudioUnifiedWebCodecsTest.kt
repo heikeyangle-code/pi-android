@@ -5,14 +5,16 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.StudioVfrClockAssetLoader
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.studio.StudioBinaryDemuxer
-import app.pi.bridge.studio.StudioTransformerRunner
 import app.pi.bridge.studio.StudioClockWebCodecsJs
+import app.pi.bridge.studio.StudioGlShaders
+import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioHyperFramesCompiler
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioSpanCache
 import app.pi.bridge.studio.StudioSpanCompiler
 import app.pi.bridge.studio.StudioTileAtlas
 import app.pi.bridge.studio.StudioTimelineIr
+import app.pi.bridge.studio.StudioTransformerRunner
 import app.pi.bridge.studio.StudioUnifiedVideoHtml
 import app.pi.bridge.studio.StudioWebViewClockShim
 import org.junit.Assert.assertArrayEquals
@@ -965,9 +967,143 @@ class StudioUnifiedWebCodecsTest {
             "zeroQueueIdleTicks hair-trigger must stay removed (causes premature inFlightPts purge & duplicate frames)",
             js.contains("zeroQueueIdleTicks"),
         )
+        assertFalse(
+            "80ms idleSilenceMs regression must stay removed (causes premature inFlightPts expiry under MediaCodec spikes)",
+            js.contains("idleSilenceMs >= 80"),
+        )
         assertTrue(js.contains("idleSilenceMs >= 350"))
         assertTrue(js.contains("hasInFlightAtOrBefore(targetSrcUs)"))
         assertTrue(js.contains("MAX_IN_FLIGHT_CHUNKS = 32"))
         assertTrue(js.contains("Math.round(frameDurUs * 48)"))
+        assertTrue(js.contains("getStats: function()"))
+        assertTrue(js.contains("expiredInFlight"))
+    }
+
+    @Test
+    fun `StudioTileAtlas regexes avoid false-positive 1x1 downgrade on English three and property parent`() {
+        val normalSubtitleHtml = """
+            <html><body>
+              <div data-composition-id="c" class="step-three">
+                <canvas data-pi-video="1" data-pi-clip-id="v0" width="1080" height="1920"></canvas>
+                <p>Wait three seconds — Three steps to go!</p>
+                <script>function attach(el, node){ el.parent.appendChild(node); this.parent.flag = 1; }</script>
+              </div>
+            </body></html>
+        """.trimIndent()
+        assertEquals(9, StudioTileAtlas.htmlWebGlMaxTiles(normalSubtitleHtml))
+        assertFalse(StudioTileAtlas.htmlUsesParentWindow(normalSubtitleHtml))
+        assertFalse(StudioTileAtlas.htmlIsAtlasIneligible(normalSubtitleHtml))
+        val layout = StudioTileAtlas.selectAtlasLayout(
+            tileW = 1080,
+            tileH = 1920,
+            html = normalSubtitleHtml,
+            totalFrames = 300,
+            staticSinglePaint = false,
+            transparentBackground = false,
+        )
+        assertEquals(2, layout.cols)
+        assertEquals(2, layout.rows)
+
+        // Genuine library globals & window.parent / bare parent. calls must still be detected.
+        assertEquals(1, StudioTileAtlas.htmlWebGlMaxTiles("<script>new THREE.Scene();</script>"))
+        assertEquals(1, StudioTileAtlas.htmlWebGlMaxTiles("<script>new PIXI.Application();</script>"))
+        assertEquals(1, StudioTileAtlas.htmlWebGlMaxTiles("<script>new BABYLON.Engine(c);</script>"))
+        assertTrue(StudioTileAtlas.htmlUsesParentWindow("<script>parent.postMessage('ok', '*');</script>"))
+        assertTrue(StudioTileAtlas.htmlUsesParentWindow("<script>window.parent.postMessage('ok', '*');</script>"))
+        assertTrue(StudioTileAtlas.htmlUsesParentWindow("<script>window.top.location.href;</script>"))
+        assertTrue(StudioTileAtlas.htmlIsAtlasIneligible("<script>parent.postMessage('ok', '*');</script>"))
+    }
+
+    @Test
+    fun `StudioTileAtlas 1x1 single-frame stamp UV and 2D shader exclude bottom 4px strip cleanly`() {
+        val unstamped = StudioTileAtlas.AtlasLayout(1, 1, 1080, 1920)
+        assertEquals(0, unstamped.effectiveStampH)
+        assertArrayEquals(floatArrayOf(0f, 0f, 1f, 1f), StudioTileAtlas.computeTileUvBounds(unstamped, 0), 1e-6f)
+
+        val stamped = unstamped.withSingleFrameStamp()
+        assertEquals(StudioTileAtlas.STAMP_HEIGHT_PX, stamped.effectiveStampH)
+        assertEquals(1080, stamped.atlasW)
+        assertEquals(1924, stamped.atlasH)
+        val uv = StudioTileAtlas.computeTileUvBounds(stamped, 0)
+        val stampUv = StudioTileAtlas.computeTileStampUv(stamped, 0)
+        assertEquals(0f, uv[0], 1e-6f)
+        assertEquals(4f / 1924f, uv[1], 1e-6f)
+        assertEquals(1f, uv[2], 1e-6f)
+        assertEquals(1f, uv[3], 1e-6f)
+        assertTrue("1x1 stamp v must sit strictly below content vMin", stampUv[1] < uv[1])
+
+        // Verify 2D software shader formula: tileUv2d = mix(vMin, vMax, v); ovUv2d = 1 - tileUv2d
+        val topFragV = (1919f + 0.5f) / 1920f
+        val botFragV = 0.5f / 1920f
+        val topOvY = 1f - (uv[1] + (uv[3] - uv[1]) * topFragV)
+        val botOvY = 1f - (uv[1] + (uv[3] - uv[1]) * botFragV)
+        assertEquals(0.5f / 1924f, topOvY, 1e-6f)
+        assertEquals(1919.5f / 1924f, botOvY, 1e-6f)
+        assertTrue(
+            "OES_PASSTHROUGH_FRAG_SHADER 2D overlay branch must apply uTileBounds to crop bottom stamp",
+            StudioGlShaders.OES_PASSTHROUGH_FRAG_SHADER.contains("vec2 tileUv2d = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);"),
+        )
+    }
+
+    @Test
+    fun `direct top-level 1x1 clock shim and scaled host wire 4px stamp and VideoHub stats without iframe requirement`() {
+        val htmlWithParent = "<html><head></head><body><script>window.parent.postMessage('hi','*');</script></body></html>"
+        val directShim = StudioWebViewClockShim.injectDeterministicClockShim(
+            html = htmlWithParent,
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 1080,
+            renderH = 1920,
+            transparentBg = false,
+            atlasTileStampH = 4,
+            fps = 30,
+        )
+        assertTrue(directShim.contains("height:1924px!important;"))
+        assertTrue(directShim.contains("var __piStampH = 4;"))
+        assertTrue(directShim.contains("function __piEncodeStampCss(seq, idx)"))
+        assertTrue(directShim.contains("function __piApplySingleStamp(seq)"))
+        assertTrue(directShim.contains("window.__piStudioForceStampRepaint = function(seq)"))
+        assertTrue(directShim.contains("window.__piGetVideoHubStats = function()"))
+        assertTrue(directShim.contains("window.__piStudioSeek = function(ms, forceRepaint, seekToken, stampSeq)"))
+        assertFalse("Direct top-level 1x1 shim must not wrap page in an iframe", directShim.contains("<iframe"))
+
+        val scaledHost = StudioTileAtlas.buildScaledViewportHostHtml(
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 720,
+            renderH = 1280,
+            innerUrl = "/local/index.html",
+            bgColorArgb = 0xFF000000.toInt(),
+            stampH = 4,
+        )
+        assertTrue(scaledHost.contains("height:1284px;"))
+        assertTrue(scaledHost.contains("id=\"__pi_tile_stamp\""))
+        assertTrue(scaledHost.contains("window.__piSetSingleStamp = function(seq)"))
+        assertTrue(scaledHost.contains("window.__piStudioSeek = function(ms, forceRepaint, seekToken, stampSeq)"))
+        assertTrue(scaledHost.contains("window.__piGetVideoHubStats = function()"))
+
+        val diag = StudioGpuEffects.StudioCaptureDiagnostics().apply {
+            atlasCols = 2
+            atlasRows = 2
+            stampH = 4
+            renderW = 1080
+            renderH = 1920
+            bitmapAlpha = false
+            hasDemuxVideos = true
+            vdFallbackReason = null
+            renderedFrames.set(3450)
+            stampVerifyAttempts.set(863)
+            stampVerifyRetries.set(4)
+            webCodecsDecoded.set(3450)
+            webCodecsPresented.set(3450)
+            webCodecsHolds.set(0)
+        }
+        val json = diag.toJson()
+        assertEquals("2x2", json.getString("atlasLayout"))
+        assertEquals(4, json.getInt("stampH"))
+        assertEquals(3450, json.getInt("renderedFrames"))
+        assertEquals(4, json.getInt("stampVerifyRetries"))
+        assertEquals(3450, json.getInt("webCodecsPresented"))
+        assertEquals(0, json.getInt("webCodecsHolds"))
     }
 }

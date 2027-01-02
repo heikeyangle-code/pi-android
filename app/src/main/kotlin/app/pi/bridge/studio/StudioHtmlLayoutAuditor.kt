@@ -356,6 +356,7 @@ internal object StudioHtmlLayoutAuditor {
         try {
             postMainDelayed(0L) {
                 try {
+                    PiWebViewBootstrap.ensureWholeDocumentDraw()
                     val wv = WebView(StudioWebViewRuntime.create160DpiContext(context)).apply {
                         setBackgroundColor(Color.TRANSPARENT)
                         settings.javaScriptEnabled = true

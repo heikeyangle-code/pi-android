@@ -50,7 +50,8 @@ void main() {
     }
     vec4 ov;
     if (uUse2dOverlay > 0.5) {
-        vec2 ovUv2d = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+        vec2 tileUv2d = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);
+        vec2 ovUv2d = vec2(tileUv2d.x, 1.0 - tileUv2d.y);
         ov = texture2D(uOverlay2dSampler, clamp(ovUv2d, 0.0, 1.0));
     } else {
         vec2 tileUv = mix(uTileBounds.xy, uTileBounds.zw, vTexSamplingCoord);

@@ -365,6 +365,7 @@ internal object StudioStillAndPdfRenderer {
                     }
 
                     if (wv == null) {
+                        PiWebViewBootstrap.ensureWholeDocumentDraw()
                         val hostContext = StudioWebViewRuntime.create160DpiContext(context)
                         wv = WebView(hostContext).apply {
                             setBackgroundColor(if (transparentBg) Color.TRANSPARENT else bgColorArgb)

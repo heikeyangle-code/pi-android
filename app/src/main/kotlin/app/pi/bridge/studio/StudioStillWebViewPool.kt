@@ -121,6 +121,7 @@ internal object StudioStillWebViewPool {
             }
         }
         return try {
+            app.pi.ui.render.rich.svg.PiWebViewBootstrap.ensureWholeDocumentDraw()
             val hostContext = StudioWebViewRuntime.presentationWebViewContext(pres)
             val wv = WebView(hostContext).apply {
                 setBackgroundColor(bgColorArgb)

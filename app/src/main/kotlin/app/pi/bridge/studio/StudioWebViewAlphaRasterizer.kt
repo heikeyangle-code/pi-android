@@ -81,12 +81,15 @@ internal class StudioWebViewAlphaRasterizer(
         bandTop: Int,
         bandBottom: Int,
         forceFullBand: Boolean,
+        stampH: Int = 0,
     ) {
-        val firstUpload = overlayTexUploadedW != renderW || overlayTexUploadedH != renderH
-        if (firstUpload || forceFullBand) {
-            runCatching { paintBand(wv, renderW, renderH, 0, renderH) }
+        val safeStampH = stampH.coerceAtLeast(0)
+        val totalH = renderH + safeStampH
+        val firstUpload = overlayTexUploadedW != renderW || overlayTexUploadedH != totalH
+        if (firstUpload || forceFullBand || safeStampH > 0) {
+            runCatching { paintBand(wv, renderW, totalH, 0, totalH) }
             lastVisibleBandTop = 0
-            lastVisibleBandBottom = renderH
+            lastVisibleBandBottom = totalH
         } else {
             val dirty = StudioWebViewClockShim.computeDirtyVerticalBand(
                 prevTop = lastVisibleBandTop,
@@ -100,6 +103,36 @@ internal class StudioWebViewAlphaRasterizer(
             if (dirty[1] > dirty[0]) {
                 runCatching { paintBand(wv, renderW, renderH, dirty[0], dirty[1]) }
             }
+        }
+    }
+
+    /**
+     * Reads the single-frame bottom 4px stamp strip captured atomically alongside the frame in
+     * [overlayBitmap] and checks its RGB sequence color against [expectedSeq].
+     */
+    fun verifySingleStamp(
+        renderW: Int,
+        renderH: Int,
+        stampH: Int,
+        expectedSeq: Int,
+    ): Boolean {
+        if (expectedSeq <= 0 || stampH <= 0) return true
+        synchronized(bitmapLock) {
+            val bmp = overlayBitmap ?: return false
+            if (bmp.isRecycled) return false
+            val sampleX = minOf(StudioTileAtlas.STAMP_WIDTH_PX / 2, (renderW / 2).coerceAtLeast(0))
+            val sampleY = renderH + (stampH / 2)
+            if (sampleY < dirtyUploadTop || sampleY >= dirtyUploadTop + dirtyUploadHeight) return false
+            val localY = sampleY - dirtyUploadTop
+            if (sampleX !in 0 until bmp.width || localY !in 0 until bmp.height) return false
+            val argb = bmp.getPixel(sampleX, localY)
+            val rgba = byteArrayOf(
+                Color.red(argb).toByte(),
+                Color.green(argb).toByte(),
+                Color.blue(argb).toByte(),
+                Color.alpha(argb).toByte(),
+            )
+            return StudioTileAtlas.matchesStampRgba(rgba, 0, expectedSeq, 0)
         }
     }
 

@@ -530,6 +530,11 @@ internal object StudioClockWebCodecsJs {
 
     var waiterFn = null;
     var pendingOp = Promise.resolve();
+    var statDecoded = 0;
+    var statPresented = 0;
+    var statHolds = 0;
+    var statFallbacks = 0;
+    var statExpiredInFlight = 0;
 
     function releaseHwSlotReservation(){
       if (heldHwSlots > 0 && hubShared) {
@@ -832,6 +837,7 @@ internal object StudioClockWebCodecsJs {
     function onDecoderOutput(vf){
       hasDecodedAnySinceSeek = true;
       decodedOutputSeq++;
+      statDecoded++;
       var ts = vf.timestamp;
       removeInFlightNear(ts);
       insertDecodedFrame(vf);
@@ -1115,6 +1121,7 @@ internal object StudioClockWebCodecsJs {
         lastPresentedW = el.width;
         lastPresentedH = el.height;
         hasPresentedFrame = true;
+        statFallbacks++;
         updateElementMetadata(el, targetWin, pts, el.width, el.height);
         return true;
       } finally {
@@ -1222,6 +1229,7 @@ internal object StudioClockWebCodecsJs {
         lastPresentedW = el.width;
         lastPresentedH = el.height;
         hasPresentedFrame = true;
+        statPresented++;
         updateElementMetadata(el, targetWin, ts, el.width, el.height);
         return true;
       } finally {
@@ -1411,9 +1419,11 @@ internal object StudioClockWebCodecsJs {
           if (!fedAny && inFlightPts.length > 0 && idleSilenceMs >= 350 && (maxFedPtsUs > targetSrcUs + bHorizonUs || demuxEof)) {
             var staleExpireLimit = Math.max(targetSrcUs + Math.round(frameDurUs), firstDecodedAfter(targetSrcUs));
             var keepIdx = 0;
+            var prevLen = inFlightPts.length;
             for (var zi = 0; zi < inFlightPts.length; zi++) {
               if (inFlightPts[zi].ptsUs > staleExpireLimit) inFlightPts[keepIdx++] = inFlightPts[zi];
             }
+            if (keepIdx < prevLen) statExpiredInFlight += (prevLen - keepIdx);
             inFlightPts.length = keepIdx;
             lastActivityAtMs = nowMs;
             if (isTargetResolved(targetSrcUs, bHorizonUs)) break;
@@ -1465,12 +1475,14 @@ internal object StudioClockWebCodecsJs {
         // Guard: never step backward if an old late frame somehow arrived below lastPresentedPtsUs.
         if (hasPresentedFrame && bestEntry.ptsUs < lastPresentedPtsUs - 500) {
           releaseEntry(bestEntry, false);
+          statHolds++;
           changed = copyLastPresentedToElement(el, targetWin, retainSnapForNextBatch);
         } else {
           changed = presentEntryToElement(bestEntry, el, targetWin, retainSnapForNextBatch);
         }
       } else if (hasPresentedFrame) {
         // Exact duplicate-frame hold (e.g. 24fps clip rendered at 60fps, or EOF hold).
+        statHolds++;
         changed = copyLastPresentedToElement(el, targetWin, retainSnapForNextBatch);
       } else if (decodedQueue.length > 0) {
         // Only when the stream's very first frame starts after targetSrcUs (e.g. ctts=33ms at t=0):
@@ -1583,7 +1595,16 @@ internal object StudioClockWebCodecsJs {
         }
       },
       dispose: retireResources,
-      isUsingFallback: function(){ return useFallbackFrames; }
+      isUsingFallback: function(){ return useFallbackFrames; },
+      getStats: function(){
+        return {
+          decoded: statDecoded,
+          presented: statPresented,
+          holds: statHolds,
+          fallbacks: statFallbacks,
+          expiredInFlight: statExpiredInFlight
+        };
+      }
     };
   }
 
@@ -1744,6 +1765,19 @@ internal object StudioClockWebCodecsJs {
           playerArr[i].dispose();
         }
         hdrMapper.dispose();
+      },
+      getStats: function(){
+        var out = { decoded: 0, presented: 0, holds: 0, fallbacks: 0, expiredInFlight: 0, clips: playerArr.length };
+        for (var i = 0; i < playerArr.length; i++) {
+          var s = playerArr[i].getStats ? playerArr[i].getStats() : null;
+          if (!s) continue;
+          out.decoded += s.decoded || 0;
+          out.presented += s.presented || 0;
+          out.holds += s.holds || 0;
+          out.fallbacks += s.fallbacks || 0;
+          out.expiredInFlight += s.expiredInFlight || 0;
+        }
+        return out;
       },
       _debugHwSlotsUsed: function(){ return hwSlotsUsed; },
       _debugNeedsManualHdrToneMap: needsManualHdrToneMap

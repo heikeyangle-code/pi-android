@@ -34,19 +34,25 @@ internal object StudioTileAtlas {
     ) {
         val batchSize: Int get() = cols * rows
         val isTiled: Boolean get() = batchSize > 1
-        val effectiveStampH: Int get() = if (isTiled) stampH.coerceAtLeast(0) else 0
+        val effectiveStampH: Int get() = stampH.coerceAtLeast(0)
         val tileStrideH: Int get() = tileH + effectiveStampH
         val atlasW: Int get() = cols * tileW
         val atlasH: Int get() = rows * tileStrideH
+
+        fun withSingleFrameStamp(): AtlasLayout {
+            if (isTiled) return this
+            if (tileW > MAX_ATLAS_DIM || (tileH + STAMP_HEIGHT_PX) > MAX_ATLAS_DIM) return this
+            return copy(stampH = STAMP_HEIGHT_PX)
+        }
     }
 
     private val PARENT_WINDOW_REGEX = Regex(
-        """(?:\bwindow\.top\b|\bwindow\.parent\b|\bparent\.)""",
+        """(?:\bwindow\.top\b|\bwindow\.parent\b|(?<![.\w$])parent\.)""",
         RegexOption.IGNORE_CASE,
     )
 
     private val INELIGIBLE_HTML_REGEX = Regex(
-        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|\bwindow\.top\b|\bwindow\.parent\b|\bparent\.|\blocalStorage\b|\bsessionStorage\b|\bBroadcastChannel\b|\bSharedWorker\b)""",
+        """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|\bwindow\.top\b|\bwindow\.parent\b|(?<![.\w$])parent\.|\blocalStorage\b|\bsessionStorage\b|\bBroadcastChannel\b|\bSharedWorker\b)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -60,8 +66,14 @@ internal object StudioTileAtlas {
     }
 
     private val WEBGL_HINT_REGEX = Regex(
-        """(?:\b(?:webgl|webgl2|THREE|BABYLON|PIXI|shader-transitions)\b|data-vfx-chain|data-color-grading|data-color-group|<hf-color-group|data-motion-blur\s*=\s*(?:"on"|'on'|"true"|'true'))""",
+        """(?:\b(?:webgl|webgl2|shader-transitions)\b|data-vfx-chain|data-color-grading|data-color-group|<hf-color-group|data-motion-blur\s*=\s*(?:"on"|'on'|"true"|'true'))""",
         RegexOption.IGNORE_CASE,
+    )
+
+    // Case-sensitive JS global library names so ordinary English words like "three" or CSS classes
+    // like "step-three" never falsely downgrade multi-tile 2x2/3x3 Atlas compositions to 1x1.
+    private val WEBGL_LIB_GLOBAL_REGEX = Regex(
+        """\b(?:THREE|BABYLON|PIXI)\b""",
     )
 
     private val CANVAS_TAG_REGEX = Regex("""<canvas\b""", RegexOption.IGNORE_CASE)
@@ -86,7 +98,7 @@ internal object StudioTileAtlas {
         // Conservative: user WebGL/imperative <canvas> templates stay on the single-frame path,
         // while internal hardware 2D `<canvas data-pi-video="1">` video surfaces share one Skia GPU
         // context and one top-level WebCodecs VideoDecoder across all 2x2 / 3x3 Atlas tiles!
-        if (WEBGL_HINT_REGEX.containsMatchIn(html)) return 1
+        if (WEBGL_HINT_REGEX.containsMatchIn(html) || WEBGL_LIB_GLOBAL_REGEX.containsMatchIn(html)) return 1
         val withoutVideoCanvases = INTERNAL_VIDEO_CANVAS_REGEX.replace(html, "")
         if (CANVAS_TAG_REGEX.containsMatchIn(withoutVideoCanvases)) return 1
         return 9
@@ -230,7 +242,7 @@ internal object StudioTileAtlas {
      * verification strip so stamp pixels never enter encoded video frames.
      */
     internal fun computeTileUvBounds(layout: AtlasLayout, tileIndex: Int): FloatArray {
-        if (!layout.isTiled) return floatArrayOf(0f, 0f, 1f, 1f)
+        if (!layout.isTiled && layout.effectiveStampH <= 0) return floatArrayOf(0f, 0f, 1f, 1f)
         val idx = tileIndex.coerceIn(0, layout.batchSize - 1)
         val col = idx % layout.cols
         val row = idx / layout.cols
@@ -681,6 +693,15 @@ $videoHubSetupBlock
     for (var i = 0; i < __piTileCount; i++) arr.push(ms);
     return window.__piStudioSeekBatch(arr, forceRepaint, 0);
   };
+
+  window.__piGetVideoHubStats = function(){
+    try {
+      if (window.__piVideoHub && typeof window.__piVideoHub.getStats === 'function') {
+        return JSON.stringify(window.__piVideoHub.getStats());
+      }
+    } catch(_){}
+    return '';
+  };
 })();
 </script>
 </body>
@@ -699,37 +720,75 @@ $videoHubSetupBlock
         innerUrl: String,
         bgColorArgb: Int,
         transparentBackground: Boolean = false,
+        stampH: Int = 0,
     ): String {
         val safeAuthW = authoredW.coerceAtLeast(1)
         val safeAuthH = authoredH.coerceAtLeast(1)
         val safeOutW = renderW.coerceAtLeast(1)
         val safeOutH = renderH.coerceAtLeast(1)
+        val safeStampH = stampH.coerceAtLeast(0)
+        val hostH = safeOutH + safeStampH
+        val hasScale = needsViewportScale(safeAuthW, safeAuthH, safeOutW, safeOutH)
         val sx = safeOutW.toDouble() / safeAuthW.toDouble()
         val sy = safeOutH.toDouble() / safeAuthH.toDouble()
         val sxStr = String.format(Locale.US, "%.8f", sx)
         val syStr = String.format(Locale.US, "%.8f", sy)
+        val scaleCss = if (hasScale) "transform-origin:0 0;transform:scale($sxStr,$syStr);" else ""
         val rgbHex = String.format(Locale.US, "#%06x", bgColorArgb and 0x00FFFFFF)
         val bgCss = if (transparentBackground) "transparent" else rgbHex
         val safeUrl = escapeHtmlAttr(innerUrl)
+        val stampDiv = if (safeStampH > 0) {
+            """<div id="__pi_tile_stamp" style="position:fixed;left:0;top:${safeOutH}px;width:${STAMP_WIDTH_PX}px;height:${safeStampH}px;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;opacity:1;visibility:visible;"></div>"""
+        } else {
+            ""
+        }
         return """<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>
-html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:hidden;background:$bgCss;}
-#__pi_scaled_frame{position:fixed;left:0;top:0;width:${safeAuthW}px;height:${safeAuthH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;transform-origin:0 0;transform:scale($sxStr,$syStr);background:$bgCss;}
+html,body{margin:0;padding:0;width:${safeOutW}px;height:${hostH}px;overflow:hidden;background:$bgCss;}
+#__pi_scaled_frame{position:fixed;left:0;top:0;width:${safeAuthW}px;height:${safeAuthH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;${scaleCss}background:$bgCss;}
 </style>
 </head>
 <body>
-<iframe id="__pi_scaled_frame" src="$safeUrl" scrolling="no"></iframe>
+<iframe id="__pi_scaled_frame" src="$safeUrl" scrolling="no"></iframe>$stampDiv
 <script>
 (function(){
   var __piSy = $syStr;
   var __piOutH = $safeOutH;
+  var __piHostStampH = $safeStampH;
+  var __piActiveStampSeq = 0;
   var __piWaitStarted = false;
   var __piInnerKicked = false;
   window.__piStudioAssetsReady = false;
   window.__hfStartupError = '';
+
+  function encodeStampCss(seq, idx){
+    var s = (seq >>> 0) & 0xFFFFFF;
+    var r = (((s * 37 + idx * 53) & 0x3F) << 2) + 2;
+    var g = ((((s >>> 6) * 29 + idx * 71) & 0x3F) << 2) + 2;
+    var b = ((((s >>> 12) * 19 + idx * 97) & 0x3F) << 2) + 2;
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+
+  window.__piSetSingleStamp = function(seq){
+    var s = Number(seq) || 0;
+    if (__piHostStampH <= 0 || s <= 0) return;
+    __piActiveStampSeq = s;
+    try {
+      var el = document.getElementById('__pi_tile_stamp');
+      if (el) el.style.backgroundColor = encodeStampCss(s, 0);
+      var w = getCw();
+      if (w && typeof w.__piStudioNudgeCompositor === 'function') w.__piStudioNudgeCompositor();
+      if (document.body) void document.body.offsetHeight;
+    } catch(_){}
+  };
+
+  window.__piStudioForceStampRepaint = function(seq){
+    var targetSeq = Number(seq) || __piActiveStampSeq;
+    if (targetSeq > 0) window.__piSetSingleStamp(targetSeq);
+  };
 
   function notifyNativeReady(err){
     try {
@@ -816,10 +875,10 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
     pollReady();
   };
 
-  window.__piStudioSeek = function(ms, forceRepaint, seekToken){
+  window.__piStudioSeek = function(ms, forceRepaint, seekToken, stampSeq){
     var w = getCw();
     if (!w || typeof w.__piStudioSeek !== 'function') return '1';
-    var head = String(w.__piStudioSeek(ms, forceRepaint, seekToken));
+    var head = String(w.__piStudioSeek(ms, forceRepaint, seekToken, stampSeq));
     var p = head.split(':');
     if (p.length >= 3) {
       var t = parseInt(p[1], 10);
@@ -838,6 +897,16 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
       var w = getCw();
       if (w && typeof w.__piStudioNudgeCompositor === 'function') w.__piStudioNudgeCompositor();
     } catch(_){}
+  };
+
+  window.__piGetVideoHubStats = function(){
+    try {
+      var w = getCw();
+      if (w && w.__piVideoHub && typeof w.__piVideoHub.getStats === 'function') {
+        return JSON.stringify(w.__piVideoHub.getStats());
+      }
+    } catch(_){}
+    return '';
   };
 
   window.__piDisposeVideoHub = function(){

@@ -48,7 +48,6 @@ import app.pi.bridge.MediaPathResolver
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * Media3 Transformer execution harness: CBR codec capability probing, resumable export guards,
@@ -685,6 +684,7 @@ internal object StudioTransformerRunner {
         verifyFrames: List<InPipelineFrameTapEffect.CapturedFrame>,
         parallelUsed: Int,
         runtimeWarnings: List<String> = emptyList(),
+        captureDiagnostics: StudioGpuEffects.StudioCaptureDiagnostics? = null,
     ): JSONObject {
         val verifyArr = JSONArray()
         for (vf in verifyFrames) {
@@ -716,6 +716,9 @@ internal object StudioTransformerRunner {
             .put("cacheHit", cacheHit)
             .put("elapsedMs", elapsedMs)
             .put("verifyFrames", verifyArr)
+        if (captureDiagnostics != null) {
+            result.put("captureDiagnostics", captureDiagnostics.toJson())
+        }
         attachWarnings(result, ir, plan, runtimeWarnings)
         return result
     }

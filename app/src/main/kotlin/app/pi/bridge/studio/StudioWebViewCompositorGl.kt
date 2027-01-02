@@ -37,6 +37,9 @@ internal class StudioWebViewCompositorGl(
     private var stampFboId: Int = 0
     private var stampTexId: Int = 0
     private var stampTexW: Int = 0
+    private var stampAtlasW: Int = 0
+    private var stampAtlasH: Int = 0
+    private var stampLayoutH: Int = 0
     private var stampProgram: GlProgram? = null
     private var stampReadBuf: ByteBuffer? = null
     private var stampReadBytes: ByteArray = ByteArray(0)
@@ -48,6 +51,13 @@ internal class StudioWebViewCompositorGl(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+    }
+
+    fun configureOverlay2dNearestFilter() {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlay2dTexId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
     /**
@@ -118,7 +128,15 @@ internal class StudioWebViewCompositorGl(
 
     private fun ensureStampVerifier(atlasLayout: StudioTileAtlas.AtlasLayout, batchSize: Int): Boolean {
         val safeCount = batchSize.coerceIn(1, 9)
-        if (stampFboId != 0 && stampTexId != 0 && stampProgram != null && stampTexW == safeCount) {
+        if (
+            stampFboId != 0 &&
+            stampTexId != 0 &&
+            stampProgram != null &&
+            stampTexW == safeCount &&
+            stampAtlasW == atlasLayout.atlasW &&
+            stampAtlasH == atlasLayout.atlasH &&
+            stampLayoutH == atlasLayout.effectiveStampH
+        ) {
             return true
         }
         releaseStampVerifier()
@@ -191,6 +209,9 @@ internal class StudioWebViewCompositorGl(
         stampFboId = fboIds[0]
         stampTexId = texIds[0]
         stampTexW = safeCount
+        stampAtlasW = atlasLayout.atlasW
+        stampAtlasH = atlasLayout.atlasH
+        stampLayoutH = atlasLayout.effectiveStampH
         stampProgram = prog
         stampReadBuf = ByteBuffer.allocateDirect(safeCount * 4).order(ByteOrder.nativeOrder())
         stampReadBytes = ByteArray(safeCount * 4)
@@ -209,13 +230,16 @@ internal class StudioWebViewCompositorGl(
             stampTexId = 0
         }
         stampTexW = 0
+        stampAtlasW = 0
+        stampAtlasH = 0
+        stampLayoutH = 0
         stampReadBuf = null
         stampReadBytes = ByteArray(0)
     }
 
     /**
      * Reads each tile's 4px bottom verification stamp into a persistent `batchSize x 1`
-     * FBO (16-36 bytes total) in a single `glReadPixels` call and checks every tile's
+     * FBO (4-36 bytes total) in a single `glReadPixels` call and checks every tile's
      * RGB sequence color against [expectedSeq].
      */
     fun verifyAllTileStamps(
@@ -223,7 +247,7 @@ internal class StudioWebViewCompositorGl(
         expectedSeq: Int,
         stMatrix: FloatArray,
     ): Boolean {
-        if (expectedSeq <= 0 || !atlasLayout.isTiled || atlasLayout.effectiveStampH <= 0) {
+        if (expectedSeq <= 0 || atlasLayout.effectiveStampH <= 0) {
             return true
         }
         val count = atlasLayout.batchSize

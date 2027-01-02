@@ -386,6 +386,7 @@ internal object StudioMedia3Pipeline {
         stripAllAudio: Boolean = false,
         onWebViewFrameProgress: ((Long) -> Unit)? = null,
         onWebViewEffectAttached: (() -> Unit)? = null,
+        captureDiagnostics: StudioGpuEffects.StudioCaptureDiagnostics? = null,
     ): Composition {
         val isPassthrough = !forceNoPassthrough &&
             plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH &&
@@ -421,6 +422,7 @@ internal object StudioMedia3Pipeline {
                         stripAllAudio = false,
                         onWebViewFrameProgress = null,
                         onWebViewEffectAttached = null,
+                        captureDiagnostics = null,
                     )
                     if (StudioTransformerRunner.runAudioMixToTempM4a(context, audioOnlyComp, tmpMix)) {
                         tmpMix
@@ -447,6 +449,7 @@ internal object StudioMedia3Pipeline {
             stripAllAudio = stripAllAudio,
             onWebViewFrameProgress = onWebViewFrameProgress,
             onWebViewEffectAttached = onWebViewEffectAttached,
+            captureDiagnostics = captureDiagnostics,
         )
     }
 
@@ -464,6 +467,7 @@ internal object StudioMedia3Pipeline {
         stripAllAudio: Boolean,
         onWebViewFrameProgress: ((Long) -> Unit)?,
         onWebViewEffectAttached: (() -> Unit)?,
+        captureDiagnostics: StudioGpuEffects.StudioCaptureDiagnostics?,
     ): Composition {
         val sequences = ArrayList<EditedMediaItemSequence>()
         val applyAudioEffects = !stripAllAudio && (!plan.passthrough.canTransmuxAudio || !isPassthrough)
@@ -1061,6 +1065,7 @@ internal object StudioMedia3Pipeline {
                         motionBlur = ir.motionBlur,
                         onFrameProgress = onWebViewFrameProgress,
                         nativeFrameTimesUs = if (useNativeVfrVideoTrack) nativeVfrFrameTimesUs else null,
+                        diagnostics = captureDiagnostics,
                     ),
                 )
                 // Any global Media3 finishing effects (e.g. .cube LUT / grade) apply cleanly on top
@@ -1210,6 +1215,7 @@ internal object StudioMedia3Pipeline {
                                     activeRangesMs = if (preferNativeVideoOverlay && spanPlan != null && spanPlan.hasRawVideoSpans) spanPlan.chromiumActiveRangesMs else emptyList(),
                                     motionBlur = ir.motionBlur,
                                     onFrameProgress = onWebViewFrameProgress,
+                                    diagnostics = captureDiagnostics,
                                 ),
                             )
                         }
